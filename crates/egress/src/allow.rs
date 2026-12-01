@@ -1,9 +1,9 @@
-//! EG1g: decide what MAY leave, not what looks like a secret (docs/plans/EG1g.md). Two default-deny layers:
+//! EG1g: decide what MAY leave, not what looks like a secret (a stage record (not published)). Two default-deny layers:
 //! - L1, a typed channel: a closed record of kinds (code, hash, id, number, boolean). Unknown or missing field, wrong type, repeated key, unparsable body: refused. A secret cannot ride in a field whose grammar cannot hold it.
 //! - L2, a free-text channel: accepted only if EVERY token is in a pinned vocabulary, with plain punctuation only, no token of more than four digits and no more than eight digits in all and no token over 24 characters.
 //!
 //! A refusal is whole (no partial redaction) and carries one closed reason code; the refused text is never echoed. This is a gate by construction, not a detector: it does not see a secret written as ordinary
-//! dictionary words (a documented open limit, docs/plans/EG1g.md section 2, L3).
+//! dictionary words (a documented open limit, a stage record (not published) section 2, L3).
 
 use serde::de::{Deserializer, MapAccess, Visitor};
 use std::collections::HashSet;

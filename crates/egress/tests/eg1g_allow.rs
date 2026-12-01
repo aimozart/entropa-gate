@@ -1,4 +1,4 @@
-//! EG1g red tests (docs/plans/EG1g.md, item 2): the typed channel (L1) and the vocabulary gate for free text (L2). Written before the code; expected answers come from the rules in the plan, not from the module.
+//! EG1g red tests (a stage record (not published), item 2): the typed channel (L1) and the vocabulary gate for free text (L2). Written before the code; expected answers come from the rules in the plan, not from the module.
 //! Secret-shaped strings are built from parts; everything is synthetic.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_egress::allow::{check_free_text, check_typed, Kind, Reason, Schema, Vocabulary};
