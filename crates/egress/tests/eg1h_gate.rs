@@ -1,4 +1,4 @@
-//! EG1h red tests (a stage record (not published), approved by the mentor with decisions D1-D7): a total digit budget, the hyphen-plus-digit rule, the ALL-CAPS rule, non-ASCII stays refused.
+//! EG1h red tests (a stage record (not published), with decisions D1-D7): a total digit budget, the hyphen-plus-digit rule, the ALL-CAPS rule, non-ASCII stays refused.
 //! Expected answers come from the approved rules and hand counting, not from the module. Everything is synthetic; the non-ASCII checks are written as escapes.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_egress::allow::{check_free_text, check_typed, Kind, Reason, Schema, Vocabulary};
