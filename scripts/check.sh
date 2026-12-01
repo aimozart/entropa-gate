@@ -4,6 +4,7 @@ set -euo pipefail
 source "$(dirname "$0")/lib-docker.sh"
 [ -d "$ROOT/admin-ui/dist" ] || "$ROOT/scripts/build-admin-ui.sh"
 scripts/check-site-links.sh
+scripts/tests/windows-names.sh
 scripts/tests/container-limits.sh
 scripts/tests/container-caps.sh
 scripts/tests/mutants-speed.sh
