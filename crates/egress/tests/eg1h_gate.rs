@@ -267,7 +267,7 @@ proptest! {
     }
 }
 
-// ---- step A (mentor decision, 2026-11-18): the chain-across-marks rule is dropped; the per-token limit of 4 digits and the total budget of 8 are the only digit limits
+// ---- step A (decision, 2026-11-18): the chain-across-marks rule is dropped; the per-token limit of 4 digits and the total budget of 8 are the only digit limits
 #[test]
 fn a1_dates_quantities_and_versions_of_at_most_eight_digits_pass() {
     for ok in [
@@ -335,7 +335,7 @@ fn a3_a_single_token_over_four_digits_is_still_refused_whatever_the_total() {
     );
 }
 
-// ---- step B (mentor decision, 2026-11-18): a dollar sign is allowed only immediately before a digit group; one mark at a time; its digits count in the budget; nothing else about refusals changes
+// ---- step B (decision, 2026-11-18): a dollar sign is allowed only immediately before a digit group; one mark at a time; its digits count in the budget; nothing else about refusals changes
 #[test]
 fn m1_a_dollar_sign_directly_before_digits_passes() {
     for ok in [
