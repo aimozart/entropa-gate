@@ -54,6 +54,32 @@ impl Mode {
     }
 }
 
+/// Which engine decides a tier's requests. `Detector` (the field omitted) is the detector-based engine; `AllowThenDetector` first runs the word-list gate
+/// (module `allow`) on the request text and refuses the whole request if it does not pass, then runs the detectors as usual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Engine {
+    /// The detectors only (default).
+    Detector,
+    /// The word-list gate, then the detectors.
+    AllowThenDetector,
+}
+impl Engine {
+    /// The wire string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Engine::Detector => "detector",
+            Engine::AllowThenDetector => "allow_then_detector",
+        }
+    }
+    fn parse(s: &str) -> Option<Engine> {
+        match s {
+            "detector" => Some(Engine::Detector),
+            "allow_then_detector" => Some(Engine::AllowThenDetector),
+            _ => None,
+        }
+    }
+}
+
 /// Why a policy was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyError {
@@ -146,6 +172,8 @@ struct RawLimits {
 #[serde(deny_unknown_fields)]
 struct RawTier {
     allow_egress: bool,
+    #[serde(default)]
+    engine: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,6 +241,7 @@ pub struct Policy {
     limits: BTreeMap<Tier, Limits>,
     modes: BTreeMap<(Tier, Det), Mode>,
     egress: BTreeMap<Tier, bool>,
+    engines: BTreeMap<Tier, Engine>,
     cfg: DetectCfg,
 }
 
@@ -294,6 +323,7 @@ impl Policy {
             );
         }
         let mut egress = BTreeMap::new();
+        let mut engines = BTreeMap::new();
         for (k, t) in &raw.tiers {
             let Ok(tier) = k.parse::<Tier>() else {
                 return bad("tiers");
@@ -302,6 +332,12 @@ impl Policy {
                 return bad("T0 has no egress");
             }
             egress.insert(tier, t.allow_egress);
+            if let Some(e) = &t.engine {
+                let Some(e) = Engine::parse(e) else {
+                    return bad("engine");
+                };
+                engines.insert(tier, e);
+            }
         }
         let mut modes = BTreeMap::new();
         for (k, m) in &raw.detectors {
@@ -354,6 +390,7 @@ impl Policy {
             limits,
             modes,
             egress,
+            engines,
             cfg,
         })
     }
@@ -384,6 +421,10 @@ impl Policy {
     /// May this tier send at all?
     pub fn allows_egress(&self, tier: Tier) -> bool {
         tier != Tier::T0 && self.egress.get(&tier).copied().unwrap_or(false)
+    }
+    /// The engine of a tier (default: the detectors only).
+    pub fn engine(&self, tier: Tier) -> Engine {
+        self.engines.get(&tier).copied().unwrap_or(Engine::Detector)
     }
     /// The detector configuration.
     pub fn detect_cfg(&self) -> &DetectCfg {
