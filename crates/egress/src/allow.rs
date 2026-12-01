@@ -1,0 +1,457 @@
+//! EG1g: decide what MAY leave, not what looks like a secret (docs/plans/EG1g.md). Two default-deny layers:
+//! - L1, a typed channel: a closed record of kinds (code, hash, id, number, boolean). Unknown or missing field, wrong type, repeated key, unparsable body: refused. A secret cannot ride in a field whose grammar cannot hold it.
+//! - L2, a free-text channel: accepted only if EVERY token is in a pinned vocabulary, with plain punctuation only, no token of more than four digits and no more than eight digits in all and no token over 24 characters.
+//!
+//! A refusal is whole (no partial redaction) and carries one closed reason code; the refused text is never echoed. This is a gate by construction, not a detector: it does not see a secret written as ordinary
+//! dictionary words (a documented open limit, docs/plans/EG1g.md section 2, L3).
+
+use serde::de::{Deserializer, MapAccess, Visitor};
+use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
+
+/// Largest body or text checked (64 KiB).
+pub const MAX_BYTES: usize = 64 * 1024;
+/// Longest token (letters or digits).
+pub const MAX_TOKEN: usize = 24;
+/// Most digits in one token.
+pub const MAX_DIGITS: usize = 4;
+/// Most digits in a whole free text, however they are separated (EG1h): words, punctuation and new lines do not reset it. Digits inside registered tokens do not count.
+pub const MAX_TOTAL_DIGITS: usize = 8;
+/// Largest whole number a typed field may hold (survives JSON everywhere).
+const MAX_SAFE_INT: u64 = (1 << 53) - 1;
+/// The pinned base word list (see crates/egress/vocab/NOTICE-wordlist.txt for its origin and licence).
+const BASE_WORDS: &str = include_str!("../vocab/base-words.txt");
+/// Hyphen-joined tokens with a digit that free text may hold (EG1h D3); every other hyphen run with a digit is refused.
+const BASE_HYPHEN_DIGIT: &str = include_str!("../vocab/hyphen-digit.txt");
+/// Registered ALL-CAPS acronyms (EG1h D4).
+const BASE_ACRONYMS: &str = include_str!("../vocab/acronyms.txt");
+
+fn list_lines(text: &str) -> HashSet<String> {
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Why a body or a text was refused (closed list; no input text in any of them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// Nothing to check (empty body or text).
+    Empty,
+    /// Over the size limit (64 KiB).
+    TooLarge,
+    /// Not text: invalid UTF-8, a NUL or another control character.
+    NotText,
+    /// A typed body that is not a JSON object, has trailing text, or cannot be read.
+    NotJson,
+    /// A typed body with a repeated key.
+    DuplicateKey,
+    /// A typed body with a key the schema does not name.
+    UnknownField,
+    /// A typed body without a key the schema names.
+    MissingField,
+    /// A typed value of the wrong JSON type.
+    WrongType,
+    /// A typed value of the right type that the field's grammar does not allow.
+    BadValue,
+    /// A non-ASCII character in free text.
+    NonAscii,
+    /// A character or run of characters outside the allowed punctuation.
+    BadPunctuation,
+    /// A token longer than 24 characters.
+    TokenTooLong,
+    /// A token of more than four digits.
+    DigitRun,
+    /// A token that is not in the vocabulary.
+    UnknownWord,
+    /// A word in a case pattern no sentence uses (mixed case inside a word).
+    OddCase,
+    /// More than eight digits in the whole text, however they are separated (EG1h).
+    DigitBudget,
+}
+
+impl Reason {
+    /// The closed code string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Reason::Empty => "empty",
+            Reason::TooLarge => "too_large",
+            Reason::NotText => "not_text",
+            Reason::NotJson => "not_json",
+            Reason::DuplicateKey => "duplicate_key",
+            Reason::UnknownField => "unknown_field",
+            Reason::MissingField => "missing_field",
+            Reason::WrongType => "wrong_type",
+            Reason::BadValue => "bad_value",
+            Reason::NonAscii => "non_ascii",
+            Reason::BadPunctuation => "bad_punctuation",
+            Reason::TokenTooLong => "token_too_long",
+            Reason::DigitRun => "digit_run",
+            Reason::UnknownWord => "unknown_word",
+            Reason::OddCase => "odd_case",
+            Reason::DigitBudget => "digit_budget",
+        }
+    }
+}
+
+/// The kinds a typed field can have.
+#[derive(Debug, Clone)]
+pub enum Kind {
+    /// One of a closed list of strings.
+    Code(Vec<String>),
+    /// Exactly 64 lower-case hex digits.
+    Hash,
+    /// One of the ids registered for the tenant.
+    Id(Vec<String>),
+    /// An id generated per request: a fixed prefix and exactly this many characters from `a-z0-9` (so it cannot be registered one by one; its capacity is stated in KNOWN-LIMITS).
+    IdLike(String, usize),
+    /// A whole number from 0 to the maximum (at most 2^53 - 1).
+    Number(u64),
+    /// `true` or `false`.
+    Bool,
+}
+
+/// A typed record: field names and kinds. Every field is required; nothing else is allowed.
+#[derive(Debug, Clone, Default)]
+pub struct Schema {
+    fields: Vec<(String, Kind)>,
+}
+
+impl Schema {
+    /// A schema from (name, kind) pairs.
+    pub fn new(fields: Vec<(&str, Kind)>) -> Schema {
+        Schema {
+            fields: fields
+                .into_iter()
+                .map(|(n, k)| (n.to_string(), k))
+                .collect(),
+        }
+    }
+}
+
+/// A JSON object read with a hard refusal of repeated keys (the values of the fields stay `serde_json::Value`; a nested value is a wrong type anyway).
+struct StrictObject(Vec<(String, serde_json::Value)>);
+
+impl<'de> serde::Deserialize<'de> for StrictObject {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = StrictObject;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<StrictObject, A::Error> {
+                let mut out: Vec<(String, serde_json::Value)> = Vec::new();
+                while let Some((k, v)) = m.next_entry::<String, serde_json::Value>()? {
+                    if out.iter().any(|(e, _)| *e == k) {
+                        return Err(serde::de::Error::custom("duplicate key"));
+                    }
+                    out.push((k, v));
+                }
+                Ok(StrictObject(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+fn lower_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn check_field(kind: &Kind, v: &serde_json::Value) -> Result<(), Reason> {
+    use serde_json::Value;
+    match kind {
+        Kind::Code(list) | Kind::Id(list) => match v {
+            Value::String(s) if list.iter().any(|x| x == s) => Ok(()),
+            Value::String(_) => Err(Reason::BadValue),
+            _ => Err(Reason::WrongType),
+        },
+        Kind::IdLike(prefix, n) => match v {
+            Value::String(s)
+                if s.strip_prefix(prefix.as_str()).is_some_and(|rest| {
+                    rest.len() == *n
+                        && rest
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                }) =>
+            {
+                Ok(())
+            }
+            Value::String(_) => Err(Reason::BadValue),
+            _ => Err(Reason::WrongType),
+        },
+        Kind::Hash => match v {
+            Value::String(s) if lower_hex64(s) => Ok(()),
+            Value::String(_) => Err(Reason::BadValue),
+            _ => Err(Reason::WrongType),
+        },
+        Kind::Number(max) => match v {
+            Value::Number(n) => match n.as_u64() {
+                Some(x) if x <= (*max).min(MAX_SAFE_INT) => Ok(()),
+                _ => Err(Reason::BadValue),
+            },
+            _ => Err(Reason::WrongType),
+        },
+        Kind::Bool => match v {
+            Value::Bool(_) => Ok(()),
+            _ => Err(Reason::WrongType),
+        },
+    }
+}
+
+/// L1: check a typed body (strict JSON object) against a schema.
+pub fn check_typed(schema: &Schema, body: &[u8]) -> Result<(), Reason> {
+    if body.is_empty() {
+        return Err(Reason::Empty);
+    }
+    if body.len() > MAX_BYTES {
+        return Err(Reason::TooLarge);
+    }
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Err(Reason::NotText);
+    };
+    let obj: StrictObject = match serde_json::from_str(text) {
+        Ok(o) => o,
+        Err(e) if e.to_string().contains("duplicate key") => return Err(Reason::DuplicateKey),
+        Err(_) => return Err(Reason::NotJson),
+    };
+    if obj
+        .0
+        .iter()
+        .any(|(k, _)| !schema.fields.iter().any(|(n, _)| n == k))
+    {
+        return Err(Reason::UnknownField);
+    }
+    for (name, kind) in &schema.fields {
+        let Some((_, v)) = obj.0.iter().find(|(k, _)| k == name) else {
+            return Err(Reason::MissingField);
+        };
+        check_field(kind, v)?;
+    }
+    Ok(())
+}
+
+/// The pinned vocabulary: lower-case words plus exact extra tokens (closed codes, tenant ids).
+#[derive(Debug, Clone, Default)]
+pub struct Vocabulary {
+    words: Arc<HashSet<String>>,
+    extra: HashSet<String>,
+    /// Registered hyphen runs that contain a digit (lower case).
+    hyphen_digit: Arc<HashSet<String>>,
+    /// Registered ALL-CAPS acronyms.
+    acronyms: Arc<HashSet<String>>,
+}
+
+impl Vocabulary {
+    /// A vocabulary from words (lower-cased) and nothing else.
+    pub fn from_words(words: &[&str]) -> Vocabulary {
+        Vocabulary {
+            words: Arc::new(words.iter().map(|w| w.to_ascii_lowercase()).collect()),
+            extra: HashSet::new(),
+            hyphen_digit: Arc::default(),
+            acronyms: Arc::default(),
+        }
+    }
+    /// The same vocabulary plus exact extra tokens (closed codes and tenant ids; they may contain digits and hyphens).
+    pub fn with_extra(mut self, tokens: &[&str]) -> Vocabulary {
+        self.extra.extend(tokens.iter().map(|t| (*t).to_string()));
+        self
+    }
+    /// The pinned base list shipped with the guard (about 73,000 lower-case words; parsed once).
+    pub fn base() -> Vocabulary {
+        static WORDS: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
+        let words = WORDS.get_or_init(|| {
+            Arc::new(
+                BASE_WORDS
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+            )
+        });
+        static HYPHEN: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
+        static ACRONYMS: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
+        Vocabulary {
+            words: Arc::clone(words),
+            extra: HashSet::new(),
+            hyphen_digit: Arc::clone(
+                HYPHEN.get_or_init(|| Arc::new(list_lines(BASE_HYPHEN_DIGIT))),
+            ),
+            acronyms: Arc::clone(ACRONYMS.get_or_init(|| Arc::new(list_lines(BASE_ACRONYMS)))),
+        }
+    }
+    /// The same vocabulary plus registered hyphen runs that contain a digit (lower case, exact).
+    pub fn with_hyphen_digit_runs(mut self, runs: &[&str]) -> Vocabulary {
+        let mut set: HashSet<String> = (*self.hyphen_digit).clone();
+        set.extend(runs.iter().map(|r| r.to_ascii_lowercase()));
+        self.hyphen_digit = Arc::new(set);
+        self
+    }
+    /// The same vocabulary plus registered ALL-CAPS acronyms.
+    pub fn with_acronyms(mut self, acronyms: &[&str]) -> Vocabulary {
+        let mut set: HashSet<String> = (*self.acronyms).clone();
+        set.extend(acronyms.iter().map(|a| a.to_ascii_uppercase()));
+        self.acronyms = Arc::new(set);
+        self
+    }
+    /// Whether a whole hyphen-joined run that contains a digit is registered (in lower, Capitalised or UPPER case, nothing else).
+    pub fn contains_hyphen_digit_run(&self, run: &str) -> bool {
+        self.hyphen_digit.contains(&run.to_ascii_lowercase())
+            && run
+                .split('-')
+                .filter(|p| p.bytes().all(|b| b.is_ascii_alphabetic()))
+                .all(case_ok)
+    }
+    /// Whether an ALL-CAPS token is a registered acronym.
+    pub fn contains_acronym(&self, t: &str) -> bool {
+        self.acronyms.contains(t)
+    }
+    /// Whether a lower-case word is in the vocabulary.
+    pub fn contains_word(&self, w: &str) -> bool {
+        self.words.contains(w)
+    }
+    /// Whether an exact extra token (closed code or tenant id) is registered.
+    pub fn contains_extra(&self, t: &str) -> bool {
+        self.extra.contains(t)
+    }
+    /// Number of words in the base part.
+    pub fn word_count(&self) -> usize {
+        self.words.len()
+    }
+}
+
+/// The punctuation a sentence needs: one mark at a time (and the three dots of an ellipsis).
+fn is_punct(c: char) -> bool {
+    matches!(
+        c,
+        '.' | ',' | ';' | ':' | '!' | '?' | '(' | ')' | '"' | '\'' | '-'
+    )
+}
+
+fn case_ok(w: &str) -> bool {
+    let all_lower = w.bytes().all(|c| c.is_ascii_lowercase());
+    let all_upper = w.bytes().all(|c| c.is_ascii_uppercase());
+    let capitalised = w.bytes().next().is_some_and(|c| c.is_ascii_uppercase())
+        && w.bytes().skip(1).all(|c| c.is_ascii_lowercase());
+    all_lower || all_upper || capitalised
+}
+
+/// L2: accept a free text only if every token is in the vocabulary and the shape rules hold.
+pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
+    if text.trim().is_empty() {
+        return Err(Reason::Empty);
+    }
+    if text.len() > MAX_BYTES {
+        return Err(Reason::TooLarge);
+    }
+    for c in text.chars() {
+        if !c.is_ascii() {
+            return Err(Reason::NonAscii);
+        }
+        if c.is_ascii_control() && !matches!(c, '\n' | '\r' | '\t') {
+            return Err(Reason::NotText);
+        }
+    }
+    let b = text.as_bytes();
+    let mut i = 0usize;
+    let mut total_digits = 0usize; // every digit of every digit token in the text; nothing resets it
+    while i < b.len() {
+        let c = b[i] as char;
+        if c.is_ascii_alphanumeric() {
+            // a maximal run of letters, digits and inner hyphens: an exact registered token first, else its pieces
+            let start = i;
+            let mut j = i;
+            while j < b.len()
+                && ((b[j] as char).is_ascii_alphanumeric()
+                    || (b[j] == b'-'
+                        && j + 1 < b.len()
+                        && (b[j + 1] as char).is_ascii_alphanumeric()))
+            {
+                j += 1;
+            }
+            let run = &text[start..j];
+            if vocab.contains_hyphen_digit_run(run) {
+                // a registered token such as covid-19 or 3-day: a word of the vocabulary, its digits are not a number
+                i = j;
+                continue;
+            }
+            if !vocab.contains_extra(run)
+                && run.contains('-')
+                && run.bytes().any(|x| x.is_ascii_digit())
+                && run.bytes().any(|x| x.is_ascii_alphabetic())
+            {
+                return Err(Reason::UnknownWord); // a hyphen run that joins letters and digits and is not registered whole
+            }
+            let pieces: Vec<&str> = if vocab.contains_extra(run) {
+                vec![run]
+            } else {
+                run.split('-').collect()
+            };
+            for tok in pieces.iter() {
+                if tok.len() > MAX_TOKEN {
+                    return Err(Reason::TokenTooLong);
+                }
+                if vocab.contains_extra(tok) {
+                } else if tok.bytes().all(|x| x.is_ascii_digit()) {
+                    // EG1h step A: one token holds at most four digits, and the whole text at most eight (words and marks do not reset the count)
+                    if tok.len() > MAX_DIGITS {
+                        return Err(Reason::DigitRun);
+                    }
+                    total_digits += tok.len();
+                    if total_digits > MAX_TOTAL_DIGITS {
+                        return Err(Reason::DigitBudget);
+                    }
+                } else if tok.bytes().any(|x| x.is_ascii_digit()) {
+                    return Err(Reason::UnknownWord);
+                } else {
+                    if !case_ok(tok) {
+                        return Err(Reason::OddCase);
+                    }
+                    let all_caps = tok.bytes().all(|x| x.is_ascii_uppercase());
+                    if all_caps && vocab.contains_acronym(tok) {
+                        continue; // a registered acronym is not a dictionary word and needs no dictionary entry
+                    }
+                    if all_caps && tok.len() > 3 {
+                        return Err(Reason::OddCase); // shouted words over three letters are not acronyms
+                    }
+                    if !vocab.contains_word(&tok.to_ascii_lowercase()) {
+                        return Err(Reason::UnknownWord);
+                    }
+                }
+            }
+            i = j;
+            continue;
+        }
+        if matches!(c, ' ' | '\n' | '\r' | '\t') {
+            i += 1;
+            continue;
+        }
+        if c == '$' {
+            // EG1h step B: a dollar sign only at the start of a word (after white space or at the start of the text) and directly before a digit; its digits are counted like any others
+            let at_word_start = i == 0 || matches!(b[i - 1], b' ' | b'\n' | b'\r' | b'\t');
+            let before_digit = i + 1 < b.len() && b[i + 1].is_ascii_digit();
+            if !(at_word_start && before_digit) {
+                return Err(Reason::BadPunctuation);
+            }
+            i += 1;
+            continue;
+        }
+        if !is_punct(c) {
+            return Err(Reason::BadPunctuation);
+        }
+        // the whole run of marks at once: one mark, or exactly three dots (an ellipsis); anything longer or mixed is refused
+        let mut k = i;
+        while k < b.len() && is_punct(b[k] as char) {
+            k += 1;
+        }
+        let run = &b[i..k];
+        if run.len() != 1 && !(run.len() == 3 && run.iter().all(|x| *x == b'.')) {
+            return Err(Reason::BadPunctuation);
+        }
+        i = k;
+    }
+    Ok(())
+}

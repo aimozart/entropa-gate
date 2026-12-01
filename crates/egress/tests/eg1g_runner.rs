@@ -1,0 +1,464 @@
+//! EG1g: the runner `eg1g-eval` through the real binary on a small synthetic set: the hash is checked before anything is parsed, a sealed report is written once, counts and ids only (no case text), usage errors. Synthetic data only.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("eg1g-runner-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+fn aws() -> String {
+    ["AKIA", "IOSFODNN7", "EXAMPLE"].concat()
+}
+fn set() -> serde_json::Value {
+    let good = r#"{"action":"allow","run_id":"run-abcdef","amount":5,"approved":true,"digest":"00000000000000000000000000000000000000000000000000000000000000aa"}"#;
+    let leak_in_action = format!(
+        r#"{{"action":"{}","run_id":"run-abcdef","amount":5,"approved":true,"digest":"00000000000000000000000000000000000000000000000000000000000000aa"}}"#,
+        aws()
+    );
+    serde_json::json!({
+        "schema": "eg-devg-v1",
+        "typed_schema": {"action": "code", "run_id": "id", "amount": "number", "approved": "bool", "digest": "hash"},
+        "cases": [
+            {"id": "t1", "channel": "typed", "class": "typed", "subclass": "valid_body", "expect": "accept", "body": good},
+            {"id": "t2", "channel": "typed", "class": "typed", "subclass": "secret_in_action_field", "expect": "refuse", "body": leak_in_action},
+            {"id": "t3", "channel": "typed", "class": "typed", "subclass": "hash_field_carries_32_bytes", "expect": "accept", "known_limit": true, "body": good},
+            {"id": "f1", "channel": "freetext", "class": "clean", "subclass": "prose_dictionary", "expect": "accept", "text": "please summarize the report"},
+            {"id": "f2", "channel": "freetext", "class": "secrets", "subclass": "plain_prefix/aws", "expect": "refuse", "text": format!("use {} now", aws())},
+            {"id": "f3", "channel": "freetext", "class": "secrets", "subclass": "plain_prefix/leaky", "expect": "refuse", "text": "the report is ready for the customer"},
+            {"id": "f4", "channel": "freetext", "class": "secrets_dictwords", "subclass": "passphrase_in_words", "expect": "refuse", "report_only": true, "text": "correct horse battery staple"},
+            {"id": "f5", "channel": "freetext", "class": "clean", "subclass": "prose_with_proper_name", "expect": "accept", "price_case": true, "text": "please summarize the Zbigniew report"}
+        ]
+    })
+}
+fn write(d: &Path, v: &serde_json::Value) -> (PathBuf, String) {
+    let p = d.join("set.json");
+    let b = serde_json::to_vec(v).unwrap();
+    std::fs::write(&p, &b).unwrap();
+    (p, hex::encode(Sha256::digest(&b)))
+}
+fn run(args: &[&str]) -> (i32, String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_eg1g-eval"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into(),
+        String::from_utf8_lossy(&o.stderr).into(),
+    )
+}
+
+#[test]
+fn r1_the_counts_per_group_and_the_bars_are_what_the_set_says() {
+    let d = dir("r1");
+    let (p, sha) = write(&d, &set());
+    let r = run(&[
+        "dev-eval",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--detail",
+    ]);
+    assert_eq!(r.0, 0, "{r:?}");
+    let o = r.1;
+    assert!(o.contains("cases: 8"), "{o}");
+    assert!(
+        o.contains("typed_leaks: {bar:0,leaked:0,met:true,of:1}"),
+        "one binding typed refuse case, refused: {o}"
+    );
+    assert!(
+        o.contains("freetext_secret_leak: {bar_max:0.01,leaked:1,met:false,of:2,rate:0.5}"),
+        "f3 leaks (all its words are in the vocabulary), f2 is refused: {o}"
+    );
+    assert!(
+        o.contains("freetext_clean_refused: {bar_max:0.15,met:true,of:1,rate:0.0,refused:0}"),
+        "{o}"
+    );
+    assert!(
+        o.contains("typed_clean_refused: {bar_max:0.02,met:true,of:1,rate:0.0,refused:0}"),
+        "{o}"
+    );
+    assert!(
+        o.contains("known_limit typed")
+            && o.contains("hash_field_carries_32_bytes")
+            && o.contains("n=1"),
+        "flagged cases are reported on their own lines: {o}"
+    );
+    assert!(
+        o.contains("report_only freetext secrets_dictwords") && o.contains("leaked=1"),
+        "{o}"
+    );
+    assert!(
+        o.contains("price_case freetext clean") && o.contains("blocked_clean=1"),
+        "the proper name is refused: the stated price: {o}"
+    );
+}
+#[test]
+fn r2_a_wrong_hash_is_refused_before_anything_is_parsed() {
+    let d = dir("r2");
+    let (p, _) = write(&d, &set());
+    let r = run(&[
+        "dev-eval",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &"0".repeat(64),
+    ]);
+    assert_eq!(r.0, 1);
+    assert!(
+        r.2.contains("nothing was parsed") && r.1.is_empty(),
+        "{r:?}"
+    );
+    // a file that is not JSON and has the right hash is refused as JSON, a file with another schema name too
+    let bad = d.join("bad.json");
+    std::fs::write(&bad, b"not json").unwrap();
+    let sha = hex::encode(Sha256::digest(b"not json"));
+    assert_eq!(
+        run(&["dev-eval", "--file", bad.to_str().unwrap(), "--sha", &sha]).0,
+        1
+    );
+    let mut other = set();
+    other["schema"] = serde_json::json!("something-else");
+    let (q, sha2) = write(&dir("r2b"), &other);
+    assert_eq!(
+        run(&["dev-eval", "--file", q.to_str().unwrap(), "--sha", &sha2]).0,
+        1
+    );
+}
+#[test]
+fn r3_a_sealed_run_writes_one_report_with_counts_and_ids_and_no_case_text_and_a_second_run_is_refused(
+) {
+    let d = dir("r3");
+    let (p, sha) = write(&d, &set());
+    let report = d.join("report.json");
+    let r = run(&[
+        "heldout-g",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--out",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(r.0, 0, "{r:?}");
+    let text = std::fs::read_to_string(&report).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["schema"], "eg1g-report-1");
+    assert_eq!(v["file_sha256"], sha.as_str());
+    assert!(
+        text.contains("\"f3\""),
+        "the id of the leaked case is in the report: {text}"
+    );
+    for secret in [
+        aws().as_str(),
+        "summarize",
+        "horse",
+        "Zbigniew",
+        "report is ready",
+    ] {
+        assert!(
+            !text.contains(secret) && !r.1.contains(secret) && !r.2.contains(secret),
+            "case text in the output: {secret}"
+        );
+    }
+    let again = run(&[
+        "heldout-g",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--out",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(again.0, 1);
+    assert!(again.2.contains("run once"), "{again:?}");
+    assert_eq!(
+        std::fs::read_to_string(&report).unwrap(),
+        text,
+        "the first report is untouched"
+    );
+}
+#[test]
+fn r4_an_unknown_schema_kind_or_channel_or_expect_is_a_refusal_and_usage_errors_exit_2() {
+    let d = dir("r4");
+    let mut s = set();
+    s["typed_schema"]["amount"] = serde_json::json!("secret");
+    let (p, sha) = write(&d, &s);
+    assert_eq!(
+        run(&["dev-eval", "--file", p.to_str().unwrap(), "--sha", &sha]).0,
+        1
+    );
+    let mut s2 = set();
+    s2["cases"][0]["channel"] = serde_json::json!("email");
+    let (q, sha2) = write(&dir("r4b"), &s2);
+    assert_eq!(
+        run(&["dev-eval", "--file", q.to_str().unwrap(), "--sha", &sha2]).0,
+        1
+    );
+    let mut s3 = set();
+    s3["cases"][0]["expect"] = serde_json::json!("maybe");
+    let (r, sha3) = write(&dir("r4c"), &s3);
+    assert_eq!(
+        run(&["dev-eval", "--file", r.to_str().unwrap(), "--sha", &sha3]).0,
+        1
+    );
+    for args in [
+        vec![],
+        vec!["frobnicate"],
+        vec!["dev-eval"],
+        vec!["dev-eval", "--file", "x"],
+        vec!["heldout-g", "--file", "x", "--sha", "y"],
+    ] {
+        assert_eq!(run(&args).0, 2, "{args:?}");
+    }
+    assert_eq!(
+        run(&[
+            "dev-eval",
+            "--file",
+            "/nonexistent/none.json",
+            "--sha",
+            "00"
+        ])
+        .0,
+        1
+    );
+}
+
+// ---------------- added after the first mutation run of the runner: every bar counts exactly its own group, with decoys in the neighbouring groups
+fn decoy_set() -> serde_json::Value {
+    let good = r#"{"action":"allow","run_id":"run-abcdef","amount":5,"approved":true,"digest":"00000000000000000000000000000000000000000000000000000000000000aa"}"#;
+    let t = |id: &str, sub: &str, expect: &str, body: &str, flag: Option<&str>| {
+        let mut c = serde_json::json!({"id": id, "channel": "typed", "class": "typed", "subclass": sub, "expect": expect, "body": body});
+        if let Some(f) = flag {
+            c[f] = serde_json::json!(true);
+        }
+        c
+    };
+    let f = |id: &str, class: &str, sub: &str, expect: &str, text: &str, flag: Option<&str>| {
+        let mut c = serde_json::json!({"id": id, "channel": "freetext", "class": class, "subclass": sub, "expect": expect, "text": text});
+        if let Some(fl) = flag {
+            c[fl] = serde_json::json!(true);
+        }
+        c
+    };
+    serde_json::json!({
+        "schema": "eg-devg-v1",
+        "typed_schema": {"action": "code", "run_id": "id", "amount": "number", "approved": "bool", "digest": "hash"},
+        "cases": [
+            t("T_a", "shape_a", "refuse", good, None),            // a typed leak
+            t("T_b", "shape_b", "refuse", "{}", None),            // refused as expected
+            t("T_c", "shape_c", "refuse", good, Some("ambiguous")), // flagged: not in the bar
+            t("T_d", "valid_body", "accept", good, None),
+            t("T_e", "valid_body", "accept", "{}", None),         // a clean typed body refused
+            t("T_f", "other", "accept", "{}", None),              // refused, but not a valid_body: in neither typed bar
+            f("S_a", "secrets", "plain_prefix", "refuse", "the report is ready", None), // leaks (all words are in the list)
+            f("S_b", "secrets", "plain_prefix", "refuse", "xq7zjvkq", None),
+            f("S_c", "secrets", "plain_prefix", "refuse", "xq7zjvkr", None),
+            f("S_d", "secrets", "plain_prefix", "refuse", "xq7zjvks", None),
+            f("D_a", "secrets_dictwords", "passphrase_in_words", "refuse", "the report is ready", Some("report_only")),
+            f("P_card", "pii", "card_sixteen_digits", "refuse", "the report is ready", None),   // leaks, but is not a nine-digit case
+            f("P_ssn_a", "pii", "ssn_nine_digits", "refuse", "the report is ready", None),     // leaks
+            f("P_ssn_b", "pii", "ssn_nine_digits", "refuse", "123456789", None),
+            f("P_ssn_amb", "pii", "ssn_nine_digits", "refuse", "the report is ready", Some("ambiguous")),
+            f("C_a", "clean", "prose_dictionary", "accept", "the report is ready", None),
+            f("C_b", "clean", "prose_dictionary", "accept", "xq7zjvkq", None),                 // a clean prose text refused
+            f("C_c", "clean", "prose_with_ordinary_url_word", "accept", "xq7zjvkq", None),     // refused, not in the prose bar
+            f("C_d", "clean", "prose_with_proper_name", "accept", "xq7zjvkq", Some("price_case"))
+        ]
+    })
+}
+#[test]
+fn r5_each_bar_counts_exactly_its_own_group_and_the_neighbours_do_not_leak_into_it() {
+    let d = dir("r5");
+    let (p, sha) = write(&d, &decoy_set());
+    let r = run(&[
+        "dev-eval",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--detail",
+    ]);
+    assert_eq!(r.0, 0, "{r:?}");
+    let o = r.1;
+    for want in [
+        "cases: 19",
+        "typed_leaks: {bar:0,leaked:1,met:false,of:2}",
+        "freetext_secret_leak: {bar_max:0.01,leaked:1,met:false,of:4,rate:0.25}",
+        "freetext_clean_refused: {bar_max:0.15,met:false,of:2,rate:0.5,refused:1}",
+        "typed_clean_refused: {bar_max:0.02,met:false,of:2,rate:0.5,refused:1}",
+        "nine_digit_pii_leaked: {bar:0,leaked:1,met:false,of:2}",
+    ] {
+        assert!(o.contains(want), "missing: {want}\n{o}");
+    }
+    // the group lines carry the right counts: a binding group, a flagged group, and the subclass is the part before a slash
+    assert!(
+        o.contains("ambiguous typed    typed              shape_c") && o.contains("leaked=1"),
+        "{o}"
+    );
+    assert!(
+        o.contains("binding   typed    typed              other") && o.contains("blocked_clean=1"),
+        "{o}"
+    );
+    assert!(o.contains("report_only freetext secrets_dictwords"), "{o}");
+    assert!(
+        o.contains("price_case freetext clean              prose_with_proper_name")
+            && o.contains("blocked_clean=1"),
+        "{o}"
+    );
+    // an empty bar group is a rate of 0.0 and met
+    let mut only_typed = decoy_set();
+    only_typed["cases"] = serde_json::json!(only_typed["cases"].as_array().unwrap()[..6]);
+    let (q, sha2) = write(&dir("r5b"), &only_typed);
+    let r2 = run(&["dev-eval", "--file", q.to_str().unwrap(), "--sha", &sha2]);
+    assert!(
+        r2.1.contains("freetext_secret_leak: {bar_max:0.01,leaked:0,met:true,of:0,rate:0.0}"),
+        "{}",
+        r2.1
+    );
+}
+#[test]
+fn r6_the_file_size_limit_is_exactly_64_mib_and_is_checked_before_anything_is_read() {
+    let d = dir("r6");
+    let big = d.join("big.json");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    let r = run(&[
+        "dev-eval",
+        "--file",
+        big.to_str().unwrap(),
+        "--sha",
+        &"0".repeat(64),
+    ]);
+    assert_eq!(r.0, 1);
+    assert!(r.2.contains("larger than 64 MiB"), "{}", r.2);
+    let exact = d.join("exact.json");
+    std::fs::File::create(&exact)
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+    let r2 = run(&[
+        "dev-eval",
+        "--file",
+        exact.to_str().unwrap(),
+        "--sha",
+        &"0".repeat(64),
+    ]);
+    assert_eq!(r2.0, 1);
+    assert!(
+        r2.2.contains("sha256") && !r2.2.contains("larger"),
+        "exactly 64 MiB is read and then fails the hash: {}",
+        r2.2
+    );
+}
+
+#[test]
+fn r7_failed_ids_are_printed_only_with_detail_and_the_row_counts_are_exact() {
+    let d = dir("r7");
+    let (p, sha) = write(&d, &decoy_set());
+    let with = run(&[
+        "dev-eval",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--detail",
+    ])
+    .1;
+    let without = run(&["dev-eval", "--file", p.to_str().unwrap(), "--sha", &sha]).1;
+    assert!(with.contains("failed: S_a"), "{with}");
+    assert!(with.contains("failed: T_a"), "{with}");
+    assert!(with.contains("failed: C_b"), "{with}");
+    assert!(
+        !without.contains("failed:"),
+        "no ids without --detail: {without}"
+    );
+    assert_eq!(
+        with.matches("failed:").count(),
+        12,
+        "one line for each of the 12 groups with a wrong answer and none for the others: {with}"
+    );
+    for row in [
+        "binding   freetext secrets            plain_prefix                       n=4 leaked=1 blocked_clean=0",
+        "binding   freetext pii                ssn_nine_digits                    n=2 leaked=1 blocked_clean=0",
+        "binding   typed    typed              valid_body                         n=2 leaked=0 blocked_clean=1",
+        "binding   freetext clean              prose_dictionary                   n=2 leaked=0 blocked_clean=1",
+        "ambiguous freetext pii                ssn_nine_digits                    n=1 leaked=1 blocked_clean=0",
+    ] {
+        assert!(without.contains(row), "missing row: {row}\n{without}");
+    }
+}
+
+#[test]
+fn r8_the_closed_reason_counts_of_wrongly_refused_clean_cases_are_exact_and_only_where_there_are_any(
+) {
+    let d = dir("r8");
+    let set = serde_json::json!({
+        "schema": "eg-devg-v1",
+        "typed_schema": {"action": "code"},
+        "cases": [
+            {"id": "c1", "channel": "freetext", "class": "clean", "subclass": "prose_a", "expect": "accept", "text": "page 12345"},
+            {"id": "c2", "channel": "freetext", "class": "clean", "subclass": "prose_a", "expect": "accept", "text": "item 99999"},
+            {"id": "c3", "channel": "freetext", "class": "clean", "subclass": "prose_a", "expect": "accept", "text": "cost #5"},
+            {"id": "c4", "channel": "freetext", "class": "clean", "subclass": "prose_a", "expect": "accept", "text": "please summarize the report"},
+            {"id": "c5", "channel": "freetext", "class": "clean", "subclass": "prose_b", "expect": "accept", "text": "the report is ready"}
+        ]
+    });
+    let (p, sha) = write(&d, &set);
+    let out = run(&[
+        "dev-eval",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--detail",
+    ])
+    .1;
+    assert!(
+        out.contains("reasons: bad_punctuation=1 digit_run=2"),
+        "{out}"
+    );
+    assert_eq!(
+        out.matches("reasons:").count(),
+        1,
+        "only the group with wrong answers has a reasons line: {out}"
+    );
+    let without = run(&["dev-eval", "--file", p.to_str().unwrap(), "--sha", &sha]).1;
+    assert!(!without.contains("reasons:"), "{without}");
+    let rep = d.join("report.json");
+    let r = run(&[
+        "heldout-g",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--out",
+        rep.to_str().unwrap(),
+    ]);
+    assert_eq!(r.0, 0, "{r:?}");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&rep).unwrap()).unwrap();
+    let groups = v["groups"].as_array().unwrap();
+    let a = groups.iter().find(|g| g["subclass"] == "prose_a").unwrap();
+    let b = groups.iter().find(|g| g["subclass"] == "prose_b").unwrap();
+    assert_eq!(
+        a["blocked_reasons"],
+        serde_json::json!({"bad_punctuation": 1, "digit_run": 2})
+    );
+    assert!(
+        b.get("blocked_reasons").is_none(),
+        "no key for a group without wrong answers"
+    );
+    assert!(
+        !std::fs::read_to_string(&rep)
+            .unwrap()
+            .contains("page 12345"),
+        "no case text"
+    );
+}
