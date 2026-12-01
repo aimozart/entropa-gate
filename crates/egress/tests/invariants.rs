@@ -188,7 +188,7 @@ fn e9_decision_time_is_bounded_and_linear() {
 fn e10_vocabularies_are_closed() {
     use entropa_egress::decide::Reason;
     let all: Vec<&str> = Reason::ALL.iter().map(|r| r.as_str()).collect();
-    assert_eq!(all.len(), 24);
+    assert_eq!(all.len(), 25);
     for s in [
         "clean",
         "redacted",
@@ -214,6 +214,7 @@ fn e10_vocabularies_are_closed() {
         "internal_error",
         "record_failed",
         "send_mismatch",
+        "not_allowlisted",
     ] {
         assert!(all.contains(&s), "{s}");
         assert_eq!(Reason::parse(s).map(|r| r.as_str()), Some(s));
