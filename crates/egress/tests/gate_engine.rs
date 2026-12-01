@@ -380,7 +380,7 @@ fn w11_known_limit_a_secret_of_ordinary_words_passes() {
     let p = gate_on("T1");
     assert_eq!(
         run(
-            &text("the passphrase is correct horse battery staple"),
+            &text("the phrase is correct horse battery staple"),
             &p,
             Tier::T1
         ),
