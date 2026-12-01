@@ -1,6 +1,9 @@
 [advisories]
 version = 2
 yanked = "deny"
+# RUSTSEC-2026-0543: chrono is unmaintained (not a vulnerability); no upgrade exists. It comes in
+# only through cedar-policy-core. Review when Cedar drops it.
+ignore = [{ id = "RUSTSEC-2026-0543", reason = "unmaintained, no upgrade; pulled in by cedar-policy-core only" }]
 
 [licenses]
 version = 2
