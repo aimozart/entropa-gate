@@ -10,12 +10,13 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const SETS: [&str; 5] = [
+const SETS: [&str; 6] = [
     "eval_dev",
     "eval_dev_c",
     "eval_dev_d",
     "eval_dev_e",
     "eval_dev_f",
+    "eval_dev_g",
 ];
 
 struct Null;
