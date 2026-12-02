@@ -1,0 +1,18 @@
+{
+ "counts": {
+  "clean": 600,
+  "families": {
+   "prose_mixed": 144,
+   "prose_names": 54,
+   "prose_numbers": 97,
+   "prose_uk": 143,
+   "prose_us": 162
+  }
+ },
+ "files": {
+  "eg_clean_prose.jsonl": "243c5c827889d0df7ef6e234112ddbf49f3fcb2ec06dd8a928cb817b340af8f3",
+  "eg_policy_extra.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+ },
+ "note": "frozen before any vocabulary change; written by the same author as the word lists, so its figures are dev numbers",
+ "seed": 20261202
+}
