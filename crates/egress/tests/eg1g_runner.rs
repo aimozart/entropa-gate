@@ -462,3 +462,103 @@ fn r8_the_closed_reason_counts_of_wrongly_refused_clean_cases_are_exact_and_only
         "no case text"
     );
 }
+
+/// The keys of every object in a JSON text, in the order the text writes them (read by hand, so the check does not depend on how serde_json was built).
+fn key_runs(text: &str) -> Vec<Vec<String>> {
+    let b = text.as_bytes();
+    let mut stack: Vec<Vec<String>> = Vec::new();
+    let mut done: Vec<Vec<String>> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'{' => stack.push(Vec::new()),
+            b'}' => done.push(stack.pop().unwrap()),
+            b'"' => {
+                let mut j = i + 1;
+                while b[j] != b'"' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                let mut k = j + 1;
+                while k < b.len() && b[k] == b' ' {
+                    k += 1;
+                }
+                if k < b.len() && b[k] == b':' {
+                    if let Some(top) = stack.last_mut() {
+                        top.push(text[i + 1..j].to_string());
+                    }
+                }
+                i = j;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    done
+}
+
+#[test]
+fn r9_the_report_writes_every_object_with_sorted_keys_in_every_build() {
+    // the sealed rounds ran this tool built alone, where serde_json writes sorted keys; a build that turns on preserve_order must give the same text
+    for (tag, v) in [("r9a", set()), ("r9b", decoy_set())] {
+        let d = dir(tag);
+        let (p, sha) = write(&d, &v);
+        let r = run(&[
+            "dev-eval",
+            "--file",
+            p.to_str().unwrap(),
+            "--sha",
+            &sha,
+            "--detail",
+        ]);
+        assert_eq!(r.0, 0, "{r:?}");
+        let names: Vec<&str> =
+            r.1.lines()
+                .filter(|l| l.contains(": {"))
+                .map(|l| l.split(':').next().unwrap())
+                .collect();
+        let mut sorted_names = names.clone();
+        sorted_names.sort();
+        assert_eq!(names, sorted_names, "bar lines in order: {}", r.1);
+        for l in r.1.lines().filter(|l| l.contains(": {")) {
+            let inner = &l[l.find('{').unwrap() + 1..l.find('}').unwrap()];
+            let keys: Vec<&str> = inner
+                .split(',')
+                .map(|kv| kv.split(':').next().unwrap())
+                .collect();
+            let mut s = keys.clone();
+            s.sort();
+            assert_eq!(keys, s, "{l}");
+        }
+        for l in
+            r.1.lines()
+                .filter(|l| l.trim_start().starts_with("reasons:"))
+        {
+            let keys: Vec<&str> = l
+                .trim_start()
+                .trim_start_matches("reasons:")
+                .split_whitespace()
+                .map(|kv| kv.split('=').next().unwrap())
+                .collect();
+            let mut s = keys.clone();
+            s.sort();
+            assert_eq!(keys, s, "{l}");
+        }
+        let rep = d.join("report.json");
+        let r = run(&[
+            "heldout-g",
+            "--file",
+            p.to_str().unwrap(),
+            "--sha",
+            &sha,
+            "--out",
+            rep.to_str().unwrap(),
+        ]);
+        assert_eq!(r.0, 0, "{r:?}");
+        let text = std::fs::read_to_string(&rep).unwrap();
+        for keys in key_runs(&text) {
+            let mut s = keys.clone();
+            s.sort();
+            assert_eq!(keys, s, "report object keys");
+        }
+    }
+}
