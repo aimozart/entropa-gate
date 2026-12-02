@@ -117,12 +117,30 @@ fn dev_sig(key: &[u8], canonical: &[u8]) -> String {
     h.update(canonical);
     hex::encode(h.finalize())
 }
+/// The same value with the keys of every object in sorted order. serde_json keeps the text's key order when any crate in the build turns on its
+/// `preserve_order` feature, so the order is set here explicitly: the canonical bytes (signed and hashed) then depend on the content only.
+fn sorted(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            let mut out = serde_json::Map::new();
+            for k in keys {
+                out.insert(k.clone(), sorted(&m[k]));
+            }
+            Value::Object(out)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}
 fn canonical_of(v: &Value) -> Vec<u8> {
+    // remove the signature BEFORE sorting: with `preserve_order`, removing a key moves the last key into its place
     let mut v = v.clone();
     if let Some(o) = v.as_object_mut() {
         o.remove("signature");
     }
-    serde_json::to_vec(&v).unwrap_or_default()
+    serde_json::to_vec(&sorted(&v)).unwrap_or_default()
 }
 /// Add a dev signature to a policy JSON text (tests and tools).
 pub fn sign_dev(json_text: &str, key: &[u8]) -> String {
