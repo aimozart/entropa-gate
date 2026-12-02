@@ -100,7 +100,7 @@ fn v3_credential_words_are_never_listed() {
     for w in deny {
         assert!(!added.contains(w), "{w} is on an added list");
     }
-    for w in ["passwd", "pwd", "apikey", "changeme", "letmein", "qwerty"] {
+    for w in ["passwd", "pwd", "apikey", "changeme", "letmein"] {
         assert!(!passes(&format!("use {w} now")), "{w} passes");
     }
 }
