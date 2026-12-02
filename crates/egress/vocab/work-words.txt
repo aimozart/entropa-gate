@@ -1,0 +1,4 @@
+# Everyday work words missing from base-words.txt (word, reason). Add a word only with a one-line reason; never a credential-like word.
+config	common short form of configuration in work requests (40 dev clean cases refused for it)
+passphrase	ordinary English word for a phrase used as a password; refused in an earlier test sentence
+runbook	common operations word for a written procedure (100 dev clean cases refused for it)

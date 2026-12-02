@@ -21,6 +21,10 @@ pub const MAX_TOTAL_DIGITS: usize = 8;
 const MAX_SAFE_INT: u64 = (1 << 53) - 1;
 /// The pinned base word list (see crates/egress/vocab/NOTICE-wordlist.txt for its origin and licence).
 const BASE_WORDS: &str = include_str!("../vocab/base-words.txt");
+/// British spellings derived by rule from the base list (scripts/gen-british-variants.py; variant, source word, rule).
+const BRITISH_VARIANTS: &str = include_str!("../vocab/british-variants.txt");
+/// Everyday work words missing from the base list, each with a reason (word, reason).
+const WORK_WORDS: &str = include_str!("../vocab/work-words.txt");
 /// Hyphen-joined tokens with a digit that free text may hold (EG1h D3); every other hyphen run with a digit is refused.
 const BASE_HYPHEN_DIGIT: &str = include_str!("../vocab/hyphen-digit.txt");
 /// Registered ALL-CAPS acronyms (EG1h D4).
@@ -238,6 +242,8 @@ pub fn check_typed(schema: &Schema, body: &[u8]) -> Result<(), Reason> {
 #[derive(Debug, Clone, Default)]
 pub struct Vocabulary {
     words: Arc<HashSet<String>>,
+    /// Words of the added lists (British variants, work words), kept apart from the pinned base list.
+    listed: Arc<HashSet<String>>,
     extra: HashSet<String>,
     /// Registered hyphen runs that contain a digit (lower case).
     hyphen_digit: Arc<HashSet<String>>,
@@ -250,6 +256,7 @@ impl Vocabulary {
     pub fn from_words(words: &[&str]) -> Vocabulary {
         Vocabulary {
             words: Arc::new(words.iter().map(|w| w.to_ascii_lowercase()).collect()),
+            listed: Arc::default(),
             extra: HashSet::new(),
             hyphen_digit: Arc::default(),
             acronyms: Arc::default(),
@@ -260,7 +267,7 @@ impl Vocabulary {
         self.extra.extend(tokens.iter().map(|t| (*t).to_string()));
         self
     }
-    /// The pinned base list shipped with the guard (about 73,000 lower-case words; parsed once).
+    /// The pinned base list shipped with the guard (about 73,000 lower-case words), plus the added lists (British variants, work words); parsed once.
     pub fn base() -> Vocabulary {
         static WORDS: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
         let words = WORDS.get_or_init(|| {
@@ -272,10 +279,23 @@ impl Vocabulary {
                     .collect(),
             )
         });
+        static LISTED: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
+        let listed = LISTED.get_or_init(|| {
+            Arc::new(
+                BRITISH_VARIANTS
+                    .lines()
+                    .chain(WORK_WORDS.lines())
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .filter_map(|l| l.split('\t').next())
+                    .map(str::to_string)
+                    .collect(),
+            )
+        });
         static HYPHEN: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
         static ACRONYMS: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
         Vocabulary {
             words: Arc::clone(words),
+            listed: Arc::clone(listed),
             extra: HashSet::new(),
             hyphen_digit: Arc::clone(
                 HYPHEN.get_or_init(|| Arc::new(list_lines(BASE_HYPHEN_DIGIT))),
@@ -311,7 +331,7 @@ impl Vocabulary {
     }
     /// Whether a lower-case word is in the vocabulary.
     pub fn contains_word(&self, w: &str) -> bool {
-        self.words.contains(w)
+        self.words.contains(w) || self.listed.contains(w)
     }
     /// Whether an exact extra token (closed code or tenant id) is registered.
     pub fn contains_extra(&self, t: &str) -> bool {
@@ -320,6 +340,10 @@ impl Vocabulary {
     /// Number of words in the base part.
     pub fn word_count(&self) -> usize {
         self.words.len()
+    }
+    /// Number of words in the added lists.
+    pub fn listed_count(&self) -> usize {
+        self.listed.len()
     }
 }
 
