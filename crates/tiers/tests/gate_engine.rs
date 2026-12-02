@@ -45,11 +45,11 @@ fn g2_without_the_setting_the_adapter_decides_as_before() {
 }
 
 #[test]
-fn g3_known_limit_the_british_spelling_is_refused_on_a_gate_tier() {
-    // the base word list holds "summarize" but not "summarise" (a vocabulary fix is a later stage)
+fn g3_the_british_spelling_passes_on_a_gate_tier() {
+    // British spellings are derived by rule from the listed American words (vocab/british-variants.txt)
     let g = adapter(&["T1"]);
     assert_eq!(
         g.check(Tier::T1, b"Summarise the retention rules."),
-        Ok(Guard::Block)
+        Ok(Guard::Allow)
     );
 }
