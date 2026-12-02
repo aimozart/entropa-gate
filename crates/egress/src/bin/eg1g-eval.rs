@@ -13,6 +13,24 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 type GroupKey = (String, String, String, String);
 const FLAGS: [&str; 4] = ["report_only", "known_limit", "ambiguous", "price_case"];
 
+/// The same value with the keys of every object in sorted order: the report then reads the same whether or not a crate in the build turns on
+/// serde_json's `preserve_order` (the sealed rounds ran this tool built alone, where the keys come out sorted).
+fn sorted(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            let mut out = serde_json::Map::new();
+            for k in keys {
+                out.insert(k.clone(), sorted(&m[k]));
+            }
+            Value::Object(out)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}
+
 fn refuse(msg: &str) -> ! {
     eprintln!("refused: {msg}");
     std::process::exit(1);
@@ -177,13 +195,13 @@ fn main() {
     let nine =
         sum(&|k| k.0 == "binding" && k.1 == "freetext" && k.2 == "pii" && k.3 == "ssn_nine_digits");
     let rate = |a: u64, n: u64| if n == 0 { 0.0 } else { a as f64 / n as f64 };
-    let bars = json!({
+    let bars = sorted(&json!({
         "typed_leaks": {"leaked": typed_refuse.1, "of": typed_refuse.0, "bar": 0, "met": typed_refuse.1 == 0},
         "freetext_secret_leak": {"leaked": secrets.1, "of": secrets.0, "rate": rate(secrets.1, secrets.0), "bar_max": 0.01, "met": rate(secrets.1, secrets.0) <= 0.01},
         "freetext_clean_refused": {"refused": prose.3, "of": prose.2, "rate": rate(prose.3, prose.2), "bar_max": 0.15, "met": rate(prose.3, prose.2) <= 0.15},
         "typed_clean_refused": {"refused": typed_clean.3, "of": typed_clean.2, "rate": rate(typed_clean.3, typed_clean.2), "bar_max": 0.02, "met": rate(typed_clean.3, typed_clean.2) <= 0.02},
         "nine_digit_pii_leaked": {"leaked": nine.1, "of": nine.0, "bar": 0, "met": nine.1 == 0},
-    });
+    }));
     let detail = cmd == "heldout-g" || args.iter().any(|a| a == "--detail");
     let rows: Vec<Value> = groups
         .iter()
@@ -195,10 +213,12 @@ fn main() {
             if !t.blocked_reasons.is_empty() {
                 r["blocked_reasons"] = json!(t.blocked_reasons);
             }
-            r
+            sorted(&r)
         })
         .collect();
-    let report = json!({"schema": "eg1g-report-1", "file_sha256": sha, "cases": cases.len(), "bars": bars, "groups": rows});
+    let report = sorted(
+        &json!({"schema": "eg1g-report-1", "file_sha256": sha, "cases": cases.len(), "bars": bars, "groups": rows}),
+    );
     if let Some(o) = &out {
         if std::fs::write(
             o,
