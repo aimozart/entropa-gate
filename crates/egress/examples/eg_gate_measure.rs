@@ -10,13 +10,14 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const SETS: [&str; 6] = [
+const SETS: [&str; 7] = [
     "eval_dev",
     "eval_dev_c",
     "eval_dev_d",
     "eval_dev_e",
     "eval_dev_f",
     "eval_dev_g",
+    "eval_dev_g2",
 ];
 
 struct Null;
@@ -64,6 +65,8 @@ fn files(set: &str) -> Vec<String> {
 
 fn main() {
     let mut rows = Vec::new();
+    // per family of the prose sets (eval_dev_g, eval_dev_g2): cases, blocked with the default engine, blocked on the gate tier
+    let mut fams: std::collections::BTreeMap<(String, String), [usize; 3]> = Default::default();
     for set in SETS {
         let (def, gate) = policies(set);
         for f in files(set) {
@@ -77,6 +80,18 @@ fn main() {
                     let o = run_case_with(c, p, Pipeline::V1).unwrap();
                     r[i].0 += usize::from(o.action == Action::Block);
                     r[i].1 += usize::from(o.pass);
+                    if set.starts_with("eval_dev_g") {
+                        let e = fams
+                            .entry((
+                                set.to_string(),
+                                c["family"].as_str().unwrap_or("?").to_string(),
+                            ))
+                            .or_default();
+                        if i == 0 {
+                            e[0] += 1;
+                        }
+                        e[1 + i] += usize::from(o.action == Action::Block);
+                    }
                 }
             }
             rows.push(json!({
@@ -121,6 +136,6 @@ fn main() {
     let lat = json!({"default": per(&def), "gate": per(&gate)});
     println!(
         "{}",
-        serde_json::to_string_pretty(&json!({"rows": rows, "latency_t1_clean_f": lat})).unwrap()
+        serde_json::to_string_pretty(&json!({"rows": rows, "families": fams.iter().map(|((s, f), v)| json!({"set": s, "family": f, "cases": v[0], "default_blocked": v[1], "gate_blocked": v[2]})).collect::<Vec<_>>(), "latency_t1_clean_f": lat})).unwrap()
     );
 }
