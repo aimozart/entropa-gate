@@ -232,3 +232,22 @@ fn n8_with_the_dev_registered_names_unregistered_name_sentences_stay_refused() {
     }
     assert_eq!((n, refused), (80, 80));
 }
+
+#[test]
+fn n9_an_out_of_order_list_is_invalid_and_the_error_says_why() {
+    // ascending order is ASCII byte order, case-sensitive ("Zoe" < "ab" would not matter: every name is Capitalised)
+    for bad in [
+        json!(["Kenji", "Femi"]),
+        json!(["Femi", "Kenji", "Kenji"]),
+        json!(["Mary-Jane", "Mary"]),
+    ] {
+        match policy(Some(bad.clone()), true) {
+            Err(PolicyError::Invalid(m)) => assert!(m.contains("ascending"), "{bad}: {m}"),
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    assert!(
+        policy(Some(json!(["Mary", "Mary-Jane"])), true).is_ok(),
+        "Mary < Mary-Jane in byte order"
+    );
+}
