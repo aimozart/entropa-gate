@@ -3,7 +3,9 @@
 # Action versions are pinned by commit SHA (checked with git ls-remote on 2026-10-20).
 name: ci
 on:
+  # once per pull request (pull_request), and on main after a merge; a push to a pull request's branch does not start a second run
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "17 5 * * *" # nightly: mutation testing and fuzz smoke
