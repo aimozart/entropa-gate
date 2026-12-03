@@ -216,6 +216,51 @@ struct Raw {
     markers: Vec<String>,
     marker_key: String,
     examples: Vec<String>,
+    /// Registered names (optional; read as a JSON value so that every malformed list is an invalid policy, not a parse error).
+    #[serde(default)]
+    names: Option<Value>,
+}
+
+/// Most names a policy may register.
+pub const MAX_NAMES: usize = 5_000;
+
+/// A registered name: one to three hyphen-joined parts, each a capital ASCII letter followed by 1 to 23 lower-case ASCII letters.
+fn name_ok(n: &str) -> bool {
+    let parts: Vec<&str> = n.split('-').collect();
+    (1..=3).contains(&parts.len())
+        && parts.iter().all(|p| {
+            let b = p.as_bytes();
+            (2..=24).contains(&b.len())
+                && b[0].is_ascii_uppercase()
+                && b[1..].iter().all(u8::is_ascii_lowercase)
+        })
+}
+
+/// The list of registered names: an array of valid names in strictly ascending ASCII byte order (so no duplicates, and one signed form per set).
+fn names_of(v: &Option<Value>) -> Result<Vec<String>, PolicyError> {
+    let Some(v) = v else {
+        return Ok(vec![]);
+    };
+    let Some(a) = v.as_array() else {
+        return bad("names must be a list");
+    };
+    if a.len() > MAX_NAMES {
+        return bad("names: at most 5,000");
+    }
+    let mut out: Vec<String> = Vec::with_capacity(a.len());
+    for x in a {
+        let Some(n) = x.as_str() else {
+            return bad("names: every entry must be a string");
+        };
+        if !name_ok(n) {
+            return bad("names: an entry is not a valid name");
+        }
+        if out.last().is_some_and(|prev| prev.as_str() >= n) {
+            return bad("names must be in strictly ascending ASCII byte order (no duplicates)");
+        }
+        out.push(n.to_string());
+    }
+    Ok(out)
 }
 
 /// A destination on the closed list.
@@ -260,6 +305,7 @@ pub struct Policy {
     modes: BTreeMap<(Tier, Det), Mode>,
     egress: BTreeMap<Tier, bool>,
     engines: BTreeMap<Tier, Engine>,
+    names: Vec<String>,
     cfg: DetectCfg,
 }
 
@@ -385,6 +431,7 @@ impl Policy {
                 return bad("floor classes may not loosen toward higher tiers");
             }
         }
+        let names = names_of(&raw.names)?;
         let cfg = DetectCfg {
             terms: raw
                 .terms
@@ -409,6 +456,7 @@ impl Policy {
             modes,
             egress,
             engines,
+            names,
             cfg,
         })
     }
@@ -439,6 +487,10 @@ impl Policy {
     /// May this tier send at all?
     pub fn allows_egress(&self, tier: Tier) -> bool {
         tier != Tier::T0 && self.egress.get(&tier).copied().unwrap_or(false)
+    }
+    /// The registered names (empty when the policy has none), in ascending order.
+    pub fn names(&self) -> &[String] {
+        &self.names
     }
     /// The engine of a tier (default: the detectors only).
     pub fn engine(&self, tier: Tier) -> Engine {

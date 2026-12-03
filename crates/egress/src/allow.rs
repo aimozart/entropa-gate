@@ -253,6 +253,8 @@ pub struct Vocabulary {
     acronyms: Arc<HashSet<String>>,
     /// The closed contraction table, as "suffix<TAB>stem" (base vocabulary only).
     contractions: Arc<HashSet<String>>,
+    /// Registered names (from a verified policy): accepted only as a whole word or a whole hyphen run, exactly as written.
+    names: HashSet<String>,
 }
 
 impl Vocabulary {
@@ -265,6 +267,7 @@ impl Vocabulary {
             hyphen_digit: Arc::default(),
             acronyms: Arc::default(),
             contractions: Arc::default(),
+            names: HashSet::new(),
         }
     }
     /// The same vocabulary plus exact extra tokens (closed codes and tenant ids; they may contain digits and hyphens).
@@ -310,6 +313,7 @@ impl Vocabulary {
             contractions: Arc::clone(
                 CONTRACTIONS_SET.get_or_init(|| Arc::new(list_lines(CONTRACTIONS))),
             ),
+            names: HashSet::new(),
         }
     }
     /// The same vocabulary plus registered hyphen runs that contain a digit (lower case, exact).
@@ -341,6 +345,15 @@ impl Vocabulary {
     /// Whether a lower-case word is in the vocabulary.
     pub fn contains_word(&self, w: &str) -> bool {
         self.words.contains(w) || self.listed.contains(w)
+    }
+    /// The same vocabulary plus registered names (from a verified policy; the policy has already checked their shape and order).
+    pub fn with_names(mut self, names: &[String]) -> Vocabulary {
+        self.names.extend(names.iter().cloned());
+        self
+    }
+    /// Whether a whole word or hyphen run is a registered name, exactly as written.
+    pub fn contains_name(&self, run: &str) -> bool {
+        self.names.contains(run)
     }
     /// Whether an exact extra token (closed code or tenant id) is registered.
     pub fn contains_extra(&self, t: &str) -> bool {
@@ -447,6 +460,11 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                 j += 1;
             }
             let run = &text[start..j];
+            if vocab.contains_name(run) {
+                // a name registered in the signed policy, matched as the whole run only (its parts are not names on their own)
+                i = j;
+                continue;
+            }
             if vocab.contains_hyphen_digit_run(run) {
                 // a registered token such as covid-19 or 3-day: a word of the vocabulary, its digits are not a number
                 i = j;
