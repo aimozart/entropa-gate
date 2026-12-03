@@ -14,7 +14,7 @@ A post-quantum signed Merkle transparency log for the decisions of AI agents and
 
 ## What is built
 - **Ledger and verifier**: signed, append-only, hash-chained records with ML-DSA-65 signatures and Merkle checkpoints; an offline verifier; a witness that cosigns checkpoints (`crates/core`, `ledger`, `witness`, `nodecore`, `platinum`, `gate`).
-- **Egress guard**: a rule engine that decides whether an outbound request may leave (`crates/egress`). A structural, typed-fields layer sits in front of a heuristic secret scanner.
+- **Egress guard**: a rule engine that decides whether an outbound request may leave (`crates/egress`): a closed list of destinations per tier, then a heuristic scanner for secrets and personal data. A typed-fields check (the contained form) exists as library code used by the evaluation tools; the product does not call it.
 - **Access tokens, tiers and change control** (`crates/tokens`, `tiers`) and a **retrieval service over a sealed corpus** of standards (`crates/standards`; the corpus text is NOT in this repository).
 - **"Try the gate"**: a small HTTP service around the guard, its container image build and a sealed-scenario runner (`crates/try`, `try-http`).
 - Release tooling and the scripts that produced the evidence under `docs/evidence`. (The website copy is not part of this repository.)
