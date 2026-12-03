@@ -19,22 +19,32 @@ env:
   EG1_CASES: "2000"
   H13_CASES: "2000"
   ENTROPA_REQUIRE_TOOLS: "1"
-  IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES ENTROPA_REQUIRE_TOOLS"
+  # The heavy suites run reduced on pull requests and on main (they print "reduced counts: ... not a result"); the scheduled job
+  # full-tests sets these to "" (full size), so the full proof is moved to the nightly run, never dropped.
+  AT_BATTERY_PER_CLASS: "30"
+  INCREMENTAL_BIG_APPENDS: "300"
+  HARDENING_CASES: "20000"
+  TRY_CONTRACT_CALLS: "2000"
+  IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES ENTROPA_REQUIRE_TOOLS AT_BATTERY_PER_CLASS INCREMENTAL_BIG_APPENDS HARDENING_CASES TRY_CONTRACT_CALLS"
 jobs:
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: fmt, clippy, test, doc, deny, audit
         run: scripts/check.sh
   coverage:
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: line coverage with a floor
         run: FLOOR=${COVERAGE_FLOOR:-65} scripts/coverage.sh
   sbom:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - run: scripts/sbom.sh
@@ -51,3 +61,18 @@ jobs:
       - run: scripts/mutants.sh entropa-core entropa-kms
       - run: scripts/fuzz.sh decode_record 60
       - run: scripts/fuzz.sh receipt_json 60
+  full-tests:
+    # the full proof: the heavy suites at full size (empty knob = full); the property-test caps above still apply here, their full
+    # counts are the release runs
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      AT_BATTERY_PER_CLASS: ""
+      INCREMENTAL_BIG_APPENDS: ""
+      HARDENING_CASES: ""
+      TRY_CONTRACT_CALLS: ""
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: fmt, clippy, test (full size), doc, deny, audit
+        run: scripts/check.sh
