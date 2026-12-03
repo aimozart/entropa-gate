@@ -570,6 +570,7 @@ fn t13_the_denial_codes_written_to_the_trail_are_the_documented_closed_words() {
         (Deny::Widened, "widened"),
         (Deny::ParentMismatch, "parent_mismatch"),
         (Deny::TooManyBlocks, "too_many_blocks"),
+        (Deny::ParentMissing, "parent_missing"),
     ];
     for (d, s) in all {
         assert_eq!(d.as_str(), s);
@@ -577,5 +578,5 @@ fn t13_the_denial_codes_written_to_the_trail_are_the_documented_closed_words() {
     let mut words: Vec<&str> = all.iter().map(|(_, s)| *s).collect();
     words.sort_unstable();
     words.dedup();
-    assert_eq!(words.len(), 18, "eighteen distinct codes");
+    assert_eq!(words.len(), 19, "nineteen distinct codes");
 }
