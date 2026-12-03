@@ -17,6 +17,7 @@ scripts/tests/vendor-optional.sh
 scripts/tests/ci-case-caps.sh
 scripts/tests/ci-quality.sh
 scripts/tests/ci-triggers.sh
+scripts/tests/ci-deps-opt.sh
 in_dev bash -ec '
 set -x
 cargo fmt --all -- --check
