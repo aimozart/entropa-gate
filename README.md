@@ -4,7 +4,7 @@
 
 **Our mission.** AI systems are being trusted with decisions about people's money, health, work and safety, and almost no one outside the vendor can check what they did or why. We think that is dangerous. Entropa exists to make AI and LLM security, and tamper-evident, post-quantum-signed audit trails, free and open for everyone: tools that limit what an AI can read and send, and a signed record of every decision that anyone can verify for themselves, today and after quantum computers. We publish our results, including every failure, because public safety needs proof, not promises.
 
-A post-quantum signed Merkle transparency log for the decisions of AI agents and people, with a default-deny egress guard in front of model calls, access tokens, tiers and change control around it, and a way for a reader to check all of it offline. Written in Rust.
+A post-quantum signed Merkle transparency log for the decisions of AI agents and people, with an egress guard in front of model calls (a closed list of destinations per tier and a heuristic scanner for secrets and personal data), access tokens, tiers and change control around it, and a way for a reader to check all of it offline. Written in Rust.
 
 **Status: a research prototype, published in full.** Nothing here has had an independent review. Every number below is our own measurement, or a re-run by a second reviewer, and failures are reported next to successes. Do not rely on it to protect real data.
 
