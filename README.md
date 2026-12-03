@@ -23,7 +23,7 @@ A post-quantum signed Merkle transparency log for the decisions of AI agents and
 - **Egress guard, sealed rounds 5 and 6: FAILED.** The product's guard is the pipeline sealed in round 5: 293 of 1,113 secret-bearing requests leaked. Round 6 measured a variant with a context detector (pipeline v2): 468 of 1,042 leaked (44.9 percent), against our forecast of 2 to 10 percent; that variant exists as evaluation code and the product does not call it. The guard is a heuristic with known misses and must not be used as a complete secret filter.
 - **Retrieval, sealed round 3:** one of 24 planted-instruction cases was obeyed (the bar was none); description-only questions were answered correctly in 7 of 39.
 - **"Try the gate" HTTP service, sealed round:** 442 of 448 scenarios passed; five of the six failures were flaws in the test set and one is a real minor gap (a request without a `Host` header is answered).
-- Tokens and tiers: 2,090 attack scenarios in 13 classes; one real hole was found and is still open: a child token presented without its parent is accepted (`crates/tokens/src/design_a.rs`, `verify_a`: the parent is checked only when one is presented; the `_ => {}` arm lets a token that names a parent pass without it).
+- Tokens and tiers: 2,090 attack scenarios in 13 classes; one real hole was found: a child token presented without its parent was accepted. It is fixed in commit ca08c34 (a token that names a parent is now refused without it, reason `parent_missing`) and tested against a development replica of the class (38 of 38 refused); the sealed re-run is pending.
 Each set is spent after one run and is never reused as a bar. The sealed sets themselves are not published.
 
 ## Building and testing
