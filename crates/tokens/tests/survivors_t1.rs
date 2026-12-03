@@ -518,8 +518,13 @@ fn t11_token_size_duplicate_keys_and_the_parent_checks() {
         Err(Deny::ParentMismatch),
         "a parent that was not named"
     );
-    // a named parent that is not presented is simply not checked (the verifier checks what it is given)
-    assert!(verify_a(&child, &trust, &policy(), Some(&list), None).is_ok());
+    // a named parent that is not presented: refused (fail closed), the narrowing law cannot be checked without it
+    assert_eq!(
+        verify_a(&child, &trust, &policy(), Some(&list), None)
+            .map_err(|d| d.as_str())
+            .map(|v| v.token_id),
+        Err("parent_missing")
+    );
 }
 
 // ---- the two survivors that were testable after the first kill-check ----
