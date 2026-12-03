@@ -19,6 +19,7 @@ scripts/tests/ci-quality.sh
 scripts/tests/ci-triggers.sh
 scripts/tests/ci-deps-opt.sh
 scripts/tests/ci-knobs.sh
+scripts/tests/ci-split.sh
 in_dev bash -ec '
 set -x
 cargo fmt --all -- --check
