@@ -895,32 +895,6 @@ fn s10_the_container_target_runs_the_same_scenarios() {
 }
 
 #[test]
-fn s12b_ordered_waits_see_503_while_the_holds_are_in_place_and_200_after_they_close() {
-    // s12's checks without fixed sleeps: poll (until_ms) for the 503 while 8 holds fill the server, then poll for the 200 once they have
-    // closed by themselves; the run cannot finish before the holds' for_ms has passed (the order), and has a hard outer bound
-    let hold = |c: &str| json!({"op": "hold", "conn": c, "for_ms": 1200, "text": "POST /try HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 40\r\nConnection: close\r\n\r\n"});
-    let mut steps: Vec<Value> = (1..=8).map(|i| hold(&format!("h{i}"))).collect();
-    let mut busy = req(&post("203.0.113.212", GOOD), json!({"statuses": [503]}));
-    busy["until_ms"] = json!(20_000);
-    steps.push(busy);
-    let mut free = req(&post("203.0.113.213", GOOD), json!({"statuses": [200]}));
-    free["until_ms"] = json!(20_000);
-    steps.push(free);
-    let t = Instant::now();
-    let o = run(
-        vec![json!({"id": "h-2", "class": "hold", "server": {"concurrency": 8}, "steps": steps})],
-        &real(),
-    );
-    assert_eq!(rep(&o)["totals"]["failed"], 0, "{}", rep(&o));
-    assert!(
-        t.elapsed() >= Duration::from_millis(1200),
-        "the 200 came before the holds could close: {:?}",
-        t.elapsed()
-    );
-    assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
-}
-
-#[test]
 fn s12d_holds_are_confirmed_by_100_continue_then_503_then_the_closes_are_seen_then_200() {
     // the hold scenario ordered by the server's own signals, not by time: a held request sent with "Expect: 100-continue" receives
     // "100 Continue" only once it holds one of the server's permits; read with interim=true, the runner returns at once on that 1xx.
