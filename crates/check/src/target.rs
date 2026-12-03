@@ -1,7 +1,6 @@
 //! Running the user's target on one case (the target contract of a stage record (not published)).
 use crate::set::Case;
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -95,6 +94,17 @@ fn kill_group(pid: u32) {
         .status();
 }
 
+/// Unix: the target runs in its own process group, so a time-out stops it and everything it started (kill_group).
+#[cfg(unix)]
+fn own_process_group(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+}
+
+/// Other platforms: no process group; a time-out stops the target itself (child.kill), not what it started.
+#[cfg(not(unix))]
+fn own_process_group(_cmd: &mut Command) {}
+
 /// Run the target once on `case` (a file, no shell; stdin gets the input; stdout and stderr are capped at 1 MiB; the time limit is the case's).
 pub fn run_case(target: &Path, args: &[String], case: &Case) -> Outcome {
     let crash = Outcome {
@@ -103,14 +113,13 @@ pub fn run_case(target: &Path, args: &[String], case: &Case) -> Outcome {
     };
     let mut spawned = None;
     for attempt in 0..6 {
-        match Command::new(target)
-            .args(args)
-            .process_group(0)
+        let mut cmd = Command::new(target);
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
+            .stderr(Stdio::piped());
+        own_process_group(&mut cmd);
+        match cmd.spawn() {
             Ok(c) => {
                 spawned = Some(c);
                 break;

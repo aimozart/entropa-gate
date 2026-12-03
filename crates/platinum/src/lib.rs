@@ -17,7 +17,6 @@ use entropa_core::{CheckpointSigner, Probe};
 use entropa_ledger::{decode_event, plain_english, EventFields, FileStore, Kind, LedgerStore};
 use serde_json::{json, Value};
 use std::io::Read;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub mod serve;
@@ -113,10 +112,23 @@ fn key_location(dir: &Path, ledger: Ledger) -> Option<(PathBuf, KeySource, bool)
         .then_some((legacy, KeySource::LegacyShared, false))
 }
 
+/// Unix: a key file is private when neither group nor others may read or write it (mode & 0o077 == 0).
+#[cfg(unix)]
+fn key_file_private(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o077 == 0
+}
+
+/// Other platforms have no owner-only check here yet, so no key file is accepted (fail closed).
+#[cfg(not(unix))]
+fn key_file_private(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn read_probe(path: &Path, external: bool) -> Res<Probe> {
     let meta = std::fs::metadata(path).map_err(|_| "no key file (run init first)".to_string())?;
     // an external path points at a mounted secret (a managed secret store sets its own permissions)
-    if !external && meta.permissions().mode() & 0o077 != 0 {
+    if !external && !key_file_private(&meta) {
         return fail("the key file must not be readable by group or others (chmod 600)");
     }
     let seed = std::fs::read_to_string(path).map_err(|_| "cannot read the key file".to_string())?;
@@ -158,6 +170,7 @@ pub fn node_signer(dir: &Path) -> Res<Box<dyn CheckpointSigner>> {
 }
 
 fn write_new_key(path: &Path) -> Res<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     let mut seed = [0u8; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut seed))
@@ -404,4 +417,35 @@ fn export_in(dir: &Path, sub: &str, ledger: Ledger, verified: String) -> Res<Val
 
 fn verify_in(dir: &Path, sub: &str, accept: fn(Kind) -> bool, pubkey: &str) -> Res<String> {
     entropa_nodecore::verify_ledger(dir, sub, accept, pubkey).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod key_file_private_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::key_file_private;
+
+    /// Unix: owner-only (0600) is private; readable by group or others is not (the same 0o077 test as before).
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_is_private_only_when_group_and_others_have_no_access() {
+        use std::os::unix::fs::PermissionsExt;
+        let p =
+            std::env::temp_dir().join(format!("key-private-{}-{}", std::process::id(), line!()));
+        std::fs::write(&p, b"x").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let private = key_file_private(&std::fs::metadata(&p).unwrap());
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let group_readable = key_file_private(&std::fs::metadata(&p).unwrap());
+        let _ = std::fs::remove_file(&p);
+        assert!(private);
+        assert!(!group_readable);
+    }
+
+    /// Off Unix there is no owner-only check yet: no key file is accepted (fail closed). Runs on a Windows runner.
+    #[cfg(not(unix))]
+    #[test]
+    fn no_key_file_is_accepted_off_unix() {
+        let m = std::fs::metadata(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        assert!(!key_file_private(&m));
+    }
 }

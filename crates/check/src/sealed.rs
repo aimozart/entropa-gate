@@ -3,7 +3,6 @@ use crate::forecast::{self, Forecast};
 use crate::report::{self, PreregInfo};
 use crate::{prereg, set, target, Refusal};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// Everything `sealed` needs.
@@ -55,7 +54,7 @@ pub fn run(o: &Options) -> Result<String, Refusal> {
     let set = set::parse(&set_bytes)?;
     let meta =
         std::fs::metadata(&o.target).map_err(|_| Refusal::new("the target does not exist"))?;
-    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+    if !meta.is_file() || !crate::wrap::is_executable(&meta, &o.target) {
         return Err(Refusal::new("the target is not an executable file"));
     }
     let target_sha = crate::sha256_hex(&read_file(&o.target, "target")?);
