@@ -26,7 +26,7 @@ def listed_words():
 
 def main(candidates, out):
     raw = open(candidates, "rb").read()
-    names = [n for n in raw.decode().split("\n") if n]
+    names = [n.strip() for n in raw.decode().splitlines() if n.strip()]  # any line ending (the candidate file may use CRLF)
     words = listed_words()
     passes = [n for n in names if all(p.lower() in words for p in n.split("-"))]
     rest = sorted((n for n in names if n not in passes), key=lambda n: hashlib.sha256(n.encode()).hexdigest())
