@@ -919,3 +919,37 @@ fn s12b_ordered_waits_see_503_while_the_holds_are_in_place_and_200_after_they_cl
     );
     assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
 }
+
+#[test]
+fn s12d_holds_are_confirmed_by_100_continue_then_503_then_the_closes_are_seen_then_200() {
+    // the hold scenario ordered by the server's own signals, not by time: a held request sent with "Expect: 100-continue" receives
+    // "100 Continue" only once it holds one of the server's permits; read with interim=true, the runner returns at once on that 1xx.
+    // Order: 8 x 100 (all permits held), then a 503, then the runner closes the holds at for_ms and the server counts 8 answers 400 (a
+    // client close) and no 408 (a timeout), then a 200. The scenario has a hard outer bound.
+    let hold = |c: &str| json!({"op": "hold", "conn": c, "for_ms": 1500, "text": "POST /try HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 40\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"});
+    let mut steps: Vec<Value> = (1..=8).map(|i| hold(&format!("h{i}"))).collect();
+    for i in 1..=8 {
+        steps.push(json!({"op": "read", "conn": format!("h{i}"), "within_ms": 5000, "interim": true, "expect": {"statuses": [100]}}));
+    }
+    steps.push(req(
+        &post("203.0.113.220", GOOD),
+        json!({"statuses": [503]}),
+    ));
+    steps.push(json!({"op": "sleep", "ms": 3000}));
+    steps.push(
+        json!({"op": "stats", "wait_ms": 1500, "expect_totals": {"400": [8, 8], "408": [0, 0]}}),
+    );
+    steps.push(req(
+        &post("203.0.113.221", GOOD),
+        json!({"statuses": [200]}),
+    ));
+    let t = Instant::now();
+    let o = run(
+        vec![
+            json!({"id": "h-4", "class": "hold", "server": {"concurrency": 8, "stats_secs": 1}, "steps": steps}),
+        ],
+        &real(),
+    );
+    assert_eq!(rep(&o)["totals"]["failed"], 0, "{}", rep(&o));
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+}
