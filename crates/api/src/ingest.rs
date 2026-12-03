@@ -464,4 +464,21 @@ mod tests {
         // 20 allowed through, the 21st rejected before ever publishing.
         assert_eq!(publisher_ref.published.lock().unwrap().len(), 20);
     }
+
+    #[tokio::test]
+    async fn the_rate_limit_check_does_not_depend_on_how_fast_the_requests_arrive() {
+        // the same 21 requests as above, with a pause between them as on a slow or instrumented runner: the test must still see the burst
+        // limit, not a refill caused by the test's own running time (the bucket refills one token per 50 ms of real time)
+        let publisher = FakePublisher::default();
+        let state = state_with(publisher, vec![test_partner()]);
+        let publisher_ref = state.publisher.clone();
+        for _ in 0..21 {
+            router(state.clone())
+                .oneshot(authed_request(r#"{"payload":"spam"}"#))
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        }
+        assert_eq!(publisher_ref.published.lock().unwrap().len(), 20);
+    }
 }
