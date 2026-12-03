@@ -25,6 +25,8 @@ const BASE_WORDS: &str = include_str!("../vocab/base-words.txt");
 const BRITISH_VARIANTS: &str = include_str!("../vocab/british-variants.txt");
 /// Everyday work words missing from the base list, each with a reason (word, reason).
 const WORK_WORDS: &str = include_str!("../vocab/work-words.txt");
+/// The closed contraction table (suffix, stem): 'll and 've after a listed stem, and a negative stem before 't.
+const CONTRACTIONS: &str = include_str!("../vocab/contractions.txt");
 /// Hyphen-joined tokens with a digit that free text may hold (EG1h D3); every other hyphen run with a digit is refused.
 const BASE_HYPHEN_DIGIT: &str = include_str!("../vocab/hyphen-digit.txt");
 /// Registered ALL-CAPS acronyms (EG1h D4).
@@ -249,6 +251,8 @@ pub struct Vocabulary {
     hyphen_digit: Arc<HashSet<String>>,
     /// Registered ALL-CAPS acronyms.
     acronyms: Arc<HashSet<String>>,
+    /// The closed contraction table, as "suffix<TAB>stem" (base vocabulary only).
+    contractions: Arc<HashSet<String>>,
 }
 
 impl Vocabulary {
@@ -260,6 +264,7 @@ impl Vocabulary {
             extra: HashSet::new(),
             hyphen_digit: Arc::default(),
             acronyms: Arc::default(),
+            contractions: Arc::default(),
         }
     }
     /// The same vocabulary plus exact extra tokens (closed codes and tenant ids; they may contain digits and hyphens).
@@ -292,6 +297,7 @@ impl Vocabulary {
             )
         });
         static HYPHEN: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
+        static CONTRACTIONS_SET: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
         static ACRONYMS: OnceLock<Arc<HashSet<String>>> = OnceLock::new();
         Vocabulary {
             words: Arc::clone(words),
@@ -301,6 +307,9 @@ impl Vocabulary {
                 HYPHEN.get_or_init(|| Arc::new(list_lines(BASE_HYPHEN_DIGIT))),
             ),
             acronyms: Arc::clone(ACRONYMS.get_or_init(|| Arc::new(list_lines(BASE_ACRONYMS)))),
+            contractions: Arc::clone(
+                CONTRACTIONS_SET.get_or_init(|| Arc::new(list_lines(CONTRACTIONS))),
+            ),
         }
     }
     /// The same vocabulary plus registered hyphen runs that contain a digit (lower case, exact).
@@ -340,6 +349,47 @@ impl Vocabulary {
     /// Number of words in the base part.
     pub fn word_count(&self) -> usize {
         self.words.len()
+    }
+    /// Whether the letters token `b[start..end]` is accepted as part of a contraction by the closed table: `ll` or `ve` directly after a listed
+    /// stem and one apostrophe, or a listed negative stem directly before `'t`; in both cases the contraction must be a whole word (nothing
+    /// alphanumeric, no hyphen and no further apostrophe right before or after it). The stem may be lower case or Capitalised; the suffix is lower case.
+    fn contraction_ok(&self, b: &[u8], start: usize, end: usize) -> bool {
+        let edge = |p: usize| b[p].is_ascii_alphanumeric() || b[p] == b'-' || b[p] == b'\'';
+        let ends_word = |p: usize| p >= b.len() || !edge(p);
+        let stem_case = |s: &[u8]| {
+            s.iter().all(u8::is_ascii_lowercase)
+                || (s[0].is_ascii_uppercase() && s[1..].iter().all(u8::is_ascii_lowercase))
+        };
+        let tok = &b[start..end];
+        if (tok == b"ll" || tok == b"ve") && start >= 2 && b[start - 1] == b'\'' && ends_word(end) {
+            let s_end = start - 1;
+            let mut k = s_end;
+            while k > 0 && b[k - 1].is_ascii_alphabetic() {
+                k -= 1;
+            }
+            let stem = &b[k..s_end];
+            if stem.is_empty() || (k > 0 && edge(k - 1)) || !stem_case(stem) {
+                return false;
+            }
+            let key = format!(
+                "{}\t{}",
+                String::from_utf8_lossy(tok),
+                String::from_utf8_lossy(stem).to_ascii_lowercase()
+            );
+            return self.contractions.contains(&key);
+        }
+        if !tok.is_empty()
+            && stem_case(tok)
+            && (start == 0 || !edge(start - 1))
+            && end + 1 < b.len()
+            && b[end] == b'\''
+            && b[end + 1] == b't'
+            && ends_word(end + 2)
+        {
+            let key = format!("n't\t{}", String::from_utf8_lossy(tok).to_ascii_lowercase());
+            return self.contractions.contains(&key);
+        }
+        false
     }
     /// Number of words in the added lists.
     pub fn listed_count(&self) -> usize {
@@ -442,6 +492,9 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                         return Err(Reason::OddCase); // shouted words over three letters are not acronyms
                     }
                     if !vocab.contains_word(&tok.to_ascii_lowercase()) {
+                        if pieces.len() == 1 && vocab.contraction_ok(b, start, j) {
+                            continue; // part of a contraction in the closed table ('ll, 've after a listed stem; a negative stem before 't)
+                        }
                         return Err(Reason::UnknownWord);
                     }
                 }
