@@ -919,23 +919,3 @@ fn s12b_ordered_waits_see_503_while_the_holds_are_in_place_and_200_after_they_cl
     );
     assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
 }
-
-#[test]
-fn s12c_until_ms_needs_an_expect_and_a_bounded_value() {
-    // written with the runner change (not red first): the new optional field is checked like the other waits
-    let no_expect = json!({"op": "request", "text": post("203.0.113.214", GOOD), "until_ms": 1000});
-    let too_long = {
-        let mut r = req(&post("203.0.113.215", GOOD), json!({"statuses": [200]}));
-        r["until_ms"] = json!(120_001);
-        r
-    };
-    for (what, step) in [("no expect", no_expect), ("over the bound", too_long)] {
-        let o = run(vec![sc("u-1", "x", vec![step])], &real());
-        assert_eq!(o.code, 2, "{what}: {}", o.stderr);
-        assert!(o.stderr.contains("until_ms"), "{what}: {}", o.stderr);
-        assert!(
-            o.report.is_none(),
-            "{what}: a refused file writes no report"
-        );
-    }
-}

@@ -89,9 +89,6 @@ pub enum Step {
         within_ms: Option<u64>,
         expect: Option<Expect>,
         attack: Option<bool>,
-        /// Optional: repeat the request (a new connection each time, 50 ms apart) until `expect` holds or this many milliseconds have
-        /// passed; absent, the request is sent once, as before.
-        until_ms: Option<u64>,
     },
     Burst {
         count: u64,
@@ -283,16 +280,10 @@ fn parse_inner(bytes: &[u8]) -> Result<File, String> {
                         hex,
                         repeat,
                         within_ms,
-                        expect,
-                        until_ms,
                         ..
                     } => {
                         bytes_of(text, hex, *repeat, false)?;
                         range(within_ms.unwrap_or(0), MAX_WITHIN, "within_ms")?;
-                        range(until_ms.unwrap_or(0), MAX_WITHIN, "until_ms")?;
-                        if until_ms.is_some() && expect.is_none() {
-                            return Err("until_ms needs an expect".into());
-                        }
                     }
                     Step::Burst {
                         count,

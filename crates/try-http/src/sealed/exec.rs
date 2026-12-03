@@ -662,38 +662,21 @@ fn step(run: &mut Run, st: &Step) -> StepResult {
             within_ms,
             expect,
             attack,
-            until_ms,
         } => {
             let b =
                 bytes_of(text, hex, *repeat, run.escapes).map_err(|_| ("runner_error", false))?;
-            let end = until_ms.map(|u| Instant::now() + Duration::from_millis(u));
-            loop {
-                let mut s = connect(run.port, &run.d).ok_or(("runner_error", false))?;
-                let got = if send_all(&mut s, &b, &run.d) {
-                    read_resp(
-                        &mut s,
-                        run.d.cap(Duration::from_millis(within_ms.unwrap_or(3000))),
-                        &run.d,
-                    )
-                } else {
-                    Got::Closed
-                };
-                let Some(e) = expect else {
-                    break;
-                };
-                match check(e, &got) {
-                    Ok(()) => break,
-                    // without until_ms, or once it has passed: the same failure as a single request
-                    Err(r) if end.is_none_or(|t| Instant::now() >= t) => {
-                        return Err(bad(r, attack));
-                    }
-                    // with until_ms: wait 50 ms (expiring holds on the way) and ask again
-                    Err(_) => {
-                        if !run.nap(50) {
-                            return Err(("timeout", false));
-                        }
-                    }
-                }
+            let mut s = connect(run.port, &run.d).ok_or(("runner_error", false))?;
+            let got = if send_all(&mut s, &b, &run.d) {
+                read_resp(
+                    &mut s,
+                    run.d.cap(Duration::from_millis(within_ms.unwrap_or(3000))),
+                    &run.d,
+                )
+            } else {
+                Got::Closed
+            };
+            if let Some(e) = expect {
+                check(e, &got).map_err(|r| bad(r, attack))?;
             }
         }
         Step::Burst {
