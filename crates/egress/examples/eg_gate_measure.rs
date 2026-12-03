@@ -45,6 +45,23 @@ fn policies(set: &str) -> (Policy, Policy) {
         load_policy(&sign_dev(&v.to_string(), DEV_KEY)).unwrap(),
     )
 }
+/// The gate policy of a set plus the dev registered names (eval_dev_g2/names_dev_registered.txt, registered whole, sorted as the policy requires).
+fn gate_with_dev_names(set: &str) -> Policy {
+    let extra: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir(set).join("eg_policy_extra.json")).unwrap(),
+    )
+    .unwrap();
+    let mut v: Value = serde_json::from_str(&policy_from_extra(&extra)).unwrap();
+    for t in ["T1", "T2", "T3"] {
+        v["tiers"][t]["engine"] = json!("allow_then_detector");
+    }
+    let text =
+        std::fs::read_to_string(dir("eval_dev_g2").join("names_dev_registered.txt")).unwrap();
+    let mut names: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    names.sort_unstable();
+    v["names"] = json!(names);
+    load_policy(&sign_dev(&v.to_string(), DEV_KEY)).unwrap()
+}
 fn cases(set: &str, file: &str) -> Vec<Value> {
     std::fs::read_to_string(dir(set).join(file))
         .unwrap()
@@ -65,8 +82,9 @@ fn files(set: &str) -> Vec<String> {
 
 fn main() {
     let mut rows = Vec::new();
-    // per family of the prose sets (eval_dev_g, eval_dev_g2): cases, blocked with the default engine, blocked on the gate tier
-    let mut fams: std::collections::BTreeMap<(String, String), [usize; 3]> = Default::default();
+    // per family of the prose sets (eval_dev_g, eval_dev_g2): cases, blocked with the default engine, on the gate tier, and on the gate tier with
+    // the dev registered names in the policy
+    let mut fams: std::collections::BTreeMap<(String, String), [usize; 4]> = Default::default();
     for set in SETS {
         let (def, gate) = policies(set);
         for f in files(set) {
@@ -75,7 +93,16 @@ fn main() {
                 continue;
             }
             let mut r = [(0usize, 0usize); 2];
+            let named = gate_with_dev_names(set);
             for c in &cs {
+                if set.starts_with("eval_dev_g") {
+                    let o = run_case_with(c, &named, Pipeline::V1).unwrap();
+                    fams.entry((
+                        set.to_string(),
+                        c["family"].as_str().unwrap_or("?").to_string(),
+                    ))
+                    .or_default()[3] += usize::from(o.action == Action::Block);
+                }
                 for (i, p) in [&def, &gate].into_iter().enumerate() {
                     let o = run_case_with(c, p, Pipeline::V1).unwrap();
                     r[i].0 += usize::from(o.action == Action::Block);
@@ -136,6 +163,6 @@ fn main() {
     let lat = json!({"default": per(&def), "gate": per(&gate)});
     println!(
         "{}",
-        serde_json::to_string_pretty(&json!({"rows": rows, "families": fams.iter().map(|((s, f), v)| json!({"set": s, "family": f, "cases": v[0], "default_blocked": v[1], "gate_blocked": v[2]})).collect::<Vec<_>>(), "latency_t1_clean_f": lat})).unwrap()
+        serde_json::to_string_pretty(&json!({"rows": rows, "families": fams.iter().map(|((s, f), v)| json!({"set": s, "family": f, "cases": v[0], "default_blocked": v[1], "gate_blocked": v[2], "gate_with_dev_names_blocked": v[3]})).collect::<Vec<_>>(), "latency_t1_clean_f": lat})).unwrap()
     );
 }
