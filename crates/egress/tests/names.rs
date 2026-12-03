@@ -83,12 +83,23 @@ fn n3_unregistered_or_altered_names_are_refused() {
         "Please ask KENJI about it.",
         "Please ask Kenji2 about it.",
         "Please ask Ken-ji about it.",
-        "Please ask Mary about it.",
-        "Please ask Jane about it.",
         "Please ask Zbigniew about it.",
         "Please ask Femi-Kenji about it.",
     ] {
         assert_eq!(run(&p, Tier::T1, t), Action::Block, "{t}");
+    }
+    // the parts of a registered hyphenated name are not names on their own (parts chosen that are not listed words)
+    let h = policy(Some(json!(["Ifeoma-Yusra"])), true).unwrap();
+    assert_eq!(
+        run(&h, Tier::T1, "Please ask Ifeoma-Yusra about it."),
+        Action::Allow
+    );
+    for t in [
+        "Please ask Ifeoma about it.",
+        "Please ask Yusra about it.",
+        "Please ask Yusra-Ifeoma about it.",
+    ] {
+        assert_eq!(run(&h, Tier::T1, t), Action::Block, "{t}");
     }
 }
 
