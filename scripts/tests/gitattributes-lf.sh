@@ -7,9 +7,10 @@ cd "$(dirname "$0")/../.."
 fail=0; ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
 [ -f .gitattributes ] && ok ".gitattributes exists" || bad "no .gitattributes"
 # git ls-files --eol: "i/<index eol> w/<worktree eol> attr/<attributes> <path>"; binary files show i/-text
-missing="$(git ls-files --eol | awk '$1 != "i/-text" && $1 != "i/none" && $3 !~ /eol=lf/ {print $NF}' | head -5)"
-count="$(git ls-files --eol | awk '$1 != "i/-text" && $1 != "i/none" && $3 !~ /eol=lf/' | wc -l)"
+# the attr column can hold spaces ("attr/text=auto eol=lf"), so the path is taken after the TAB and eol=lf is searched in the part before it
+missing="$(git ls-files --eol | awk -F'\t' '{split($1, f, " "); if (f[1] != "i/-text" && f[1] != "i/none" && $1 !~ /eol=lf/) print $2}' | head -5)"
+count="$(git ls-files --eol | awk -F'\t' '{split($1, f, " "); if (f[1] != "i/-text" && f[1] != "i/none" && $1 !~ /eol=lf/) n++} END {print n + 0}')"
 [ "$count" -eq 0 ] && ok "every tracked text file has eol=lf" || bad "$count text files without eol=lf (e.g. $(echo $missing))"
-crlf="$(git ls-files --eol | awk '$1 == "i/crlf" || $1 == "i/mixed" {print $NF}' | head -5)"
+crlf="$(git ls-files --eol | awk -F'\t' '{split($1, f, " "); if (f[1] == "i/crlf" || f[1] == "i/mixed") print $2}' | head -5)"
 [ -z "$crlf" ] && ok "no tracked text file holds CRLF" || bad "tracked text files with CRLF: $crlf"
 exit $fail
