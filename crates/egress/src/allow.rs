@@ -404,10 +404,90 @@ impl Vocabulary {
         }
         false
     }
+    /// Whether `word` (letters, one apostrophe, letters) is one entry of the closed contraction table: the suffix lower case, the stem lower
+    /// case or Capitalised. A negative contraction is keyed by the token before 't (don't is "n't" after "don").
+    fn closed_contraction(&self, word: &[u8]) -> bool {
+        let Some(p) = word.iter().position(|c| *c == b'\'') else {
+            return false;
+        };
+        let (stem, suffix) = (&word[..p], &word[p + 1..]);
+        let stem_ok = !stem.is_empty()
+            && (stem.iter().all(u8::is_ascii_lowercase)
+                || (stem[0].is_ascii_uppercase() && stem[1..].iter().all(u8::is_ascii_lowercase)));
+        if !stem_ok || suffix.is_empty() || !suffix.iter().all(u8::is_ascii_lowercase) {
+            return false;
+        }
+        let stem = String::from_utf8_lossy(stem).to_ascii_lowercase();
+        let key = if suffix == b"t" {
+            format!("n't\t{stem}")
+        } else {
+            format!("{}\t{stem}", String::from_utf8_lossy(suffix))
+        };
+        self.contractions.contains(&key)
+    }
     /// Number of words in the added lists.
     pub fn listed_count(&self) -> usize {
         self.listed.len()
     }
+}
+
+/// Words with an inner apostrophe (an ASCII letter directly on both sides). Each such word is the whole run of letters and inner apostrophes
+/// around it, and it passes only when it holds exactly one inner apostrophe and is one entry of the closed contraction table (suffix after
+/// stem; the stem lower case or Capitalised, the suffix lower case), or when the whole word is in the base list; it must also stand alone
+/// (no letter, digit, hyphen or apostrophe right before or after it). Every other apostrophe shape is an unknown word. An apostrophe at a
+/// word's edge (a quote, a plural possessive) is not inner and stays an ordinary mark.
+fn check_apostrophe_words(vocab: &Vocabulary, b: &[u8]) -> Result<(), Reason> {
+    let inner = |k: usize| {
+        b[k] == b'\''
+            && k > 0
+            && k + 1 < b.len()
+            && b[k - 1].is_ascii_alphabetic()
+            && b[k + 1].is_ascii_alphabetic()
+    };
+    let mut k = 0;
+    while k < b.len() {
+        if !inner(k) {
+            k += 1;
+            continue;
+        }
+        let mut s = k;
+        while s > 0 && (b[s - 1].is_ascii_alphabetic() || inner(s - 1)) {
+            s -= 1;
+        }
+        let mut e = k + 1;
+        while e < b.len() && (b[e].is_ascii_alphabetic() || inner(e)) {
+            e += 1;
+        }
+        let edge = |p: usize| b[p].is_ascii_alphanumeric() || b[p] == b'-' || b[p] == b'\'';
+        let left_alone = s == 0 || !edge(s - 1);
+        let right_alone = e >= b.len() || !edge(e);
+        let word = &b[s..e];
+        let marks = word.iter().filter(|c| **c == b'\'').count();
+        let ok = right_alone
+            && ((left_alone
+                && (vocab.contains_word(&String::from_utf8_lossy(word).to_ascii_lowercase())
+                    || (marks == 1 && vocab.closed_contraction(word))))
+                || (marks == 1 && registered_possessive(vocab, b, s, k, e)));
+        if !ok {
+            return Err(Reason::UnknownWord);
+        }
+        k = e;
+    }
+    Ok(())
+}
+
+/// Whether `b[s..e]`, with its one inner apostrophe at `k`, is the possessive 's of a name registered in the signed policy: the suffix is
+/// exactly `s`, and the name before the apostrophe is matched whole (with its hyphens, Mary-Jane's), standing alone on its left.
+fn registered_possessive(vocab: &Vocabulary, b: &[u8], s: usize, k: usize, e: usize) -> bool {
+    if e != k + 2 || b[k + 1] != b's' {
+        return false;
+    }
+    let mut n = s;
+    while n > 0 && (b[n - 1].is_ascii_alphanumeric() || b[n - 1] == b'-') {
+        n -= 1;
+    }
+    let left_alone = n == 0 || b[n - 1] != b'\'';
+    left_alone && vocab.contains_name(&String::from_utf8_lossy(&b[n..k]))
 }
 
 /// The punctuation a sentence needs: one mark at a time (and the three dots of an ellipsis).
@@ -443,6 +523,7 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
         }
     }
     let b = text.as_bytes();
+    check_apostrophe_words(vocab, b)?;
     let mut i = 0usize;
     let mut total_digits = 0usize; // every digit of every digit token in the text; nothing resets it
     while i < b.len() {
