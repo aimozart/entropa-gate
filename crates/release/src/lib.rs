@@ -554,9 +554,7 @@ pub mod cli {
 
     fn keygen(out: &Path) -> Result<String, String> {
         let mut seed = [0u8; 32];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut seed))
-            .map_err(|_| "no random source".to_string())?;
+        getrandom::getrandom(&mut seed).map_err(|_| "no random source".to_string())?;
         let seed_hex = hex::encode(seed);
         let probe = Probe::from_signing_key_hex(&seed_hex)
             .ok_or_else(|| "key generation failed".to_string())?;

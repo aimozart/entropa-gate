@@ -16,7 +16,6 @@ use entropa_core::transparency_log::decode_record;
 use entropa_core::{CheckpointSigner, Probe};
 use entropa_ledger::{decode_event, plain_english, EventFields, FileStore, Kind, LedgerStore};
 use serde_json::{json, Value};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub mod serve;
@@ -169,18 +168,28 @@ pub fn node_signer(dir: &Path) -> Res<Box<dyn CheckpointSigner>> {
     node_signer_for(dir, Ledger::Decisions)
 }
 
-fn write_new_key(path: &Path) -> Res<()> {
+/// Unix: create a new key file with mode 0600 (refuses an existing file).
+#[cfg(unix)]
+fn new_private_file(path: &Path) -> Res<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut seed = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut seed))
-        .map_err(|_| "no random source".to_string())?;
-    let mut f = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
-        .map_err(|_| "cannot create the key file (it may already exist)".to_string())?;
+        .map_err(|_| "cannot create the key file (it may already exist)".to_string())
+}
+
+/// Other platforms: no owner-only access check yet, so no key file is created (fail closed).
+#[cfg(not(unix))]
+fn new_private_file(_path: &Path) -> Res<std::fs::File> {
+    fail("key files are not supported on this platform yet (no owner-only access check)")
+}
+
+fn write_new_key(path: &Path) -> Res<()> {
+    let mut seed = [0u8; 32];
+    getrandom::getrandom(&mut seed).map_err(|_| "no random source".to_string())?;
+    let mut f = new_private_file(path)?;
     std::io::Write::write_all(&mut f, format!("{}\n", hex::encode(seed)).as_bytes())
         .map_err(|_| "cannot write the key file".to_string())
 }
