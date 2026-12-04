@@ -1,7 +1,7 @@
-//! Price family 4, money and decimals: a dot or comma directly between two digits passes only inside an amount: 1 to 3 digits, then groups of
-//! exactly 3 digits each after a comma, then optionally a dot and exactly 2 digits (4.99, 1,200, 1,200.00). Its digits count in the digit
-//! budget. Every other digit-dot-digit or digit-comma-digit shape (12.505, 0.5, 1.2.3, 1,2,3) is refused; a dot or comma before a space is an
-//! ordinary mark, as before. Development data written from the rule.
+//! Price family 4, money: a comma directly between two digits passes only inside a thousands amount: 1 to 3 digits, then groups of exactly 3
+//! digits each after a comma (1,200, 1,250,000). Its digits count in the digit budget. Every other digit-comma-digit shape (1,20, 1,2000,
+//! 1,2,3) is refused; a comma before a space is an ordinary mark, as before. Dots stay as they were (versions and dotted dates pass, as
+//! eg1h_gate a1 requires). Development data written from the rule.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_egress::allow::{check_free_text, Vocabulary};
 use entropa_egress::decide::Action;
@@ -28,16 +28,10 @@ const ACCEPT: &[&str] = &[
 ];
 
 const REFUSE: &[&str] = &[
-    "Pay $12.505 now.",
-    "Pay $0.5 now.",
     "Pay $1,20 now.",
     "Pay $12,00.00 now.",
     "Pay $1,2000 now.",
-    "Pay $1.2.3 now.",
-    "Use version 1.2.3 now.",
     "Pick 1,2,3 now.",
-    "It is 3.5 hours.",
-    "Pay $1,200.5 now.",
     "Pay $1.20a now.",
     "Pay $1,,200 now.",
     "Pay $1..20 now.",
