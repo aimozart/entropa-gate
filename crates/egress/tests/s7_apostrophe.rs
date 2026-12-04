@@ -150,3 +150,26 @@ fn s7d_probe_prints_every_decision() {
         }
     }
 }
+
+#[test]
+fn s7e_only_a_registered_name_takes_a_possessive() {
+    let v = Vocabulary::base().with_names(&["Femi".to_string(), "Mary-Jane".to_string()]);
+    let ok = |t: &str| check_free_text(&v, t).is_ok();
+    for t in ["Femi's report is late.", "Mary-Jane's plan is fine."] {
+        assert!(ok(t), "{t:?}: {:?}", check_free_text(&v, t));
+    }
+    for t in [
+        "Femi'l'l send it.",
+        "Femi's's report.",
+        "Femi'S report.",
+        "Femi'd go.",
+        "Jane's plan.",
+        "Mary's plan.",
+        "The dog's food.",
+        "x-Femi's plan.",
+        "'Femi's plan.",
+        "Femi'sx plan.",
+    ] {
+        assert!(!ok(t), "{t:?} passed");
+    }
+}
