@@ -2,7 +2,7 @@
 
 Frozen before any held-out set is run with it. A held-out run must use a binary with exactly this hash.
 
-- Source commit: 88f11ab (the runner, the module entropa_egress::wired, and their tests). This note is added after it and changes no source file.
+- Source commit: 0389f93 (the runner, the module entropa_egress::wired, and their tests). This note is added after it and changes no source file.
 - Binary: `eg1g-eval`, sha256 `fb07b777f25c9217a74d7fd3d28544120a85c42b72cf1dc4062d4d1a8795827a`.
 - Reproducible: two release builds into two fresh, separate target directories gave the same sha256.
 - Build command (both builds): `RUSTFLAGS="-C link-arg=-Wl,--build-id=none --remap-path-prefix=$SRC=/src --remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$HOME/.rustup=/rustup" CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_TARGET_DIR=<fresh dir> cargo build --release --locked -p entropa-egress --bin eg1g-eval`, from the repository root ($SRC).
