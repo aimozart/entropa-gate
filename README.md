@@ -4,7 +4,7 @@
 
 **Our mission.** AI systems are being trusted with decisions about people's money, health, work and safety, and almost no one outside the vendor can check what they did or why. We think that is dangerous. Entropa exists to make AI and LLM security, and tamper-evident, post-quantum-signed audit trails, free and open for everyone: tools that limit what an AI can read and send, and a signed record of every decision that anyone can verify for themselves, today and after quantum computers. We publish our results, including every failure, because public safety needs proof, not promises.
 
-A post-quantum signed Merkle transparency log for the decisions of AI agents and people, with a default-deny egress guard in front of model calls, access tokens, tiers and change control around it, and a way for a reader to check all of it offline. Written in Rust.
+A post-quantum signed Merkle transparency log for the decisions of AI agents and people, with an egress guard in front of model calls (a closed list of destinations per tier and a heuristic scanner for secrets and personal data), access tokens, tiers and change control around it, and a way for a reader to check all of it offline. Written in Rust.
 
 **Status: a research prototype, published in full.** Nothing here has had an independent review. Every number below is our own measurement, or a re-run by a second reviewer, and failures are reported next to successes. Do not rely on it to protect real data.
 
@@ -14,16 +14,16 @@ A post-quantum signed Merkle transparency log for the decisions of AI agents and
 
 ## What is built
 - **Ledger and verifier**: signed, append-only, hash-chained records with ML-DSA-65 signatures and Merkle checkpoints; an offline verifier; a witness that cosigns checkpoints (`crates/core`, `ledger`, `witness`, `nodecore`, `platinum`, `gate`).
-- **Egress guard**: a rule engine that decides whether an outbound request may leave (`crates/egress`). A structural, typed-fields layer sits in front of a heuristic secret scanner.
+- **Egress guard**: a rule engine that decides whether an outbound request may leave (`crates/egress`): a closed list of destinations per tier, then a heuristic scanner for secrets and personal data. A typed-fields check (the contained form) exists as library code used by the evaluation tools; the product does not call it.
 - **Access tokens, tiers and change control** (`crates/tokens`, `tiers`) and a **retrieval service over a sealed corpus** of standards (`crates/standards`; the corpus text is NOT in this repository).
 - **"Try the gate"**: a small HTTP service around the guard, its container image build and a sealed-scenario runner (`crates/try`, `try-http`).
 - Release tooling and the scripts that produced the evidence under `docs/evidence`. (The website copy is not part of this repository.)
 
 ## What is measured, and where it fails (summary; the full tables are in `docs/public/RESULTS.md`)
-- **Egress guard, sealed round 6: FAILED.** 468 of 1,042 secret-bearing requests leaked (44.9 percent); our forecast of 2 to 10 percent was wrong. Round 5 leaked 293 of 1,113. The guard is a heuristic with known misses and must not be used as a complete secret filter.
+- **Egress guard, sealed rounds 5 and 6: FAILED.** The product's guard is the pipeline sealed in round 5: 293 of 1,113 secret-bearing requests leaked. Round 6 measured a variant with a context detector (pipeline v2): 468 of 1,042 leaked (44.9 percent), against our forecast of 2 to 10 percent; that variant exists as evaluation code and the product does not call it. The guard is a heuristic with known misses and must not be used as a complete secret filter.
 - **Retrieval, sealed round 3:** one of 24 planted-instruction cases was obeyed (the bar was none); description-only questions were answered correctly in 7 of 39.
 - **"Try the gate" HTTP service, sealed round:** 442 of 448 scenarios passed; five of the six failures were flaws in the test set and one is a real minor gap (a request without a `Host` header is answered).
-- Tokens and tiers: 2,090 attack scenarios in 13 classes; one real hole was found and fixed (a child token shown without its parent).
+- Tokens and tiers: 2,090 attack scenarios in 13 classes; one real hole was found: a child token presented without its parent was accepted. It is fixed in commit 20b9298 (a token that names a parent is now refused without it, reason `parent_missing`) and tested against a development replica of the class (38 of 38 refused); the sealed re-run is pending.
 Each set is spent after one run and is never reused as a bar. The sealed sets themselves are not published.
 
 ## Building and testing

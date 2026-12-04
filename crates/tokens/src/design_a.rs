@@ -111,7 +111,8 @@ pub fn narrow_a(issuer: &Probe, parent: &[u8], child: &Claims) -> Result<Vec<u8>
     issue_a(issuer, &c)
 }
 
-/// Verify a design A token offline. `parent`, when given, is checked too (signature, same issuer, and the narrowing law).
+/// Verify a design A token offline. A token that names a parent must be presented with it: the parent is checked too (signature, same
+/// issuer, and the narrowing law), and without it the token is refused (`ParentMissing`).
 pub fn verify_a(
     bytes: &[u8],
     trust: &Trust,
@@ -137,7 +138,9 @@ pub fn verify_a(
             check_narrower(&parsed_parent.claims, &t.claims).map_err(|_| Deny::Widened)?;
         }
         (None, Some(_)) => return Err(Deny::ParentMismatch),
-        _ => {}
+        // a token that names a parent is checked against it or not accepted at all: without the parent the narrowing law cannot be checked
+        (Some(_), None) => return Err(Deny::ParentMissing),
+        (None, None) => {}
     }
     check_revocation(&ids, revocations, trust, policy)?;
     Ok(Verified {

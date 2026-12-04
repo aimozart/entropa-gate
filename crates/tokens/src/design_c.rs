@@ -366,6 +366,10 @@ pub fn verify_c(
     let t = parse_c(bytes)?;
     let eff = walk(&t, trust)?;
     check_policy(&eff, policy)?;
+    // design C narrows by appended blocks; a root that names a parent cannot have that parent checked here, so it is refused (fail closed)
+    if t.root_claims.parent.is_some() {
+        return Err(Deny::ParentMissing);
+    }
     let mut ids: Vec<&str> = vec![t.root_claims.token_id.as_str()];
     if let Some(p) = &t.root_claims.parent {
         ids.push(p.as_str());

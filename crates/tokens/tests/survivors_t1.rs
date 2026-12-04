@@ -518,8 +518,13 @@ fn t11_token_size_duplicate_keys_and_the_parent_checks() {
         Err(Deny::ParentMismatch),
         "a parent that was not named"
     );
-    // a named parent that is not presented is simply not checked (the verifier checks what it is given)
-    assert!(verify_a(&child, &trust, &policy(), Some(&list), None).is_ok());
+    // a named parent that is not presented: refused (fail closed), the narrowing law cannot be checked without it
+    assert_eq!(
+        verify_a(&child, &trust, &policy(), Some(&list), None)
+            .map_err(|d| d.as_str())
+            .map(|v| v.token_id),
+        Err("parent_missing")
+    );
 }
 
 // ---- the two survivors that were testable after the first kill-check ----
@@ -565,6 +570,7 @@ fn t13_the_denial_codes_written_to_the_trail_are_the_documented_closed_words() {
         (Deny::Widened, "widened"),
         (Deny::ParentMismatch, "parent_mismatch"),
         (Deny::TooManyBlocks, "too_many_blocks"),
+        (Deny::ParentMissing, "parent_missing"),
     ];
     for (d, s) in all {
         assert_eq!(d.as_str(), s);
@@ -572,5 +578,5 @@ fn t13_the_denial_codes_written_to_the_trail_are_the_documented_closed_words() {
     let mut words: Vec<&str> = all.iter().map(|(_, s)| *s).collect();
     words.sort_unstable();
     words.dedup();
-    assert_eq!(words.len(), 18, "eighteen distinct codes");
+    assert_eq!(words.len(), 19, "nineteen distinct codes");
 }
