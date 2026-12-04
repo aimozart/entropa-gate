@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Windows build plan step 4: every Unix-only call in product code (crates/*/src) sits behind cfg(unix): inside a function marked
-# #[cfg(unix)], or directly behind a #[cfg(unix)] line. Named, expected exceptions: key generation, which waits for a separate decision
-# (a cross-platform random source and owner-only key files): gate keys::init and platinum write_new_key.
+# #[cfg(unix)], or directly behind a #[cfg(unix)] line. No exceptions: key generation is portable (getrandom); key files stay
+# Unix-only and fail closed elsewhere.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 out="$(python3 - <<'PY'
 import re, subprocess
-EXCEPT = {("crates/gate/src/keys.rs", "init"), ("crates/platinum/src/lib.rs", "write_new_key")}
+EXCEPT = set()
 PAT = re.compile(r"std::os::unix|\.mode\((0o|if )|from_mode\(|\.permissions\(\)\.mode\(\)|\.process_group\(")
 files = subprocess.run(["git", "ls-files", "crates/*/src/*.rs", "crates/*/src/**/*.rs"], capture_output=True, text=True).stdout.split()
 bad, excepted = [], []

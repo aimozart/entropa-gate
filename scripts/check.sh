@@ -7,6 +7,7 @@ scripts/check-site-links.sh
 scripts/tests/windows-names.sh
 scripts/tests/gitattributes-lf.sh
 scripts/tests/cfg-unix.sh
+scripts/tests/no-urandom-keys.sh
 scripts/tests/container-limits.sh
 scripts/tests/container-caps.sh
 scripts/tests/mutants-speed.sh
