@@ -12,6 +12,7 @@ name = "entropa-gate"
 path = "src/main.rs"
 
 [dependencies]
+getrandom = "=0.2.17"
 entropa-core = { path = "../core", version = "0.2.0" }
 entropa-ledger = { path = "../ledger" }
 entropa-nodecore = { path = "../nodecore" }
