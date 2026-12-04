@@ -490,6 +490,26 @@ fn registered_possessive(vocab: &Vocabulary, b: &[u8], s: usize, k: usize, e: us
     left_alone && vocab.contains_name(&String::from_utf8_lossy(&b[n..k]))
 }
 
+/// The number of digits of `tok` when it is an ordinal: 1 to 4 digits (no leading zero unless the digit is alone) directly followed by their
+/// own lower-case suffix: th after 11, 12 and 13 (as the last two digits), else st after 1, nd after 2, rd after 3, and th after any other.
+fn ordinal_digits(tok: &str) -> Option<usize> {
+    let n = tok.bytes().take_while(u8::is_ascii_digit).count();
+    let (digits, suffix) = tok.split_at(n);
+    if n == 0 || n > MAX_DIGITS || (n > 1 && digits.starts_with('0')) {
+        return None;
+    }
+    let d = digits.as_bytes();
+    let last = d[n - 1];
+    let teen = n >= 2 && d[n - 2] == b'1';
+    let want = match last {
+        b'1' if !teen => "st",
+        b'2' if !teen => "nd",
+        b'3' if !teen => "rd",
+        _ => "th",
+    };
+    (suffix == want).then_some(n)
+}
+
 /// The punctuation a sentence needs: one mark at a time (and the three dots of an ellipsis).
 fn is_punct(c: char) -> bool {
     matches!(
@@ -574,6 +594,12 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                         return Err(Reason::DigitRun);
                     }
                     total_digits += tok.len();
+                    if total_digits > MAX_TOTAL_DIGITS {
+                        return Err(Reason::DigitBudget);
+                    }
+                } else if let Some(n) = ordinal_digits(tok) {
+                    // an ordinal (1st, 22nd, 113th): its digits are a number and count in the same budget
+                    total_digits += n;
                     if total_digits > MAX_TOTAL_DIGITS {
                         return Err(Reason::DigitBudget);
                     }
