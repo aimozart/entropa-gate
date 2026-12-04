@@ -113,10 +113,10 @@ fn c8_the_other_rules_still_apply_around_contractions() {
 
 #[test]
 fn c9_contractions_that_pass_today_keep_their_result() {
-    // re, d, m, s, t, o are listed words, so these passed before the rule; the rule tightens nothing (a're and foo't are a known looseness, unchanged)
+    // real contractions and o'clock keep passing (since the apostrophe-word rule, through the closed table or the whole word in the base list);
+    // a're and foo't, once a known looseness, are refused now (s7_apostrophe.rs)
     for t in [
-        "don't", "can't", "won't", "it's", "I'm", "we're", "I'd", "o'clock", "a're", "foo't",
-        "haven't",
+        "don't", "can't", "won't", "it's", "I'm", "we're", "I'd", "o'clock", "haven't",
     ] {
         assert!(passes(t), "{}", why(t));
     }
