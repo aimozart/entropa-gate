@@ -1,0 +1,48 @@
+# Closed contraction table for the word-list gate (suffix, stem). The gate accepts 'll or 've only directly after one of these stems and an
+# apostrophe, ending the word; and a negative stem only directly before 't, ending the word. Nothing else is accepted through this table.
+# 'll after pronouns and a few question and place words
+ll	i
+ll	you
+ll	he
+ll	she
+ll	it
+ll	we
+ll	they
+ll	that
+ll	there
+ll	who
+ll	what
+ll	this
+ll	here
+ll	where
+ll	when
+ll	how
+# 've after pronouns, modal verbs and a few question words
+ve	i
+ve	you
+ve	we
+ve	they
+ve	who
+ve	would
+ve	could
+ve	should
+ve	might
+ve	must
+ve	what
+ve	there
+# negative stems before 't (don, can, won and haven are listed words already)
+n't	isn
+n't	aren
+n't	wasn
+n't	weren
+n't	doesn
+n't	didn
+n't	couldn
+n't	wouldn
+n't	shouldn
+n't	hasn
+n't	hadn
+n't	mustn
+n't	needn
+n't	mightn
+n't	shan
