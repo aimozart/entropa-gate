@@ -60,6 +60,11 @@ todo = "deny"
 unimplemented = "deny"
 
 # BV1: the browser verifier. Size-optimised, aborts on panic (a panic becomes a trap that the page reports as such).
+# Dependencies are built optimised in debug and test builds (ML-DSA signing, hashing and JSON dominate the slow test suites); the
+# workspace's own crates stay unoptimised, so their debug assertions and overflow checks stay on.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.wasm]
 inherits = "release"
 opt-level = "s"
