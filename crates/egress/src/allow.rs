@@ -529,6 +529,27 @@ fn slash_digits(run: &str) -> Option<usize> {
     ok.then(|| groups.iter().map(|g| g.len()).sum())
 }
 
+/// The number of digits of `run` when it is a clock time: an hour of 1 or 2 digits (0 to 23), minutes of exactly 2 digits (00 to 59), and
+/// optionally seconds of exactly 2 digits (00 to 59). Digits and colons only.
+fn clock_digits(run: &str) -> Option<usize> {
+    let groups: Vec<&str> = run.split(':').collect();
+    if !groups
+        .iter()
+        .all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let num = |g: &str| g.parse::<u32>().ok();
+    let sixty = |g: &&str| g.len() == 2 && num(g).is_some_and(|v| v < 60);
+    let hour = |g: &&str| (1..=2).contains(&g.len()) && num(g).is_some_and(|v| v < 24);
+    let ok = match groups.as_slice() {
+        [h, m] => hour(h) && sixty(m),
+        [h, m, s] => hour(h) && sixty(m) && sixty(s),
+        _ => false,
+    };
+    ok.then(|| groups.iter().map(|g| g.len()).sum())
+}
+
 /// The punctuation a sentence needs: one mark at a time (and the three dots of an ellipsis).
 fn is_punct(c: char) -> bool {
     matches!(
@@ -576,7 +597,7 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                     || (b[j] == b'-'
                         && j + 1 < b.len()
                         && (b[j + 1] as char).is_ascii_alphanumeric())
-                    || (b[j] == b'/'
+                    || ((b[j] == b'/' || b[j] == b':')
                         && b[j - 1].is_ascii_digit()
                         && j + 1 < b.len()
                         && b[j + 1].is_ascii_digit()))
@@ -584,6 +605,16 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                 j += 1;
             }
             let run = &text[start..j];
+            if run.contains(':') {
+                // a colon between digits only inside a clock time (9:05, 23:59, 12:00:30); its digits count in the budget
+                let n = clock_digits(run).ok_or(Reason::BadPunctuation)?;
+                total_digits += n;
+                if total_digits > MAX_TOTAL_DIGITS {
+                    return Err(Reason::DigitBudget);
+                }
+                i = j;
+                continue;
+            }
             if run.contains('/') {
                 // a slash only inside a closed digit shape (1/2, 12/05, 12/05/2026); its digits count in the budget
                 let n = slash_digits(run).ok_or(Reason::BadPunctuation)?;
