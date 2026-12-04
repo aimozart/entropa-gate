@@ -251,7 +251,7 @@ pub struct Vocabulary {
     hyphen_digit: Arc<HashSet<String>>,
     /// Registered ALL-CAPS acronyms.
     acronyms: Arc<HashSet<String>>,
-    /// The closed contraction table, as "suffix<TAB>stem" (base vocabulary only).
+    /// The closed contraction table, as `suffix<TAB>stem` (base vocabulary only).
     contractions: Arc<HashSet<String>>,
 }
 
