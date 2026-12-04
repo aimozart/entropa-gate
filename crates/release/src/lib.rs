@@ -434,7 +434,6 @@ pub mod cli {
     use super::{manifest, sbom};
     use entropa_core::Probe;
     use std::io::{Read, Write};
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::path::Path;
 
     const MAX_FILES: usize = 1000;
@@ -454,20 +453,45 @@ pub mod cli {
             .map(|b| hex::encode(&blake3::hash(&b).as_bytes()[..8]))
             .unwrap_or_default()
     }
+    /// Unix: private files are created 0600, others 0644.
+    #[cfg(unix)]
+    fn file_mode(o: &mut std::fs::OpenOptions, private: bool) -> Result<(), String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(if private { 0o600 } else { 0o644 });
+        Ok(())
+    }
+    /// Other platforms: no owner-only file yet, so a private file (a key) is not written (fail closed); other files use the defaults.
+    #[cfg(not(unix))]
+    fn file_mode(_o: &mut std::fs::OpenOptions, private: bool) -> Result<(), String> {
+        if private {
+            Err("private files (keys) are not supported on this platform yet".into())
+        } else {
+            Ok(())
+        }
+    }
+    /// Unix: a key file is private when neither group nor others may read or write it.
+    #[cfg(unix)]
+    fn key_file_private(md: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        md.permissions().mode() & 0o077 == 0
+    }
+    /// Other platforms have no owner-only check here yet, so no key file is accepted (fail closed).
+    #[cfg(not(unix))]
+    fn key_file_private(_md: &std::fs::Metadata) -> bool {
+        false
+    }
     /// Create `path` (mode 0600 when `private`), refusing to overwrite.
     fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(if private { 0o600 } else { 0o644 })
-            .open(path)
-            .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    "the output file exists; refusing to overwrite".to_string()
-                } else {
-                    "cannot create the output file".to_string()
-                }
-            })?;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        file_mode(&mut o, private)?;
+        let mut f = o.open(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "the output file exists; refusing to overwrite".to_string()
+            } else {
+                "cannot create the output file".to_string()
+            }
+        })?;
         f.write_all(bytes)
             .map_err(|_| "cannot write the output file".to_string())
     }
@@ -517,7 +541,7 @@ pub mod cli {
     /// Load a signing key file (a 0600 hex seed); shared with entropa-check so one key format serves both tools.
     pub fn load_key(path: &Path) -> Result<Probe, String> {
         let md = std::fs::metadata(path).map_err(|_| "no key file".to_string())?;
-        if md.permissions().mode() & 0o077 != 0 {
+        if !key_file_private(&md) {
             return Err(
                 "the key file must not be readable by group or others (permission 0600)".into(),
             );
@@ -624,6 +648,39 @@ pub mod cli {
                 let _ = writeln!(err, "refused: {m}");
                 1
             }
+        }
+    }
+    #[cfg(test)]
+    mod key_file_private_tests {
+        #![allow(clippy::unwrap_used, clippy::expect_used)]
+        use super::key_file_private;
+
+        /// Unix: owner-only (0600) is private; readable by group or others is not (the same 0o077 test as before).
+        #[cfg(unix)]
+        #[test]
+        fn a_key_file_is_private_only_when_group_and_others_have_no_access() {
+            use std::os::unix::fs::PermissionsExt;
+            let p = std::env::temp_dir().join(format!(
+                "key-private-{}-{}",
+                std::process::id(),
+                line!()
+            ));
+            std::fs::write(&p, b"x").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let private = key_file_private(&std::fs::metadata(&p).unwrap());
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+            let group_readable = key_file_private(&std::fs::metadata(&p).unwrap());
+            let _ = std::fs::remove_file(&p);
+            assert!(private);
+            assert!(!group_readable);
+        }
+
+        /// Off Unix there is no owner-only check yet: no key file is accepted (fail closed). Runs on a Windows runner.
+        #[cfg(not(unix))]
+        #[test]
+        fn no_key_file_is_accepted_off_unix() {
+            let m = std::fs::metadata(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+            assert!(!key_file_private(&m));
         }
     }
 }

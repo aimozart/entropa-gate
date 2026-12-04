@@ -23,6 +23,7 @@ A plain list of what is not done, not tested, or not decided. It is part of the 
 
 ## Distribution gaps
 
+- Windows and macOS are not supported yet: the product is built and tested on Linux only. Preparation for Windows has started: every text file checks out with LF line endings, and on any platform other than Unix a key file is refused, because there is no owner-only access check there yet (a Windows build could not use key files). Key generation is still Unix-only, so the gate and platinum crates do not build on Windows yet. [evidence: .gitattributes, scripts/tests/cfg-unix.sh]
 - No release has been published: no signed program, no key, no fingerprint on two channels. [evidence: stage record, not published]
 - The verify program is built for glibc-based Linux only; a static build was not made. [evidence: stage record, not published]
 - The two reproducible builds ran on one host; reproducibility on another machine is not shown. [evidence: docs/evidence/s2/]
