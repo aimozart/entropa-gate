@@ -317,6 +317,39 @@ fn parse_head(buf: &[u8]) -> Option<(Resp, usize)> {
     ))
 }
 
+/// Like read_resp, but returns as soon as the head of a 1xx interim response (such as "100 Continue") has arrived; any other response is
+/// read exactly as read_resp reads it.
+fn read_resp_interim(s: &mut TcpStream, within: Duration, d: &Deadline) -> Got {
+    let t = Instant::now();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while t.elapsed() < within && !d.over() {
+        if let Some((r, at)) = parse_head(&buf) {
+            if (100..200).contains(&r.status) && at == buf.len() {
+                return Got::Resp(r);
+            }
+            break;
+        }
+        let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
+        match s.read(&mut chunk) {
+            Ok(0) => return Got::Closed,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => return Got::Closed,
+        }
+    }
+    match parse_head(&buf) {
+        // not an interim response, or more bytes than its head: finish it as an ordinary response would be judged
+        Some((mut r, at)) => {
+            r.body = buf[at..].to_vec();
+            Got::Resp(r)
+        }
+        None => Got::Timeout,
+    }
+}
+
 fn read_resp(s: &mut TcpStream, within: Duration, d: &Deadline) -> Got {
     let t = Instant::now();
     let mut buf = Vec::new();
@@ -644,13 +677,15 @@ fn step(run: &mut Run, st: &Step) -> StepResult {
             within_ms,
             expect,
             attack,
+            interim,
         } => {
             let s = run.conns.get_mut(conn).ok_or(("runner_error", false))?;
-            let got = read_resp(
-                s,
-                run.d.cap(Duration::from_millis(within_ms.unwrap_or(3000))),
-                &run.d,
-            );
+            let within = run.d.cap(Duration::from_millis(within_ms.unwrap_or(3000)));
+            let got = if *interim == Some(true) {
+                read_resp_interim(s, within, &run.d)
+            } else {
+                read_resp(s, within, &run.d)
+            };
             if let Some(e) = expect {
                 check(e, &got).map_err(|r| bad(r, attack))?;
             }

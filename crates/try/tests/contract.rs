@@ -8,6 +8,25 @@ use entropa_try::{Config, HttpRequest, Response, Service, ERROR_CODES, LABEL};
 use serde_json::Value;
 
 const NOW: u64 = 1_800_000_000;
+
+/// The suite's size: the variable unset or empty gives `full` (today's count, the only size the stated results are claimed from); a smaller
+/// whole number gives a quicker run that says it is not a result.
+fn size(var: &str, full: usize) -> usize {
+    match std::env::var(var).ok().filter(|v| !v.is_empty()) {
+        None => full,
+        Some(v) => {
+            let n: usize = v
+                .parse()
+                .unwrap_or_else(|_| panic!("{var} must be a whole number"));
+            assert!(
+                (1..=full).contains(&n),
+                "{var} must be between 1 and {full}"
+            );
+            eprintln!("reduced counts: {var}={n} (full {full}): not a result");
+            n
+        }
+    }
+}
 fn probe() -> Probe {
     Probe::from_signing_key_hex(&format!("{:02x}", 11u8).repeat(32)).unwrap()
 }
@@ -311,7 +330,12 @@ fn k7_the_limiter_remembers_a_bounded_number_of_clients() {
             ..Config::default()
         },
     );
-    for i in 0..20_000u32 {
+    let calls = size("TRY_CONTRACT_CALLS", 20_000) as u32;
+    assert!(
+        calls >= 2_000,
+        "the limiter test needs at least 2,000 calls (it remembers 1,000 clients)"
+    );
+    for i in 0..calls {
         let c = format!("client-{i}");
         call(
             &s,
@@ -422,7 +446,7 @@ fn k9_every_answer_has_a_status_from_the_table_and_an_error_code_from_the_closed
         x ^= x << 17;
         x
     };
-    for i in 0..20_000u32 {
+    for i in 0..size("TRY_CONTRACT_CALLS", 20_000) as u32 {
         let n = 1 + (next() % 14) as usize;
         let mut body = String::new();
         for _ in 0..n {

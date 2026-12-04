@@ -24,6 +24,10 @@ pub(crate) struct RateBucket {
     last_refill: std::time::Instant,
 }
 
+/// The time source of the rate limiter: `Instant::now` in production; tests hold a fixed or stepped instant so that their result does not
+/// depend on how fast the runner is.
+pub(crate) type Clock = Arc<dyn Fn() -> std::time::Instant + Send + Sync>;
+
 pub(crate) const PER_KEY_RATE: f64 = 20.0;
 pub(crate) const PER_KEY_BURST: f64 = 20.0;
 
@@ -33,9 +37,9 @@ pub(crate) const PER_KEY_BURST: f64 = 20.0;
 pub(crate) fn check_per_key_rate_limit(
     buckets: &Mutex<HashMap<String, RateBucket>>,
     key: &str,
+    now: std::time::Instant,
 ) -> bool {
     let mut map = buckets.lock().unwrap();
-    let now = std::time::Instant::now();
     let bucket = map.entry(key.to_string()).or_insert_with(|| RateBucket {
         tokens: PER_KEY_BURST,
         last_refill: now,
@@ -55,6 +59,7 @@ pub struct IngestState<P: Publisher, D: PartnerDirectory> {
     pub publisher: Arc<P>,
     pub directory: Arc<D>,
     pub(crate) rate_buckets: Arc<Mutex<HashMap<String, RateBucket>>>,
+    pub(crate) clock: Clock,
 }
 
 impl<P: Publisher, D: PartnerDirectory> IngestState<P, D> {
@@ -63,6 +68,7 @@ impl<P: Publisher, D: PartnerDirectory> IngestState<P, D> {
             publisher: Arc::new(publisher),
             directory: Arc::new(directory),
             rate_buckets: Arc::new(Mutex::new(HashMap::new())),
+            clock: Arc::new(std::time::Instant::now),
         }
     }
 }
@@ -75,6 +81,7 @@ impl<P: Publisher, D: PartnerDirectory> Clone for IngestState<P, D> {
             publisher: self.publisher.clone(),
             directory: self.directory.clone(),
             rate_buckets: self.rate_buckets.clone(),
+            clock: self.clock.clone(),
         }
     }
 }
@@ -141,7 +148,7 @@ async fn submit<P: Publisher + 'static, D: PartnerDirectory + 'static>(
         Err(status) => return status.into_response(),
     };
 
-    if !check_per_key_rate_limit(&state.rate_buckets, &partner.slug) {
+    if !check_per_key_rate_limit(&state.rate_buckets, &partner.slug, (state.clock)()) {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
 
@@ -209,16 +216,17 @@ mod tests {
     #[test]
     fn per_key_rate_limit_is_independent_per_partner() {
         let buckets: Mutex<HashMap<String, RateBucket>> = Mutex::new(HashMap::new());
+        let now = std::time::Instant::now();
 
         for _ in 0..(PER_KEY_BURST as usize) {
-            assert!(check_per_key_rate_limit(&buckets, "acme"));
+            assert!(check_per_key_rate_limit(&buckets, "acme", now));
         }
         assert!(
-            !check_per_key_rate_limit(&buckets, "acme"),
+            !check_per_key_rate_limit(&buckets, "acme", now),
             "acme should be out of budget after exhausting its burst capacity"
         );
         assert!(
-            check_per_key_rate_limit(&buckets, "other-partner"),
+            check_per_key_rate_limit(&buckets, "other-partner", now),
             "a different partner must be unaffected by acme's exhausted budget"
         );
     }
@@ -241,7 +249,57 @@ mod tests {
             publisher: Arc::new(publisher),
             directory: Arc::new(FakePartnerDirectory { partners }),
             rate_buckets: Arc::new(Mutex::new(HashMap::new())),
+            // a fixed instant: the burst limit is tested, not the test's own running time
+            clock: {
+                let t = std::time::Instant::now();
+                Arc::new(move || t)
+            },
         }
+    }
+
+    #[test]
+    fn the_bucket_refills_one_token_per_50_ms_and_at_most_the_burst() {
+        // the production rate, proved by advancing the instant the limiter is given
+        assert_eq!(PER_KEY_RATE, 20.0);
+        assert_eq!(PER_KEY_BURST, 20.0);
+        let buckets: Mutex<HashMap<String, RateBucket>> = Mutex::new(HashMap::new());
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        for _ in 0..20 {
+            assert!(check_per_key_rate_limit(&buckets, "acme", t0));
+        }
+        assert!(
+            !check_per_key_rate_limit(&buckets, "acme", t0),
+            "the burst is spent"
+        );
+        assert!(
+            !check_per_key_rate_limit(&buckets, "acme", ms(49)),
+            "under 50 ms: no whole token yet"
+        );
+        assert!(
+            check_per_key_rate_limit(&buckets, "acme", ms(50)),
+            "50 ms: one token"
+        );
+        assert!(
+            !check_per_key_rate_limit(&buckets, "acme", ms(50)),
+            "and only one"
+        );
+        for k in 1..=5u64 {
+            assert!(
+                check_per_key_rate_limit(&buckets, "acme", ms(50 + 50 * k)),
+                "one token per further 50 ms ({k})"
+            );
+            assert!(!check_per_key_rate_limit(&buckets, "acme", ms(50 + 50 * k)));
+        }
+        // a long pause refills to the burst, never beyond it
+        let later = ms(10_000);
+        for _ in 0..20 {
+            assert!(check_per_key_rate_limit(&buckets, "acme", later));
+        }
+        assert!(
+            !check_per_key_rate_limit(&buckets, "acme", later),
+            "never more than the burst"
+        );
     }
 
     fn authed_request(body: &str) -> Request<Body> {
@@ -462,6 +520,23 @@ mod tests {
                 .unwrap();
         }
         // 20 allowed through, the 21st rejected before ever publishing.
+        assert_eq!(publisher_ref.published.lock().unwrap().len(), 20);
+    }
+
+    #[tokio::test]
+    async fn the_rate_limit_check_does_not_depend_on_how_fast_the_requests_arrive() {
+        // the same 21 requests as above, with a pause between them as on a slow or instrumented runner: the test must still see the burst
+        // limit, not a refill caused by the test's own running time (the bucket refills one token per 50 ms of real time)
+        let publisher = FakePublisher::default();
+        let state = state_with(publisher, vec![test_partner()]);
+        let publisher_ref = state.publisher.clone();
+        for _ in 0..21 {
+            router(state.clone())
+                .oneshot(authed_request(r#"{"payload":"spam"}"#))
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        }
         assert_eq!(publisher_ref.published.lock().unwrap().len(), 20);
     }
 }

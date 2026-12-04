@@ -14,6 +14,25 @@ use entropa_tokens::{
 use std::cell::{Cell, RefCell};
 
 const NOW: u64 = 1_800_000_000;
+
+/// The suite's size: the variable unset or empty gives `full` (today's count, the only size the stated bars are claimed from); a smaller
+/// whole number gives a quicker run that says it is not a result.
+fn size(var: &str, full: usize) -> usize {
+    match std::env::var(var).ok().filter(|v| !v.is_empty()) {
+        None => full,
+        Some(v) => {
+            let n: usize = v
+                .parse()
+                .unwrap_or_else(|_| panic!("{var} must be a whole number"));
+            assert!(
+                (1..=full).contains(&n),
+                "{var} must be between 1 and {full}"
+            );
+            eprintln!("reduced counts: {var}={n} (full {full}): not a result");
+            n
+        }
+    }
+}
 const CORPUS: &str = "00000000000000000000000000000000000000000000000000000000000000aa";
 
 struct Lcg(u64);
@@ -201,7 +220,7 @@ fn run_class(
 #[test]
 fn battery_300_per_class_18_classes_none_accepted_and_300_valid_requests_allowed() {
     let mut g = Lcg(20261215);
-    let n = 300;
+    let n = size("AT_BATTERY_PER_CLASS", 300);
     let w = world();
     let mut total = 0;
     let id = |i: usize, k: u64| 1_000_000 * k + i as u64;
@@ -488,8 +507,10 @@ fn battery_300_per_class_18_classes_none_accepted_and_300_valid_requests_allowed
     });
     assert_eq!(total, 0, "attacks were accepted");
     let bound = 1.0 - 0.05f64.powf(1.0 / n as f64);
-    assert!(bound < 0.01);
-    eprintln!("95 percent upper bound per class (0 accepted of 300): {bound:.4}");
+    if n == 300 {
+        assert!(bound < 0.01); // the stated bar, claimed only from the full size
+    }
+    eprintln!("95 percent upper bound per class (0 accepted of {n}): {bound:.4}");
 
     // control: 300 valid requests, all three tiers, all allowed (the gate is not simply refusing everything)
     let mut allowed = 0;

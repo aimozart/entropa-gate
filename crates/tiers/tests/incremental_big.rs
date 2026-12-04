@@ -1,6 +1,25 @@
 //! LEDGER-INCREMENTAL L1 at size: 3,000 appends by two interleaved writers (random order, fixed seed); the unchanged verifier accepts the ledger and the last checkpoint root equals an independent
 //! Merkle root of the stored records. Also a checkpoint at EVERY size is checked by the verifier's own load (it re-derives each root).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+/// The suite's size: the variable unset or empty gives `full` (today's count, the only size the stated results are claimed from); a smaller
+/// whole number gives a quicker run that says it is not a result.
+fn size(var: &str, full: usize) -> usize {
+    match std::env::var(var).ok().filter(|v| !v.is_empty()) {
+        None => full,
+        Some(v) => {
+            let n: usize = v
+                .parse()
+                .unwrap_or_else(|_| panic!("{var} must be a whole number"));
+            assert!(
+                (1..=full).contains(&n),
+                "{var} must be between 1 and {full}"
+            );
+            eprintln!("reduced counts: {var}={n} (full {full}): not a result");
+            n
+        }
+    }
+}
 use entropa_core::merkle::{leaf_hash, root};
 use entropa_core::Probe;
 use entropa_ledger::{
@@ -21,8 +40,9 @@ fn l1_at_size_two_interleaved_writers_3000_records_verify_and_roots_match_an_ind
         IncrementalLedger::new(d.clone(), Box::new(probe())),
         IncrementalLedger::new(d.clone(), Box::new(probe())),
     );
+    let n = size("INCREMENTAL_BIG_APPENDS", 3_000) as u64;
     let mut x = 20261215u64;
-    for i in 0..3000u64 {
+    for i in 0..n {
         x = x
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
@@ -47,7 +67,10 @@ fn l1_at_size_two_interleaved_writers_3000_records_verify_and_roots_match_an_ind
         assert_eq!(w.append_event(&f).unwrap(), i as usize);
     }
     let out = entropa_platinum::verify_evidence_with(&d, &probe().pubkey_hex()).unwrap();
-    assert!(out.contains("records=3000 checkpoints=3000"), "{out}");
+    assert!(
+        out.contains(&format!("records={n} checkpoints={n}")),
+        "{out}"
+    );
     let store = FileStore::open(&d.join("evidence-ledger")).unwrap();
     let leaves: Vec<_> = (0..store.len())
         .map(|i| leaf_hash(&store.record(i).unwrap()))
