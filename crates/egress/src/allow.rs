@@ -550,6 +550,19 @@ fn clock_digits(run: &str) -> Option<usize> {
     ok.then(|| groups.iter().map(|g| g.len()).sum())
 }
 
+/// The number of digits of `run` when it is a thousands amount: 1 to 3 digits, then one or more groups of exactly 3 digits, each after a
+/// comma (1,200, 1,250,000). Digits and commas only; a dot after it is read as before.
+fn thousands_digits(run: &str) -> Option<usize> {
+    let groups: Vec<&str> = run.split(',').collect();
+    let digits = groups
+        .iter()
+        .all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_digit()));
+    let shape = groups.len() >= 2
+        && (1..=3).contains(&groups[0].len())
+        && groups[1..].iter().all(|g| g.len() == 3);
+    (digits && shape).then(|| groups.iter().map(|g| g.len()).sum())
+}
+
 /// The punctuation a sentence needs: one mark at a time (and the three dots of an ellipsis).
 fn is_punct(c: char) -> bool {
     matches!(
@@ -597,7 +610,7 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                     || (b[j] == b'-'
                         && j + 1 < b.len()
                         && (b[j + 1] as char).is_ascii_alphanumeric())
-                    || ((b[j] == b'/' || b[j] == b':')
+                    || (matches!(b[j], b'/' | b':' | b',')
                         && b[j - 1].is_ascii_digit()
                         && j + 1 < b.len()
                         && b[j + 1].is_ascii_digit()))
@@ -605,6 +618,16 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                 j += 1;
             }
             let run = &text[start..j];
+            if run.contains(',') {
+                // a comma between digits only inside a thousands amount (1,200, 1,250,000); its digits count in the budget
+                let n = thousands_digits(run).ok_or(Reason::BadPunctuation)?;
+                total_digits += n;
+                if total_digits > MAX_TOTAL_DIGITS {
+                    return Err(Reason::DigitBudget);
+                }
+                i = j;
+                continue;
+            }
             if run.contains(':') {
                 // a colon between digits only inside a clock time (9:05, 23:59, 12:00:30); its digits count in the budget
                 let n = clock_digits(run).ok_or(Reason::BadPunctuation)?;
