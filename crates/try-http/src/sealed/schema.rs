@@ -81,6 +81,9 @@ pub enum Step {
         within_ms: Option<u64>,
         expect: Option<Expect>,
         attack: Option<bool>,
+        /// Optional: return as soon as a 1xx interim response's head has arrived (such as "100 Continue"); absent or false, the read
+        /// works as before.
+        interim: Option<bool>,
     },
     Request {
         text: Option<String>,

@@ -7,6 +7,25 @@ use common::*;
 use entropa_egress::decide::decide;
 use entropa_egress::policy::Tier;
 
+/// The suite's size: the variable unset or empty gives `full` (today's count, the only size the stated results are claimed from); a smaller
+/// whole number gives a quicker run that says it is not a result.
+fn size(var: &str, full: usize) -> usize {
+    match std::env::var(var).ok().filter(|v| !v.is_empty()) {
+        None => full,
+        Some(v) => {
+            let n: usize = v
+                .parse()
+                .unwrap_or_else(|_| panic!("{var} must be a whole number"));
+            assert!(
+                (1..=full).contains(&n),
+                "{var} must be between 1 and {full}"
+            );
+            eprintln!("reduced counts: {var}={n} (full {full}): not a result");
+            n
+        }
+    }
+}
+
 const FRAGMENTS: &[&str] = &[
     "password",
     "pass-word",
@@ -155,7 +174,8 @@ fn h1_four_hundred_thousand_hostile_strings_never_panic_in_any_tier() {
     let (pol, cv, mem) = (policy(), conv(), Mem::new());
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let mut panics = Vec::new();
-    for i in 0..400_000u32 {
+    let n = size("HARDENING_CASES", 400_000) as u32;
+    for i in 0..n {
         let s = gen(&mut r);
         let tier = [Tier::T0, Tier::T1, Tier::T2, Tier::T3][(i % 4) as usize];
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -176,7 +196,8 @@ fn h2_the_public_view_functions_never_panic_on_the_same_strings() {
     };
     let mut r = Rng(0xD1B5_4A32_D192_ED03);
     let mut panics = Vec::new();
-    for _ in 0..300_000u32 {
+    // three quarters of the first test's count: 300,000 at full size
+    for _ in 0..(size("HARDENING_CASES", 400_000) as u32 * 3 / 4) {
         let s = gen(&mut r);
         let res = std::panic::catch_unwind(|| {
             let _ = decoded(&s);
