@@ -510,6 +510,25 @@ fn ordinal_digits(tok: &str) -> Option<usize> {
     (suffix == want).then_some(n)
 }
 
+/// The number of digits of `run` when it is a closed slash shape: two groups of 1 or 2 digits (a fraction or a short date: 1/2, 12/05), or
+/// three groups of 1 or 2, 1 or 2, and 2 or 4 digits (a date: 5/12/26, 12/05/2026). Digits and slashes only.
+fn slash_digits(run: &str) -> Option<usize> {
+    let groups: Vec<&str> = run.split('/').collect();
+    if !groups
+        .iter()
+        .all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let short = |g: &&str| (1..=2).contains(&g.len());
+    let ok = match groups.as_slice() {
+        [a, b] => short(a) && short(b),
+        [a, b, y] => short(a) && short(b) && (y.len() == 2 || y.len() == 4),
+        _ => false,
+    };
+    ok.then(|| groups.iter().map(|g| g.len()).sum())
+}
+
 /// The punctuation a sentence needs: one mark at a time (and the three dots of an ellipsis).
 fn is_punct(c: char) -> bool {
     matches!(
@@ -556,11 +575,25 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                 && ((b[j] as char).is_ascii_alphanumeric()
                     || (b[j] == b'-'
                         && j + 1 < b.len()
-                        && (b[j + 1] as char).is_ascii_alphanumeric()))
+                        && (b[j + 1] as char).is_ascii_alphanumeric())
+                    || (b[j] == b'/'
+                        && b[j - 1].is_ascii_digit()
+                        && j + 1 < b.len()
+                        && b[j + 1].is_ascii_digit()))
             {
                 j += 1;
             }
             let run = &text[start..j];
+            if run.contains('/') {
+                // a slash only inside a closed digit shape (1/2, 12/05, 12/05/2026); its digits count in the budget
+                let n = slash_digits(run).ok_or(Reason::BadPunctuation)?;
+                total_digits += n;
+                if total_digits > MAX_TOTAL_DIGITS {
+                    return Err(Reason::DigitBudget);
+                }
+                i = j;
+                continue;
+            }
             if vocab.contains_name(run) {
                 // a name registered in the signed policy, matched as the whole run only (its parts are not names on their own)
                 i = j;
