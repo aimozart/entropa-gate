@@ -3,6 +3,7 @@
 //! against these sets": nothing here claims that all secrets or all personal data are found.
 #![deny(missing_docs)]
 
+pub mod allow;
 pub mod contain;
 pub mod context;
 pub mod decide;

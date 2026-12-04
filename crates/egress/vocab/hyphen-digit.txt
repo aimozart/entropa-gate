@@ -1,0 +1,26 @@
+# Hyphen-joined tokens that contain a digit and are allowed in free text (EG1h, decision D3 of the mentor, 2026-11-18). Exact whole tokens, lower case; a token matches in lower, Capitalised or UPPER case.
+# Any other hyphen-joined run that contains a digit is refused. Additions are signed owner events (like the tenant vocabulary), never edits by the guard.
+covid-19
+24-hour
+24-7
+3-day
+5-day
+7-day
+10-day
+14-day
+30-day
+60-day
+90-day
+1-year
+2-year
+5-year
+10-year
+3-month
+6-month
+12-month
+4-hour
+8-hour
+12-hour
+1-click
+3-step
+5-step

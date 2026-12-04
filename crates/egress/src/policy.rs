@@ -54,6 +54,32 @@ impl Mode {
     }
 }
 
+/// Which engine decides a tier's requests. `Detector` (the field omitted) is the detector-based engine; `AllowThenDetector` first runs the word-list gate
+/// (module `allow`) on the request text and refuses the whole request if it does not pass, then runs the detectors as usual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Engine {
+    /// The detectors only (default).
+    Detector,
+    /// The word-list gate, then the detectors.
+    AllowThenDetector,
+}
+impl Engine {
+    /// The wire string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Engine::Detector => "detector",
+            Engine::AllowThenDetector => "allow_then_detector",
+        }
+    }
+    fn parse(s: &str) -> Option<Engine> {
+        match s {
+            "detector" => Some(Engine::Detector),
+            "allow_then_detector" => Some(Engine::AllowThenDetector),
+            _ => None,
+        }
+    }
+}
+
 /// Why a policy was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyError {
@@ -91,12 +117,30 @@ fn dev_sig(key: &[u8], canonical: &[u8]) -> String {
     h.update(canonical);
     hex::encode(h.finalize())
 }
+/// The same value with the keys of every object in sorted order. serde_json keeps the text's key order when any crate in the build turns on its
+/// `preserve_order` feature, so the order is set here explicitly: the canonical bytes (signed and hashed) then depend on the content only.
+fn sorted(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            let mut out = serde_json::Map::new();
+            for k in keys {
+                out.insert(k.clone(), sorted(&m[k]));
+            }
+            Value::Object(out)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
+}
 fn canonical_of(v: &Value) -> Vec<u8> {
+    // remove the signature BEFORE sorting: with `preserve_order`, removing a key moves the last key into its place
     let mut v = v.clone();
     if let Some(o) = v.as_object_mut() {
         o.remove("signature");
     }
-    serde_json::to_vec(&v).unwrap_or_default()
+    serde_json::to_vec(&sorted(&v)).unwrap_or_default()
 }
 /// Add a dev signature to a policy JSON text (tests and tools).
 pub fn sign_dev(json_text: &str, key: &[u8]) -> String {
@@ -146,6 +190,8 @@ struct RawLimits {
 #[serde(deny_unknown_fields)]
 struct RawTier {
     allow_egress: bool,
+    #[serde(default)]
+    engine: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,6 +259,7 @@ pub struct Policy {
     limits: BTreeMap<Tier, Limits>,
     modes: BTreeMap<(Tier, Det), Mode>,
     egress: BTreeMap<Tier, bool>,
+    engines: BTreeMap<Tier, Engine>,
     cfg: DetectCfg,
 }
 
@@ -294,6 +341,7 @@ impl Policy {
             );
         }
         let mut egress = BTreeMap::new();
+        let mut engines = BTreeMap::new();
         for (k, t) in &raw.tiers {
             let Ok(tier) = k.parse::<Tier>() else {
                 return bad("tiers");
@@ -302,6 +350,12 @@ impl Policy {
                 return bad("T0 has no egress");
             }
             egress.insert(tier, t.allow_egress);
+            if let Some(e) = &t.engine {
+                let Some(e) = Engine::parse(e) else {
+                    return bad("engine");
+                };
+                engines.insert(tier, e);
+            }
         }
         let mut modes = BTreeMap::new();
         for (k, m) in &raw.detectors {
@@ -354,6 +408,7 @@ impl Policy {
             limits,
             modes,
             egress,
+            engines,
             cfg,
         })
     }
@@ -384,6 +439,10 @@ impl Policy {
     /// May this tier send at all?
     pub fn allows_egress(&self, tier: Tier) -> bool {
         tier != Tier::T0 && self.egress.get(&tier).copied().unwrap_or(false)
+    }
+    /// The engine of a tier (default: the detectors only).
+    pub fn engine(&self, tier: Tier) -> Engine {
+        self.engines.get(&tier).copied().unwrap_or(Engine::Detector)
     }
     /// The detector configuration.
     pub fn detect_cfg(&self) -> &DetectCfg {

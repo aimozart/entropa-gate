@@ -1,7 +1,7 @@
 //! The decision pipeline (EG0 section 2.1): canonicalise, limits, destination, views, detectors, rules, redaction, re-check, record, bind.
 //! Every step is total; any error, panic or budget overrun ends in a block (F1 to F7).
 use crate::detect::{scan_kind, Det, DetectCfg, ViewKind};
-use crate::policy::{parse_url, Limits, Mode, Policy, PolicyError, PolicyVerifier, Tier};
+use crate::policy::{parse_url, Engine, Limits, Mode, Policy, PolicyError, PolicyVerifier, Tier};
 use crate::record::{EvidenceRequest, RecordSink};
 use crate::views::{decoded, fold, strip, View};
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -49,7 +49,7 @@ reasons!(
     DestinationDenied => "destination_denied", TierNoEgress => "tier_no_egress", SizeLimit => "size_limit",
     AttachmentTypeDenied => "attachment_type_denied", MalformedRequest => "malformed_request", DnsLabelSuspect => "dns_label_suspect",
     BudgetExceeded => "budget_exceeded", PolicyInvalid => "policy_invalid", InternalError => "internal_error",
-    RecordFailed => "record_failed", SendMismatch => "send_mismatch",
+    RecordFailed => "record_failed", SendMismatch => "send_mismatch", NotAllowlisted => "not_allowlisted",
 );
 
 fn det_reason(d: Det) -> Reason {
@@ -956,6 +956,20 @@ fn core(
     // value or a key: they become NUL only after parsing, so the check runs over every leaf (EG1b; the sealed run allowed 25 of 25).
     if leaves.iter().any(|l| l.text.contains('\0')) {
         return blk(Reason::MalformedRequest);
+    }
+    // engine setting of the tier: the word-list gate over the request text (body strings, keys, scalars, attachments; not headers or the
+    // destination), all of it at once so the digit budget spans the whole request. Any refusal blocks the whole request; the detectors still run after.
+    if policy.engine(tier) == Engine::AllowThenDetector {
+        let text: Vec<&str> = leaves
+            .iter()
+            .filter(|l| l.join)
+            .map(|l| l.text.as_str())
+            .collect();
+        if crate::allow::check_free_text(&crate::allow::Vocabulary::base(), &text.join("\n"))
+            .is_err()
+        {
+            return blk(Reason::NotAllowlisted);
+        }
     }
     if fault == Some(Fault::Views) {
         return blk(Reason::InternalError);
