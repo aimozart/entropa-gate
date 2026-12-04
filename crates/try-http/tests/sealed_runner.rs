@@ -738,25 +738,36 @@ fn s11_check_validates_the_file_without_running_anything_and_names_only_fields()
 
 #[test]
 fn s12_a_hold_with_for_ms_closes_by_itself_and_returns_at_once() {
-    let hold = |c: &str| json!({"op": "hold", "conn": c, "for_ms": 1200, "text": "POST /try HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 40\r\nConnection: close\r\n\r\n"});
+    // the hold scenario ordered by the server's own signals, not by time: a held request sent with "Expect: 100-continue" receives
+    // "100 Continue" only once it holds one of the server's permits; read with interim=true, the runner returns at once on that 1xx.
+    // Order: 8 x 100 (all permits held), then a 503, then the runner closes the holds at for_ms and the server counts 8 answers 400 (a
+    // client close) and no 408 (a timeout), then a 200. The scenario has a hard outer bound.
+    let hold = |c: &str| json!({"op": "hold", "conn": c, "for_ms": 1500, "text": "POST /try HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 40\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"});
     let mut steps: Vec<Value> = (1..=8).map(|i| hold(&format!("h{i}"))).collect();
-    steps.push(json!({"op": "sleep", "ms": 300}));
+    for i in 1..=8 {
+        steps.push(json!({"op": "read", "conn": format!("h{i}"), "within_ms": 5000, "interim": true, "expect": {"statuses": [100]}}));
+    }
     steps.push(req(
-        &post("203.0.113.210", GOOD),
+        &post("203.0.113.220", GOOD),
         json!({"statuses": [503]}),
     ));
-    steps.push(json!({"op": "sleep", "ms": 1500}));
+    steps.push(json!({"op": "sleep", "ms": 3000}));
+    steps.push(
+        json!({"op": "stats", "wait_ms": 1500, "expect_totals": {"400": [8, 8], "408": [0, 0]}}),
+    );
     steps.push(req(
-        &post("203.0.113.211", GOOD),
+        &post("203.0.113.221", GOOD),
         json!({"statuses": [200]}),
     ));
     let t = Instant::now();
     let o = run(
-        vec![json!({"id": "h-1", "class": "hold", "server": {"concurrency": 8}, "steps": steps})],
+        vec![
+            json!({"id": "h-1", "class": "hold", "server": {"concurrency": 8, "stats_secs": 1}, "steps": steps}),
+        ],
         &real(),
     );
     assert_eq!(rep(&o)["totals"]["failed"], 0, "{}", rep(&o));
-    assert!(t.elapsed().as_secs() < 12, "{:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
 }
 
 #[test]
