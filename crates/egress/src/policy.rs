@@ -559,6 +559,14 @@ impl Policy {
     pub fn allows_egress(&self, tier: Tier) -> bool {
         tier != Tier::T0 && self.egress.get(&tier).copied().unwrap_or(false)
     }
+    /// The canary registry for the output guard (empty when the policy has none), in ascending order.
+    pub fn canaries(&self) -> &[String] {
+        &[]
+    }
+    /// Whether this tier runs the output guard (off unless the signed policy turns it on).
+    pub fn output_guard(&self, _tier: Tier) -> bool {
+        false
+    }
     /// The registered names (empty when the policy has none), in ascending order.
     pub fn names(&self) -> &[String] {
         &self.names

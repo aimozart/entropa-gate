@@ -7,6 +7,7 @@ pub mod append;
 pub mod cedar;
 pub mod change;
 pub mod detector;
+pub mod output;
 
 use entropa_tokens::{Deny, Tier, Verified};
 
