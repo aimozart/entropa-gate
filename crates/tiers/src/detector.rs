@@ -25,7 +25,9 @@ pub enum DetectorOutcome {
     Error(&'static str),
 }
 
-/// An advisory detector. The gate asks it only on tiers whose signed policy pins the loaded model (see [`PinSource`]). The gate cannot interrupt `score`: `budget_ms` is passed in and an answer reported later than it is recorded as a timeout,
+/// An advisory detector. The gate asks it only on tiers whose signed policy pins the loaded model (see [`PinSource`]).
+///
+/// The gate cannot interrupt `score`. `budget_ms` is passed in, and an answer reported later than it is recorded as a timeout,
 /// but a call that never returns stalls the decision. An implementation must enforce its own deadline (a separate thread or process).
 pub trait Detector {
     /// Score `payload` at `tier` within `budget_ms`.
