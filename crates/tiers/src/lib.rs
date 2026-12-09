@@ -302,6 +302,7 @@ impl Gate<'_> {
         &self,
         req: &Request,
         now: u64,
+        _pins: &dyn detector::PinSource,
         detector: &dyn detector::Detector,
         model: &detector::ModelFile,
     ) -> Outcome {

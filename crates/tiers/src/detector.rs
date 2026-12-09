@@ -32,6 +32,24 @@ pub trait Detector {
     fn score(&self, tier: Tier, payload: &[u8], budget_ms: u32) -> DetectorOutcome;
 }
 
+/// Where the gate reads which detector model a tier pins: the signed egress policy. A tier without a pin is never asked.
+pub trait PinSource {
+    /// The pin of `tier`, if the signed policy names one.
+    fn detector_pin(&self, tier: Tier) -> Option<DetectorPin>;
+}
+impl PinSource for entropa_egress::policy::Policy {
+    fn detector_pin(&self, tier: Tier) -> Option<DetectorPin> {
+        use entropa_egress::policy::Tier as EgTier;
+        let t = match tier {
+            Tier::T0 => EgTier::T0,
+            Tier::T1 => EgTier::T1,
+            Tier::T2 => EgTier::T2,
+            Tier::T3 => EgTier::T3,
+        };
+        entropa_egress::policy::Policy::detector_pin(self, t).cloned()
+    }
+}
+
 /// What is committed in the record about the detector: no text, no model output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Advice {
