@@ -14,7 +14,7 @@
 - **Mock data, real signed records**: the label on the explorer pages; the traffic is generated, the code that decided, signed and stored it is the real code.
 - **Mutation testing**: changing the code on purpose (for example flipping a comparison) to see whether the tests notice.
 - **not_allowlisted**: the closed reason code of a request that the word-list gate refused; the record holds the code only, never the text.
-- **Registered names**: names an operator lists in the signed egress policy; on a gate tier the word-list gate accepts each exactly as written and as a whole word only.
+- **Registered names**: names an operator lists in the signed egress policy; on a gate tier the word-list gate accepts each exactly as written and as a whole word only, alone or with a possessive 's.
 - **Receipt**: an inclusion proof that one record is in the log at a given checkpoint.
 - **SBOM**: a software bill of materials, the list of packages a build is made from.
 - **Tier (T0 to T3)**: how much a caller may send to a model and what it may do; higher tiers need stronger tokens.
