@@ -25,7 +25,7 @@ pub enum DetectorOutcome {
     Error(&'static str),
 }
 
-/// An advisory detector. The gate cannot interrupt `score`: `budget_ms` is passed in and an answer reported later than it is recorded as a timeout,
+/// An advisory detector. The gate asks it only on tiers whose signed policy pins the loaded model (see [`PinSource`]). The gate cannot interrupt `score`: `budget_ms` is passed in and an answer reported later than it is recorded as a timeout,
 /// but a call that never returns stalls the decision. An implementation must enforce its own deadline (a separate thread or process).
 pub trait Detector {
     /// Score `payload` at `tier` within `budget_ms`.
@@ -57,7 +57,8 @@ pub struct Advice {
     pub id: String,
     /// The first 16 hex of the pinned model hash.
     pub sha256_16: String,
-    /// `scored`, `timeout` or `error`.
+    /// `scored`, `timeout`, `error`, or a skip code: `error_no_pin` (the tier's signed policy pins no detector), `error_pin_mismatch` (it pins
+    /// another model).
     pub outcome: &'static str,
     /// The score, for `scored` only.
     pub score_milli: Option<u16>,
@@ -76,6 +77,16 @@ impl Advice {
             opt(self.score_milli.map(|s| s.to_string())),
             opt(self.latency_ms.map(|l| l.to_string()))
         )
+    }
+    /// The advice when the detector was NOT asked (`outcome` is a closed skip code such as `error_no_pin`).
+    pub fn skipped(pin: &DetectorPin, outcome: &'static str) -> Advice {
+        Advice {
+            id: pin.id.clone(),
+            sha256_16: pin.sha256.chars().take(16).collect(),
+            outcome,
+            score_milli: None,
+            latency_ms: None,
+        }
     }
     /// The advice for one outcome under `pin`: an answer later than the budget is a timeout, a score above 1000 is an error.
     pub fn from_outcome(pin: &DetectorPin, o: &DetectorOutcome) -> Advice {

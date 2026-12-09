@@ -296,24 +296,30 @@ impl Gate<'_> {
     }
 
     /// Decide as `decide` does, then, for an allowed request only, ask the advisory detector about the outbound payload and commit its advice
-    /// in the same record. The decision is final before the detector is asked: its answer, a timeout, an error or a panic changes nothing but
-    /// the advice. A sink that cannot commit the advice denies the request as unrecorded.
+    /// in the same record. The detector is asked only when `pins` (the signed egress policy) pins exactly `model`'s pin on the request's tier;
+    /// otherwise the advice records `error_no_pin` or `error_pin_mismatch` and the detector is not called. The decision is final before the
+    /// detector is asked: its answer, a timeout, an error, a panic or a skip changes nothing but the advice. A sink that cannot commit the
+    /// advice denies the request as unrecorded.
     pub fn decide_advised(
         &self,
         req: &Request,
         now: u64,
-        _pins: &dyn detector::PinSource,
+        pins: &dyn detector::PinSource,
         detector: &dyn detector::Detector,
         model: &detector::ModelFile,
     ) -> Outcome {
-        self.decide_with(req, now, Some((detector, model)))
+        self.decide_with(req, now, Some((pins, detector, model)))
     }
 
     fn decide_with(
         &self,
         req: &Request,
         now: u64,
-        advisor: Option<(&dyn detector::Detector, &detector::ModelFile)>,
+        advisor: Option<(
+            &dyn detector::PinSource,
+            &dyn detector::Detector,
+            &detector::ModelFile,
+        )>,
     ) -> Outcome {
         let reserved: std::cell::Cell<Option<(String, u64)>> = std::cell::Cell::new(None);
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -354,13 +360,22 @@ impl Gate<'_> {
         };
         // the advisory detector: asked only about an allowed request, after the decision is final; a panic is an error outcome
         let advice = match (advisor, v.decision, v.tier_v) {
-            (Some((det, model)), Decision::Allowed, Some(tier)) => {
+            (Some((pins, det, model)), Decision::Allowed, Some(tier)) => {
                 let pin = model.pin();
-                let o = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    det.score(tier, &req.payload, pin.budget_ms)
-                }))
-                .unwrap_or(detector::DetectorOutcome::Error("panic"));
-                Some(detector::Advice::from_outcome(pin, &o))
+                // only a model that the signed policy pins on this tier, in every field, is asked
+                match pins.detector_pin(tier) {
+                    None => Some(detector::Advice::skipped(pin, "error_no_pin")),
+                    Some(p) if p != *pin => {
+                        Some(detector::Advice::skipped(pin, "error_pin_mismatch"))
+                    }
+                    Some(_) => {
+                        let o = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            det.score(tier, &req.payload, pin.budget_ms)
+                        }))
+                        .unwrap_or(detector::DetectorOutcome::Error("panic"));
+                        Some(detector::Advice::from_outcome(pin, &o))
+                    }
+                }
             }
             _ => None,
         };
