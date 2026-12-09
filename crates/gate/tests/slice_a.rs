@@ -6,6 +6,7 @@
 use entropa_gate::config::Config;
 use entropa_gate::{keys, node};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -68,6 +69,7 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(unix)]
 #[test]
 fn a1_init_makes_a_private_key_in_a_private_directory_and_never_prints_it() {
     let t = tempfile::tempdir().unwrap();
@@ -290,6 +292,7 @@ fn a6_one_changed_byte_in_a_copy_fails_verification_at_five_of_five_positions() 
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a7_a_key_file_that_others_can_read_is_refused() {
     let t = tempfile::tempdir().unwrap();

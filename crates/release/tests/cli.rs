@@ -1,5 +1,6 @@
 //! S2e red tests (a stage record (not published)): the program, run as a real process. Expected values: the library's own verifier is NOT used to judge the CLI; the files and exit codes are.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,6 +79,7 @@ fn sign(rel: &Path, key: &Path, sbom: &Path, out: &Path) -> (i32, String, String
     ])
 }
 
+#[cfg(unix)]
 #[test]
 fn c1_keygen_writes_a_private_file_prints_only_the_public_key_and_never_overwrites() {
     let root = scratch("c1");
@@ -187,6 +189,7 @@ fn c3_verify_exits_one_for_every_tamper_class() {
     assert_eq!(v(&pubkey, &m).0, 1, "removed file");
 }
 
+#[cfg(unix)]
 #[test]
 fn c4_sign_refuses_a_bad_key_an_existing_output_a_subdirectory_and_an_empty_directory() {
     let (root, rel, key, _pk, sbom) = setup("c4");

@@ -333,6 +333,7 @@ fn v2_the_reader_command_refuses_a_wrong_key_a_changed_byte_and_bad_usage() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn v3_the_reader_command_works_on_read_only_media_and_refuses_a_path_with_no_ledger() {
     // found by running the command in a container with read-only mounts: verification must not need to write (a lock file) and must not say OK for a path that holds no ledger

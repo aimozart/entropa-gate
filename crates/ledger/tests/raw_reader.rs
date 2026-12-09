@@ -179,6 +179,7 @@ fn r5_an_unreadable_file_is_an_io_error_not_a_format_error() {
     assert!(matches!(read_raw(&d), Err(LedgerError::Io(_))));
 }
 
+#[cfg(unix)]
 #[test]
 fn r6_a_file_that_cannot_be_opened_for_another_reason_than_missing_is_an_io_error() {
     use std::os::unix::fs::PermissionsExt;

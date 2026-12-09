@@ -4,6 +4,7 @@ mod common;
 use common::*;
 use entropa_check::prereg::{make, Hashes};
 use entropa_check::sealed::{run, Options};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -130,6 +131,7 @@ fn z2_every_refusal_happens_before_anything_runs_and_writes_no_report() {
     o.target = e.dir.join("nope");
     refused(&o, "missing target");
     let plain = write(&e.dir, "plain", "not executable");
+    #[cfg(unix)]
     std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
     let mut o = opts(&e, "r5.json");
     o.target = plain;
@@ -244,6 +246,7 @@ fn prereg_env(name: &str) -> (Env, PathBuf, Hashes, PathBuf, String, PathBuf) {
     );
     let runner = write(&e.dir, "runner.bin", "a stand-in for the runner binary");
     let kf = write(&e.dir, "key", &format!("{}\n", "7a".repeat(32)));
+    #[cfg(unix)]
     std::fs::set_permissions(&kf, std::fs::Permissions::from_mode(0o600)).unwrap();
     let pk = entropa_core::Probe::from_signing_key_hex(&"7a".repeat(32))
         .unwrap()

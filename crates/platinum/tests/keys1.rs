@@ -1,6 +1,7 @@
 //! KEYS1 (a stage record (not published)): a separate signing key per ledger. All data is synthetic; key material never appears in an output of keys-check.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -47,6 +48,7 @@ fn key_of(d: &std::path::Path, file: &str) -> String {
         .to_string()
 }
 
+#[cfg(unix)]
 #[test]
 fn k1_init_creates_two_distinct_keys_with_mode_0600_and_no_council_key() {
     let d = dir("k1");
@@ -153,6 +155,7 @@ fn k5_a_legacy_node_with_only_platinum_key_still_works_and_keys_check_says_so() 
     let seed = "5a".repeat(32);
     let f = d.join("platinum.key");
     std::fs::write(&f, format!("{seed}\n")).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let ds = d.to_str().unwrap();
     assert!(run(&["log", ds], Some(DEC)).status.success());
@@ -200,6 +203,7 @@ fn k6_keys_check_on_a_separated_node_passes_and_prints_distinct_key_ids_and_no_k
     assert_ne!(ids[0], ids[1]);
 }
 
+#[cfg(unix)]
 #[test]
 fn k7_a_per_ledger_key_file_readable_by_others_is_refused() {
     let d = dir("k7");
@@ -226,6 +230,7 @@ fn k8_a_node_with_a_shared_key_and_one_own_key_mixes_correctly() {
     std::fs::create_dir_all(&d).unwrap();
     let f = d.join("platinum.key");
     std::fs::write(&f, format!("{}\n", "3c".repeat(32))).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let ds = d.to_str().unwrap();
     assert!(run(&["keys-add", ds, "evidence"], None).status.success());
@@ -244,6 +249,7 @@ fn k9_two_ledgers_with_the_same_own_key_fail_keys_check_even_when_legacy_is_allo
     run(&["init", ds], None);
     let same = key_of(&d, "decisions.key");
     std::fs::write(d.join("evidence.key"), format!("{same}\n")).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(
         d.join("evidence.key"),
         std::fs::Permissions::from_mode(0o600),

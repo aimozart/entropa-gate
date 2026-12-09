@@ -1,6 +1,7 @@
 //! The pre-registration: sign, verify, tamper classes, domain separation, and `--not-key-id`. Test keys are generated at run time in a scratch directory.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_check::prereg::{make, signed_bytes, verify, Hashes, TAG};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -13,6 +14,7 @@ fn scratch(name: &str) -> PathBuf {
 fn key(d: &std::path::Path, name: &str, byte: &str) -> (PathBuf, String) {
     let f = d.join(name);
     std::fs::write(&f, format!("{}\n", byte.repeat(32))).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let probe = entropa_core::Probe::from_signing_key_hex(&byte.repeat(32)).unwrap();
     (f, probe.pubkey_hex())
@@ -133,6 +135,7 @@ fn p5_not_key_id_refuses_a_key_equal_to_a_release_key() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn p6_a_key_file_readable_by_others_is_refused() {
     let d = scratch("p6");

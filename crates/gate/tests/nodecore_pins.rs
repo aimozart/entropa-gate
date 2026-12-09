@@ -6,6 +6,7 @@
 use entropa_gate::node;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,9 @@ fn fresh(root: &Path, name: &str) -> PathBuf {
     std::fs::create_dir_all(d.join("ledger")).unwrap();
     let k = d.join("platinum.key");
     std::fs::write(&k, format!("{}\n", seed())).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
     d
 }

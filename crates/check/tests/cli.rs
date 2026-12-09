@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 use common::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -110,6 +111,7 @@ fn c3_sealed_runs_once_prints_a_summary_without_content_and_refuses_a_second_run
 
 fn key(d: &Path, byte: &str) -> (PathBuf, String) {
     let f = write(d, &format!("key-{byte}"), &format!("{}\n", byte.repeat(32)));
+    #[cfg(unix)]
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     (
         f,
@@ -203,6 +205,7 @@ fn c4_prereg_make_verify_and_a_registered_run() {
         out(&o)
     );
     // the key file must be private
+    #[cfg(unix)]
     std::fs::set_permissions(&kf, std::fs::Permissions::from_mode(0o644)).unwrap();
     std::fs::rename(&prereg, d.join("old.json")).unwrap();
     assert_eq!(code(&make(&[])), 2);
@@ -302,6 +305,7 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
         let st = stubs(&b, &[("cargo", LOGGER), ("df", "echo Avail; echo 400G")]);
         let f = st.join("cargo-mutants");
         std::fs::write(&f, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
         st
     };
@@ -426,6 +430,7 @@ fn c7_anchoring_end_to_end_make_records_and_sealed_reports_anchored_only_for_a_l
     let node = d.join("node");
     std::fs::create_dir_all(&node).unwrap();
     let nk = write(&node, "platinum.key", &format!("{}\n", "5c".repeat(32)));
+    #[cfg(unix)]
     std::fs::set_permissions(&nk, std::fs::Permissions::from_mode(0o600)).unwrap();
     let make = |anchor: Option<&Path>, out_name: &str| {
         let outp = d.join(out_name);

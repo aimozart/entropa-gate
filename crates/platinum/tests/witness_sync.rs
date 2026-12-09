@@ -99,7 +99,9 @@ fn s3_the_export_carries_the_witness_statements() {
     // the export uses the node signer, so run it with the same key as the node's key file for this test
     // Test change (KEYS1): init creates decisions.key, which wins over a legacy platinum.key; the test overwrites decisions.key with the same key.
     std::fs::write(d.join("decisions.key"), format!("{}\n", "7e".repeat(32))).unwrap();
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     std::fs::set_permissions(
         d.join("decisions.key"),
         std::fs::Permissions::from_mode(0o600),

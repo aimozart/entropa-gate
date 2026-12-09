@@ -5,6 +5,7 @@ use common::*;
 use entropa_check::anchor::{check, record};
 use entropa_core::transparency_log::decode_record;
 use entropa_ledger::{decode_event, FileStore, LabelCode, LedgerStore};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,7 @@ fn node(name: &str, byte: &str) -> PathBuf {
     let d = scratch(name);
     let f = d.join("platinum.key");
     std::fs::write(&f, format!("{}\n", byte.repeat(32))).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     d
 }
@@ -91,6 +93,7 @@ fn a2_check_is_false_for_other_text_other_ledgers_and_a_damaged_ledger() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a3_a_wrong_key_does_not_verify_and_a_loose_key_or_missing_key_is_refused() {
     let d = node("a3", "7a");

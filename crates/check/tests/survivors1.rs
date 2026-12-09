@@ -5,6 +5,7 @@ use common::*;
 use entropa_check::forecast;
 use entropa_check::prereg::{make, verify, Hashes};
 use entropa_check::sealed::{run, Options};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -105,6 +106,7 @@ fn y2_forecast_limits() {
 fn y3_a_prereg_record_must_have_exactly_the_fields_of_the_schema() {
     let d = scratch("y3");
     let f = write(&d, "k", &format!("{}\n", "7a".repeat(32)));
+    #[cfg(unix)]
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     let pk = entropa_core::Probe::from_signing_key_hex(&"7a".repeat(32))
         .unwrap()
