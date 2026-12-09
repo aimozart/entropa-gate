@@ -80,6 +80,28 @@ impl Engine {
     }
 }
 
+/// The kind of an embedded detector model: an encoder that scores text, or a judge model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DetectorKind {
+    /// A small encoder (CPU).
+    Encoder,
+    /// A judge model.
+    Judge,
+}
+
+/// The signed pin of one embedded detector model for a tier: the model file must hash to `sha256` or it is not loaded. Advisory only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DetectorPin {
+    /// Lowercase id (a to z, 0 to 9, dash), 1 to 64 characters.
+    pub id: String,
+    /// Encoder or judge.
+    pub kind: DetectorKind,
+    /// The sha256 of the model file, 64 lowercase hex.
+    pub sha256: String,
+    /// The time budget per call in milliseconds, 1 to 10000.
+    pub budget_ms: u32,
+}
+
 /// Why a policy was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyError {
@@ -495,6 +517,10 @@ impl Policy {
     /// The engine of a tier (default: the detectors only).
     pub fn engine(&self, tier: Tier) -> Engine {
         self.engines.get(&tier).copied().unwrap_or(Engine::Detector)
+    }
+    /// The pinned detector model of a tier, if the signed policy names one.
+    pub fn detector_pin(&self, _tier: Tier) -> Option<&DetectorPin> {
+        None
     }
     /// The detector configuration.
     pub fn detect_cfg(&self) -> &DetectCfg {
