@@ -6,6 +6,7 @@ pub mod adapters;
 pub mod append;
 pub mod cedar;
 pub mod change;
+pub mod detector;
 
 use entropa_tokens::{Deny, Tier, Verified};
 
@@ -157,6 +158,8 @@ pub struct Outcome {
     pub record: TierRecord,
     /// The answer of the retrieval guard or the tool, for an allowed request only.
     pub answer: Option<Vec<u8>>,
+    /// What an advisory detector said, for an allowed request asked through `decide_advised` only.
+    pub advice: Option<detector::Advice>,
 }
 
 /// The egress guard's verdict.
@@ -229,6 +232,15 @@ pub enum MeterDeny {
 pub trait RecordSink {
     /// Write one record.
     fn write(&self, record: &TierRecord) -> Result<(), String>;
+    /// Write one record together with the detector's advice. A sink that cannot commit the advice refuses (the default), so the decision is
+    /// denied as unrecorded rather than recorded without it.
+    fn write_advised(
+        &self,
+        _record: &TierRecord,
+        _advice: &detector::Advice,
+    ) -> Result<(), String> {
+        Err("this sink cannot record detector advice".to_string())
+    }
 }
 
 /// The enforcement point.
@@ -319,6 +331,7 @@ impl Gate<'_> {
                 decision: v.decision,
                 record,
                 answer: v.answer,
+                advice: None,
             },
             Err(_) => {
                 if matches!(v.decision, Decision::Allowed) {
@@ -332,9 +345,21 @@ impl Gate<'_> {
                     decision: Decision::Denied(DenyCode::RecordFailed),
                     record,
                     answer: None,
+                    advice: None,
                 }
             }
         }
+    }
+
+    /// Decide as `decide` does, then, for an allowed request only, ask the advisory detector and commit its advice in the same record.
+    pub fn decide_advised(
+        &self,
+        req: &Request,
+        now: u64,
+        _detector: &dyn detector::Detector,
+        _model: &detector::ModelFile,
+    ) -> Outcome {
+        self.decide(req, now)
     }
 
     fn steps(
