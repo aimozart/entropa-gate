@@ -247,7 +247,7 @@ fn token(w: &World, i: usize, tier: Tier) -> Vec<u8> {
             subject: "s".into(),
             tier,
             corpora: vec![CORPUS.into()],
-            actions: vec!["read_corpus".into(), "call_model".into()],
+            actions: vec!["call_model".into(), "read_corpus".into()],
             spend_cap: 1_000_000,
             rate_cap: 1_000_000,
             not_before: NOW - 10,
@@ -374,8 +374,8 @@ fn o4_the_context_is_the_gate_s_own_bound_to_the_token_bounded_and_fails_closed(
     let tok = token(&w, 0, Tier::T1);
     let other = token(&w, 1, Tier::T1);
     let k = Keep::default();
-    // a request hash the gate never answered
-    let ctx = ContextMap::new(100, 600);
+    // a request hash the gate never answered (a 60 s time to live, inside the token's own 600 s life)
+    let ctx = ContextMap::new(100, 60);
     let o = gate(&w, &k).decide_output(&out(&tok, &"ab".repeat(32), GOOD), NOW, &ctx, &p);
     assert_eq!((o.allowed, o.reason), (false, "context_unknown"));
     // another token cannot use this token's context
@@ -383,7 +383,7 @@ fn o4_the_context_is_the_gate_s_own_bound_to_the_token_bounded_and_fails_closed(
     let o = gate(&w, &k).decide_output(&out(&other, &rh, GOOD), NOW, &ctx, &p);
     assert_eq!((o.allowed, o.reason), (false, "context_unknown"));
     // TTL: after it, the context is gone
-    let o = gate(&w, &k).decide_output(&out(&tok, &rh, GOOD), NOW + 601, &ctx, &p);
+    let o = gate(&w, &k).decide_output(&out(&tok, &rh, GOOD), NOW + 61, &ctx, &p);
     assert_eq!((o.allowed, o.reason), (false, "context_unknown"));
     // cap: the oldest entry is dropped, the map never grows past it
     let ctx = ContextMap::new(2, 600);
