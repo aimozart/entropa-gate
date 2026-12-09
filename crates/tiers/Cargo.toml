@@ -18,9 +18,9 @@ entropa-standards = { path = "../standards" }
 serde_json = { workspace = true }
 blake3 = { workspace = true }
 hex = { workspace = true }
+sha2 = "0.10"
 
 [dev-dependencies]
-sha2 = "0.10"
 entropa-platinum = { path = "../platinum" }
 
 [lints]

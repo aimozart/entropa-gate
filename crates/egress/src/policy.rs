@@ -214,6 +214,49 @@ struct RawTier {
     allow_egress: bool,
     #[serde(default)]
     engine: Option<String>,
+    #[serde(default)]
+    detector: Option<RawPin>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPin {
+    id: String,
+    kind: String,
+    sha256: String,
+    budget_ms: u64,
+}
+fn pin_of(r: &RawPin) -> Result<DetectorPin, PolicyError> {
+    let id_ok = !r.id.is_empty()
+        && r.id.len() <= 64
+        && r.id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !id_ok {
+        return bad("detector id");
+    }
+    let kind = match r.kind.as_str() {
+        "encoder" => DetectorKind::Encoder,
+        "judge" => DetectorKind::Judge,
+        _ => return bad("detector kind"),
+    };
+    if r.sha256.len() != 64
+        || !r
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return bad("detector sha256");
+    }
+    let budget_ms = match u32::try_from(r.budget_ms) {
+        Ok(b) if (1..=10_000).contains(&b) => b,
+        _ => return bad("detector budget_ms"),
+    };
+    Ok(DetectorPin {
+        id: r.id.clone(),
+        kind,
+        sha256: r.sha256.clone(),
+        budget_ms,
+    })
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -328,6 +371,7 @@ pub struct Policy {
     egress: BTreeMap<Tier, bool>,
     engines: BTreeMap<Tier, Engine>,
     names: Vec<String>,
+    pins: BTreeMap<Tier, DetectorPin>,
     cfg: DetectCfg,
 }
 
@@ -410,6 +454,7 @@ impl Policy {
         }
         let mut egress = BTreeMap::new();
         let mut engines = BTreeMap::new();
+        let mut pins = BTreeMap::new();
         for (k, t) in &raw.tiers {
             let Ok(tier) = k.parse::<Tier>() else {
                 return bad("tiers");
@@ -423,6 +468,9 @@ impl Policy {
                     return bad("engine");
                 };
                 engines.insert(tier, e);
+            }
+            if let Some(p) = &t.detector {
+                pins.insert(tier, pin_of(p)?);
             }
         }
         let mut modes = BTreeMap::new();
@@ -479,6 +527,7 @@ impl Policy {
             egress,
             engines,
             names,
+            pins,
             cfg,
         })
     }
@@ -519,8 +568,8 @@ impl Policy {
         self.engines.get(&tier).copied().unwrap_or(Engine::Detector)
     }
     /// The pinned detector model of a tier, if the signed policy names one.
-    pub fn detector_pin(&self, _tier: Tier) -> Option<&DetectorPin> {
-        None
+    pub fn detector_pin(&self, tier: Tier) -> Option<&DetectorPin> {
+        self.pins.get(&tier)
     }
     /// The detector configuration.
     pub fn detect_cfg(&self) -> &DetectCfg {

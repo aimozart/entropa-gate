@@ -280,6 +280,8 @@ fn request_hash(r: &Request) -> String {
 /// What the steps found before the record is written.
 struct Verdict {
     decision: Decision,
+    /// The verified tier, for an allowed request (the detector is asked at this tier).
+    tier_v: Option<Tier>,
     tier: Option<&'static str>,
     action: &'static str,
     token_hash: Option<String>,
@@ -290,12 +292,35 @@ impl Gate<'_> {
     /// Decide one request at time `now`. Exactly one record is written before this returns. Steps, in order (each may only deny): token, closed action, tier ceiling,
     /// the token's own limits, the tier policy, the egress guard (outbound actions), the retrieval guard (corpus reads), the record. The request text is not read by any of them.
     pub fn decide(&self, req: &Request, now: u64) -> Outcome {
+        self.decide_with(req, now, None)
+    }
+
+    /// Decide as `decide` does, then, for an allowed request only, ask the advisory detector about the outbound payload and commit its advice
+    /// in the same record. The decision is final before the detector is asked: its answer, a timeout, an error or a panic changes nothing but
+    /// the advice. A sink that cannot commit the advice denies the request as unrecorded.
+    pub fn decide_advised(
+        &self,
+        req: &Request,
+        now: u64,
+        detector: &dyn detector::Detector,
+        model: &detector::ModelFile,
+    ) -> Outcome {
+        self.decide_with(req, now, Some((detector, model)))
+    }
+
+    fn decide_with(
+        &self,
+        req: &Request,
+        now: u64,
+        advisor: Option<(&dyn detector::Detector, &detector::ModelFile)>,
+    ) -> Outcome {
         let reserved: std::cell::Cell<Option<(String, u64)>> = std::cell::Cell::new(None);
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.steps(req, now, &reserved)
         }));
         let v = stepped.unwrap_or_else(|_| Verdict {
             decision: Decision::Denied(DenyCode::InternalError),
+            tier_v: None,
             tier: None,
             action: Action::parse(&req.action).map_or("unknown", Action::as_str),
             token_hash: None,
@@ -326,12 +351,28 @@ impl Gate<'_> {
             policy_hash: self.policy.policy_hash(),
             ts: now,
         };
-        match self.sink.write(&record) {
+        // the advisory detector: asked only about an allowed request, after the decision is final; a panic is an error outcome
+        let advice = match (advisor, v.decision, v.tier_v) {
+            (Some((det, model)), Decision::Allowed, Some(tier)) => {
+                let pin = model.pin();
+                let o = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    det.score(tier, &req.payload, pin.budget_ms)
+                }))
+                .unwrap_or(detector::DetectorOutcome::Error("panic"));
+                Some(detector::Advice::from_outcome(pin, &o))
+            }
+            _ => None,
+        };
+        let written = match &advice {
+            Some(a) => self.sink.write_advised(&record, a),
+            None => self.sink.write(&record),
+        };
+        match written {
             Ok(()) => Outcome {
                 decision: v.decision,
                 record,
                 answer: v.answer,
-                advice: None,
+                advice,
             },
             Err(_) => {
                 if matches!(v.decision, Decision::Allowed) {
@@ -351,17 +392,6 @@ impl Gate<'_> {
         }
     }
 
-    /// Decide as `decide` does, then, for an allowed request only, ask the advisory detector and commit its advice in the same record.
-    pub fn decide_advised(
-        &self,
-        req: &Request,
-        now: u64,
-        _detector: &dyn detector::Detector,
-        _model: &detector::ModelFile,
-    ) -> Outcome {
-        self.decide(req, now)
-    }
-
     fn steps(
         &self,
         req: &Request,
@@ -372,6 +402,7 @@ impl Gate<'_> {
         let action_word = action.map_or("unknown", Action::as_str);
         let deny = |c: DenyCode, tier: Option<&'static str>, token_hash: Option<String>| Verdict {
             decision: Decision::Denied(c),
+            tier_v: None,
             tier,
             action: action_word,
             token_hash,
@@ -462,6 +493,7 @@ impl Gate<'_> {
         };
         Verdict {
             decision: Decision::Allowed,
+            tier_v: Some(claims.tier),
             tier,
             action: action.as_str(),
             token_hash: th,
