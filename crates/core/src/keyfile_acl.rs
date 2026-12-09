@@ -85,7 +85,33 @@ pub enum Refusal {
 }
 
 /// Decide whether `acl` keeps the key file to `me` (and LocalSystem).
-pub fn decide(_acl: &KeyFileAcl, _me: &Sid) -> Result<(), Refusal> {
+pub fn decide(acl: &KeyFileAcl, me: &Sid) -> Result<(), Refusal> {
+    let Some(aces) = &acl.dacl else {
+        return Err(Refusal::NullDacl);
+    };
+    // nothing is judged on an entry or SID the rule does not understand, wherever it appears
+    if acl.owner.kind == SidType::Unknown || aces.iter().any(|a| a.sid.kind == SidType::Unknown) {
+        return Err(Refusal::UnknownSidType);
+    }
+    if aces.iter().any(|a| a.kind == AceKind::Other) {
+        return Err(Refusal::UnknownAceType);
+    }
+    if acl.owner.text != me.text {
+        return Err(Refusal::OwnerNotCurrentUser);
+    }
+    if aces.is_empty() {
+        return Err(Refusal::EmptyDacl);
+    }
+    // every allow entry, explicit or inherited, must name the current user or LocalSystem; deny entries are never weighed against it
+    for a in aces {
+        if a.kind == AceKind::Allow
+            && a.mask != 0
+            && a.sid.text != me.text
+            && a.sid.text != SYSTEM_SID
+        {
+            return Err(Refusal::OtherPrincipal(a.sid.text.clone()));
+        }
+    }
     Ok(())
 }
 
@@ -93,6 +119,6 @@ pub fn decide(_acl: &KeyFileAcl, _me: &Sid) -> Result<(), Refusal> {
 pub fn decide_read<E>(read: Result<KeyFileAcl, E>, me: &Sid) -> Result<(), Refusal> {
     match read {
         Ok(a) => decide(&a, me),
-        Err(_) => Ok(()),
+        Err(_) => Err(Refusal::ApiError),
     }
 }
