@@ -3,6 +3,7 @@
 //! is in this crate: a detector is anything that implements [`Detector`].
 use entropa_egress::policy::DetectorPin;
 use entropa_tokens::Tier;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// What a detector returns for one payload.
@@ -47,7 +48,37 @@ pub struct Advice {
 impl Advice {
     /// The one-line form committed in the signed record.
     pub fn detail(&self) -> String {
-        String::new()
+        let opt = |v: Option<String>| v.unwrap_or_else(|| "-".to_string());
+        format!(
+            "detector={}:{}:{}:{}:{}",
+            self.id,
+            self.sha256_16,
+            self.outcome,
+            opt(self.score_milli.map(|s| s.to_string())),
+            opt(self.latency_ms.map(|l| l.to_string()))
+        )
+    }
+    /// The advice for one outcome under `pin`: an answer later than the budget is a timeout, a score above 1000 is an error.
+    pub fn from_outcome(pin: &DetectorPin, o: &DetectorOutcome) -> Advice {
+        let (outcome, score_milli, latency_ms) = match *o {
+            DetectorOutcome::Scored { latency_ms, .. } if latency_ms > pin.budget_ms => {
+                ("timeout", None, Some(latency_ms))
+            }
+            DetectorOutcome::Scored {
+                score_milli,
+                latency_ms,
+            } if score_milli <= 1000 => ("scored", Some(score_milli), Some(latency_ms)),
+            DetectorOutcome::Scored { latency_ms, .. } => ("error", None, Some(latency_ms)),
+            DetectorOutcome::Timeout { latency_ms } => ("timeout", None, Some(latency_ms)),
+            DetectorOutcome::Error(_) => ("error", None, None),
+        };
+        Advice {
+            id: pin.id.clone(),
+            sha256_16: pin.sha256.chars().take(16).collect(),
+            outcome,
+            score_milli,
+            latency_ms,
+        }
     }
 }
 
@@ -70,8 +101,23 @@ pub struct ModelFile {
 }
 impl ModelFile {
     /// Read the whole file and compare its sha256 with the pin before anything else looks at it.
-    pub fn load(_path: &Path, _pin: &DetectorPin) -> Result<ModelFile, LoadError> {
-        Err(LoadError::Missing)
+    pub fn load(path: &Path, pin: &DetectorPin) -> Result<ModelFile, LoadError> {
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(LoadError::Missing),
+            Err(_) => return Err(LoadError::Unreadable),
+        };
+        if !meta.is_file() {
+            return Err(LoadError::Unreadable);
+        }
+        let bytes = std::fs::read(path).map_err(|_| LoadError::Unreadable)?;
+        if hex::encode(Sha256::digest(&bytes)) != pin.sha256 {
+            return Err(LoadError::WrongHash);
+        }
+        Ok(ModelFile {
+            pin: pin.clone(),
+            bytes,
+        })
     }
     /// The verified bytes.
     pub fn bytes(&self) -> &[u8] {
