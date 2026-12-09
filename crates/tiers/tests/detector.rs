@@ -3,10 +3,11 @@
 //! no model is loaded.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_core::Probe;
-use entropa_egress::policy::{DetectorKind, DetectorPin};
+use entropa_egress::eval::{policy_from_extra, DEV_KEY};
+use entropa_egress::policy::{sign_dev, DetectorKind, DetectorPin, DevHashVerifier, Policy};
 use entropa_tiers::adapters::LedgerSink;
 use entropa_tiers::cedar::CedarPolicy;
-use entropa_tiers::detector::{Advice, Detector, DetectorOutcome, LoadError, ModelFile};
+use entropa_tiers::detector::{Advice, Detector, DetectorOutcome, LoadError, ModelFile, PinSource};
 use entropa_tiers::{
     Decision, DenyCode, EgressGuard, Gate, Guard, Meter, OfflineVerifier, RecordSink, Request,
     Retrieval, TierRecord,
@@ -124,6 +125,31 @@ fn model(tag: &str) -> (PathBuf, DetectorPin) {
             budget_ms: 500,
         },
     )
+}
+/// A pin source that pins the same model on every tier (the binding itself is tested in d7 with the real signed policy).
+struct AllTiers(DetectorPin);
+impl PinSource for AllTiers {
+    fn detector_pin(&self, _: Tier) -> Option<DetectorPin> {
+        Some(self.0.clone())
+    }
+}
+/// A real signed egress policy that pins `pin` on the listed tiers only.
+fn signed_with_pins(pin: &DetectorPin, tiers: &[&str]) -> Policy {
+    let mut v: serde_json::Value =
+        serde_json::from_str(&policy_from_extra(&serde_json::json!({}))).unwrap();
+    for t in tiers {
+        v["tiers"][*t]["detector"] = serde_json::json!({
+            "id": pin.id,
+            "kind": match pin.kind { DetectorKind::Encoder => "encoder", DetectorKind::Judge => "judge" },
+            "sha256": pin.sha256,
+            "budget_ms": pin.budget_ms,
+        });
+    }
+    Policy::parse(
+        &sign_dev(&v.to_string(), DEV_KEY),
+        &DevHashVerifier::new(DEV_KEY),
+    )
+    .unwrap()
 }
 fn loaded(tag: &str) -> ModelFile {
     let (p, pin) = model(tag);
@@ -270,7 +296,7 @@ fn d1_the_detector_is_advisory_only_every_decision_and_record_is_unchanged() {
     for d in &stubs {
         let k = Keep::default();
         for (r, p) in reqs.iter().zip(&plain) {
-            let o = gate(&w, &k).decide_advised(r, NOW, d.as_ref(), &m);
+            let o = gate(&w, &k).decide_advised(r, NOW, &AllTiers(m.pin().clone()), d.as_ref(), &m);
             assert_eq!(o.decision, p.decision);
             assert_eq!(o.record, p.record);
             assert_eq!(o.answer, p.answer);
@@ -287,7 +313,7 @@ fn d2_the_detector_is_never_asked_about_a_denied_request() {
     let k = Keep::default();
     let mut allowed = 0u64;
     for r in requests(&w, cases(), 7) {
-        let o = gate(&w, &k).decide_advised(&r, NOW, &det, &m);
+        let o = gate(&w, &k).decide_advised(&r, NOW, &AllTiers(m.pin().clone()), &det, &m);
         if o.decision == Decision::Allowed {
             allowed += 1;
             assert!(o.advice.is_some());
@@ -372,7 +398,7 @@ fn d4_a_timeout_a_late_answer_an_error_or_a_panic_is_recorded_and_changes_nothin
     ];
     for (d, word) in cases {
         let k = Keep::default();
-        let o = gate(&w, &k).decide_advised(&req, NOW, d.as_ref(), &m);
+        let o = gate(&w, &k).decide_advised(&req, NOW, &AllTiers(m.pin().clone()), d.as_ref(), &m);
         assert_eq!(o.decision, Decision::Allowed, "{word}");
         assert_eq!(o.advice.as_ref().unwrap().outcome, word);
         assert_eq!(o.advice.as_ref().unwrap().score_milli, None);
@@ -397,7 +423,7 @@ fn d5_the_advice_is_committed_in_the_signed_record_and_a_sink_without_it_fails_c
     });
     // what is committed: id, the first 16 hex of the model hash, the outcome, the score and the latency
     let k = Keep::default();
-    let o = gate(&w, &k).decide_advised(&req, NOW, &d, &m);
+    let o = gate(&w, &k).decide_advised(&req, NOW, &AllTiers(m.pin().clone()), &d, &m);
     let a = o.advice.unwrap();
     assert_eq!(a.id, "e1-test");
     assert_eq!(a.sha256_16, m.pin().sha256[..16]);
@@ -415,13 +441,13 @@ fn d5_the_advice_is_committed_in_the_signed_record_and_a_sink_without_it_fails_c
     let signer = Probe::from_signing_key_hex(&seed).unwrap();
     let pubkey = signer.pubkey_hex();
     let sink = LedgerSink::new(dir.clone(), Box::new(signer));
-    let o = gate(&w, &sink).decide_advised(&req, NOW, &d, &m);
+    let o = gate(&w, &sink).decide_advised(&req, NOW, &AllTiers(m.pin().clone()), &d, &m);
     assert_eq!(o.decision, Decision::Allowed);
     let d2 = Fixed(DetectorOutcome::Scored {
         score_milli: 874,
         latency_ms: 42,
     });
-    let o2 = gate(&w, &sink).decide_advised(&req, NOW, &d2, &m);
+    let o2 = gate(&w, &sink).decide_advised(&req, NOW, &AllTiers(m.pin().clone()), &d2, &m);
     assert_eq!(o2.decision, Decision::Allowed);
     let out = entropa_platinum::verify_evidence_with(&dir, &pubkey).unwrap();
     assert!(out.contains("records=2"), "{out}");
@@ -437,6 +463,7 @@ fn d5_the_advice_is_committed_in_the_signed_record_and_a_sink_without_it_fails_c
         let o = gate(&w, &p).decide_advised(
             &req,
             NOW,
+            &AllTiers(m.pin().clone()),
             &Fixed(DetectorOutcome::Scored {
                 score_milli: s,
                 latency_ms: 1,
@@ -464,6 +491,7 @@ fn d6_the_gate_reads_no_clock_the_latency_is_the_detector_s_own_figure() {
         let o = gate(&w, &k).decide_advised(
             &req,
             NOW,
+            &AllTiers(m.pin().clone()),
             &Fixed(DetectorOutcome::Scored {
                 score_milli: 5,
                 latency_ms: lat,
@@ -474,5 +502,71 @@ fn d6_the_gate_reads_no_clock_the_latency_is_the_detector_s_own_figure() {
         assert_eq!(a.latency_ms, Some(lat));
         assert_eq!(a.outcome, "scored");
         assert_eq!(o.record.ts, NOW);
+    }
+}
+
+#[test]
+fn d7_the_detector_is_asked_only_when_the_signed_policy_pins_this_model_on_the_tier() {
+    let w = world();
+    let m = loaded("d7");
+    let pin = m.pin().clone();
+    let req = |tier: Tier, i: usize| Request {
+        token: token(&w, i, tier),
+        action: "call_model".into(),
+        payload: b"hello".to_vec(),
+        ..Request::default()
+    };
+    // pinned on T1 only: T1 is scored, T2 is skipped with a visible closed code
+    let policy = signed_with_pins(&pin, &["T1"]);
+    let det = Counting(Cell::new(0));
+    let k = Keep::default();
+    let plain = Keep::default();
+    let o1 = gate(&w, &k).decide_advised(&req(Tier::T1, 0), NOW, &policy, &det, &m);
+    assert_eq!(o1.advice.as_ref().unwrap().outcome, "scored");
+    assert_eq!(det.0.get(), 1);
+    let o2 = gate(&w, &k).decide_advised(&req(Tier::T2, 1), NOW, &policy, &det, &m);
+    let p2 = gate(&w, &plain).decide(&req(Tier::T2, 1), NOW);
+    assert_eq!(
+        det.0.get(),
+        1,
+        "asked on a tier the signed policy does not pin"
+    );
+    assert_eq!(o2.decision, p2.decision);
+    assert_eq!(o2.record, p2.record);
+    let a2 = o2.advice.unwrap();
+    assert_eq!(a2.outcome, "error_no_pin");
+    assert_eq!((a2.score_milli, a2.latency_ms), (None, None));
+    // a pin that differs in any one field from the loaded model's: never asked, decision and record unchanged
+    let mut variants = Vec::new();
+    let mut p = pin.clone();
+    p.id = "e1-other".into();
+    variants.push(p);
+    let mut p = pin.clone();
+    p.kind = DetectorKind::Judge;
+    variants.push(p);
+    let mut p = pin.clone();
+    p.sha256 = format!(
+        "{}{}",
+        if p.sha256.starts_with('0') { "1" } else { "0" },
+        &p.sha256[1..]
+    );
+    variants.push(p);
+    let mut p = pin.clone();
+    p.budget_ms += 1;
+    variants.push(p);
+    for (i, other) in variants.iter().enumerate() {
+        let policy = signed_with_pins(other, &["T0", "T1", "T2", "T3"]);
+        let det = Counting(Cell::new(0));
+        let r = req(Tier::T1, 10 + i);
+        let o = gate(&w, &k).decide_advised(&r, NOW, &policy, &det, &m);
+        let p = gate(&w, &plain).decide(&r, NOW);
+        assert_eq!(
+            det.0.get(),
+            0,
+            "asked with a model the policy does not pin (variant {i})"
+        );
+        assert_eq!(o.decision, p.decision);
+        assert_eq!(o.record, p.record);
+        assert_eq!(o.advice.unwrap().outcome, "error_pin_mismatch");
     }
 }
