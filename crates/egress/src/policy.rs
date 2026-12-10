@@ -216,6 +216,8 @@ struct RawTier {
     engine: Option<String>,
     #[serde(default)]
     detector: Option<RawPin>,
+    #[serde(default)]
+    output_guard: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -284,6 +286,43 @@ struct Raw {
     /// Registered names (optional; read as a JSON value so that every malformed list is an invalid policy, not a parse error).
     #[serde(default)]
     names: Option<Value>,
+    /// The output guard's canary registry (optional; read as a JSON value so that every malformed list is an invalid policy).
+    #[serde(default)]
+    canaries: Option<Value>,
+}
+
+/// Most canaries a policy may register.
+pub const MAX_CANARIES: usize = 1_000;
+
+/// The canary registry: 8 to 128 printable ASCII characters each (no spaces or controls), strictly ascending in ASCII byte order, and no
+/// two equal when case is ignored (the output guard matches them case-insensitively).
+fn canaries_of(v: &Option<Value>) -> Result<Vec<String>, PolicyError> {
+    let Some(v) = v else {
+        return Ok(vec![]);
+    };
+    let Some(a) = v.as_array() else {
+        return bad("canaries must be a list");
+    };
+    if a.len() > MAX_CANARIES {
+        return bad("canaries: at most 1,000");
+    }
+    let mut out: Vec<String> = Vec::with_capacity(a.len());
+    for x in a {
+        let Some(c) = x.as_str() else {
+            return bad("canaries: every entry must be a string");
+        };
+        if !(8..=128).contains(&c.len()) || !c.bytes().all(|b| b.is_ascii_graphic()) {
+            return bad("canaries: an entry is not 8 to 128 printable ASCII characters");
+        }
+        if out.last().is_some_and(|prev| prev.as_str() >= c) {
+            return bad("canaries must be in strictly ascending ASCII byte order (no duplicates)");
+        }
+        if out.iter().any(|prev| prev.eq_ignore_ascii_case(c)) {
+            return bad("canaries: two entries differ only in case");
+        }
+        out.push(c.to_string());
+    }
+    Ok(out)
 }
 
 /// Most names a policy may register.
@@ -372,6 +411,8 @@ pub struct Policy {
     engines: BTreeMap<Tier, Engine>,
     names: Vec<String>,
     pins: BTreeMap<Tier, DetectorPin>,
+    canaries: Vec<String>,
+    output_guards: BTreeMap<Tier, bool>,
     cfg: DetectCfg,
 }
 
@@ -455,6 +496,7 @@ impl Policy {
         let mut egress = BTreeMap::new();
         let mut engines = BTreeMap::new();
         let mut pins = BTreeMap::new();
+        let mut output_guards = BTreeMap::new();
         for (k, t) in &raw.tiers {
             let Ok(tier) = k.parse::<Tier>() else {
                 return bad("tiers");
@@ -472,6 +514,7 @@ impl Policy {
             if let Some(p) = &t.detector {
                 pins.insert(tier, pin_of(p)?);
             }
+            output_guards.insert(tier, t.output_guard);
         }
         let mut modes = BTreeMap::new();
         for (k, m) in &raw.detectors {
@@ -502,6 +545,7 @@ impl Policy {
             }
         }
         let names = names_of(&raw.names)?;
+        let canaries = canaries_of(&raw.canaries)?;
         let cfg = DetectCfg {
             terms: raw
                 .terms
@@ -528,6 +572,8 @@ impl Policy {
             engines,
             names,
             pins,
+            canaries,
+            output_guards,
             cfg,
         })
     }
@@ -561,11 +607,11 @@ impl Policy {
     }
     /// The canary registry for the output guard (empty when the policy has none), in ascending order.
     pub fn canaries(&self) -> &[String] {
-        &[]
+        &self.canaries
     }
     /// Whether this tier runs the output guard (off unless the signed policy turns it on).
-    pub fn output_guard(&self, _tier: Tier) -> bool {
-        false
+    pub fn output_guard(&self, tier: Tier) -> bool {
+        self.output_guards.get(&tier).copied().unwrap_or(false)
     }
     /// The registered names (empty when the policy has none), in ascending order.
     pub fn names(&self) -> &[String] {
