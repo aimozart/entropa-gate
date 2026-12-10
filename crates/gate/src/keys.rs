@@ -75,13 +75,22 @@ fn key_file_private(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Why a key file is refused at load: on Unix it is readable by group or others; elsewhere key files are not supported yet (no
+/// owner-only access check), and the message says so rather than naming Unix permissions.
+fn key_load_refusal(unix: bool) -> &'static str {
+    if unix {
+        "the key file must not be readable by group or others (chmod 600)"
+    } else {
+        "key files are not supported on this platform yet (no owner-only access check)"
+    }
+}
 /// Load the signer from the key file in `dir`. Fails closed: a key file that group or others can read is refused.
 pub(crate) fn load(dir: &Path) -> Res<Probe> {
     let p = dir.join("platinum.key");
     let meta =
         std::fs::metadata(&p).map_err(|_| GateError::Io("no key file (run init first)".into()))?;
     if !key_file_private(&meta) {
-        return io("the key file must not be readable by group or others (chmod 600)");
+        return io(key_load_refusal(cfg!(unix)));
     }
     let seed = std::fs::read_to_string(&p)
         .map_err(|_| GateError::Io("cannot read the key file".into()))?;

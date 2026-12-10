@@ -538,13 +538,20 @@ pub mod cli {
         out.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
+    /// Why a key file is refused at load: on Unix it is readable by group or others; elsewhere key files are not supported yet (no
+    /// owner-only access check), and the message says so rather than naming Unix permissions.
+    fn key_load_refusal(unix: bool) -> &'static str {
+        if unix {
+            "the key file must not be readable by group or others (permission 0600)"
+        } else {
+            "key files are not supported on this platform yet (no owner-only access check)"
+        }
+    }
     /// Load a signing key file (a 0600 hex seed); shared with entropa-check so one key format serves both tools.
     pub fn load_key(path: &Path) -> Result<Probe, String> {
         let md = std::fs::metadata(path).map_err(|_| "no key file".to_string())?;
         if !key_file_private(&md) {
-            return Err(
-                "the key file must not be readable by group or others (permission 0600)".into(),
-            );
+            return Err(key_load_refusal(cfg!(unix)).into());
         }
         let t =
             std::fs::read_to_string(path).map_err(|_| "cannot read the key file".to_string())?;

@@ -124,11 +124,20 @@ fn key_file_private(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Why a key file is refused at load: on Unix it is readable by group or others; elsewhere key files are not supported yet (no
+/// owner-only access check), and the message says so rather than naming Unix permissions.
+fn key_load_refusal(unix: bool) -> &'static str {
+    if unix {
+        "the key file must not be readable by group or others (chmod 600)"
+    } else {
+        "key files are not supported on this platform yet (no owner-only access check)"
+    }
+}
 fn read_probe(path: &Path, external: bool) -> Res<Probe> {
     let meta = std::fs::metadata(path).map_err(|_| "no key file (run init first)".to_string())?;
     // an external path points at a mounted secret (a managed secret store sets its own permissions)
     if !external && !key_file_private(&meta) {
-        return fail("the key file must not be readable by group or others (chmod 600)");
+        return fail(key_load_refusal(cfg!(unix)));
     }
     let seed = std::fs::read_to_string(path).map_err(|_| "cannot read the key file".to_string())?;
     Probe::from_signing_key_hex(seed.trim())
