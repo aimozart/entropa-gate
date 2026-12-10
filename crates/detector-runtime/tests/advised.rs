@@ -225,7 +225,7 @@ mod linux {
         for (payload, want) in [
             ("answer:420", "scored"),
             ("hang", "timeout"),
-            ("crash", "error_crash"),
+            ("boom", "error_crash"),
             ("junk", "error_bad_frame"),
             ("flood", "error_bad_frame"),
             ("answer:7", "scored"),

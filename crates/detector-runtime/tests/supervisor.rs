@@ -108,7 +108,7 @@ mod linux {
     #[test]
     fn r4_a_crash_or_a_nonzero_exit_is_error_crash_and_the_next_call_is_served() {
         let s = sup();
-        for bad in ["crash", "exit7"] {
+        for bad in ["boom", "exit7"] {
             let (o, took) = timed(&s, bad, 2000);
             assert_eq!(o, DetectorOutcome::Error("crash"), "{bad}");
             assert!(took < Duration::from_millis(1000), "{bad}: {took:?}");
