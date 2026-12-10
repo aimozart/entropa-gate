@@ -8,7 +8,8 @@ out="$(python3 - <<'PY'
 import re, subprocess
 # file -> reason; every entry is a whole test file that only makes sense on Unix
 UNIX_ONLY_FILES = {}
-PAT = re.compile(r"std::os::unix|\.mode\((0o|if )|from_mode\(|set_mode\(|\.permissions\(\)\.mode\(\)|\.process_group\(")
+# a spawn of a Unix program (sleep, kill) is a Unix-only call too: Windows has neither
+PAT = re.compile(r"std::os::unix|\.mode\((0o|if )|from_mode\(|set_mode\(|\.permissions\(\)\.mode\(\)|\.process_group\(|Command::new\(\"(sleep|kill)\"\)")
 files = subprocess.run(["git", "ls-files", "crates/*/tests/*.rs", "crates/*/tests/**/*.rs"], capture_output=True, text=True).stdout.split()
 bad = []
 for f in files:
