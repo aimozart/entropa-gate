@@ -877,3 +877,17 @@ fn t21_a_gap_in_the_outbox_numbers_is_tolerated_and_a_queued_event_is_never_writ
         "the waiting events keep the order they were queued in"
     );
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t22_a_green_commit_with_a_failed_test_is_refused_and_nothing_is_written() {
+    let n = node();
+    let b = bob(&n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    let e = format!(
+        r#"{{"event":"green_commit","commit":"{C2}","red_commit":"{C1}","passed":11,"failed":5}}"#
+    );
+    assert_eq!(refused(record_work(&n.dir, &b, &e, NOW + 1)), "bad_event");
+    assert!(records(&n).starts_with("OK records=1 "));
+}
