@@ -396,3 +396,73 @@ fn p12_the_pack_crate_holds_no_network_code() {
         assert!(!deps.contains(bad), "{bad}");
     }
 }
+
+// Unix only: makes symbolic links (std::os::unix::fs::symlink)
+#[cfg(unix)]
+#[test]
+fn p13_a_link_at_packs_the_pack_name_or_the_version_is_never_followed() {
+    let t = tempfile::tempdir().unwrap();
+    let src = good(&t.path().join("src"));
+    let pin = verify(&src, &pubkey()).unwrap().manifest_sha256;
+    // a valid pack installed elsewhere, which a link points at
+    let elsewhere = t.path().join("elsewhere");
+    install(&src, &pubkey(), &elsewhere).unwrap();
+    let real_packs = elsewhere.join("packs");
+    let cases: [(&str, Box<dyn Fn(&Path)>); 3] = [
+        (
+            "version",
+            Box::new(|d: &Path| {
+                std::fs::create_dir_all(d.join("packs/e1-demo")).unwrap();
+                std::os::unix::fs::symlink(
+                    real_packs.join("e1-demo/1.0.0"),
+                    d.join("packs/e1-demo/1.0.0"),
+                )
+                .unwrap();
+            }),
+        ),
+        (
+            "name",
+            Box::new(|d: &Path| {
+                std::fs::create_dir_all(d.join("packs")).unwrap();
+                std::os::unix::fs::symlink(real_packs.join("e1-demo"), d.join("packs/e1-demo"))
+                    .unwrap();
+            }),
+        ),
+        (
+            "packs",
+            Box::new(|d: &Path| {
+                std::fs::create_dir_all(d).unwrap();
+                std::os::unix::fs::symlink(&real_packs, d.join("packs")).unwrap();
+            }),
+        ),
+    ];
+    for (level, make) in cases {
+        let data = t.path().join(format!("data-{level}"));
+        make(&data);
+        assert_eq!(
+            code(load_installed(&data, "e1-demo", "1.0.0", &pin, &pubkey())),
+            "path_escape",
+            "load_installed through a link at the {level} level"
+        );
+        assert_eq!(
+            code(entropa_pack::find_installed(&data, &pin, &pubkey())),
+            "path_escape",
+            "find_installed through a link at the {level} level"
+        );
+        let l = list(&data, &pubkey());
+        assert!(
+            !l.is_empty()
+                && l.iter()
+                    .all(|(_, _, r)| r.as_ref().err() == Some(&PackError::PathEscape)),
+            "list through a link at the {level} level: {:?}",
+            l.iter()
+                .map(|(n, v, r)| (n.clone(), v.clone(), code(r.clone())))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            code(install(&src, &pubkey(), &data).map(|x| x.0)),
+            "path_escape",
+            "install into a node whose {level} level is a link"
+        );
+    }
+}
