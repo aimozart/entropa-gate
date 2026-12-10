@@ -142,7 +142,13 @@ fn world() -> W {
             total: Cell::new(0),
             bad: Cell::new(false),
             badsink: LedgerSink::new(
-                std::path::PathBuf::from("/proc/at2b-no-such-dir"),
+                {
+                    // the ledger directory's parent is a regular file, so the directory cannot be created on any platform
+                    let parent = std::env::temp_dir()
+                        .join(format!("at2b-bad-parent-{}", std::process::id()));
+                    std::fs::write(&parent, b"").unwrap();
+                    parent.join("ledger")
+                },
                 Box::new(seed_probe("bad")),
             ),
         },
