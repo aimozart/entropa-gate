@@ -525,3 +525,48 @@ fn p14_a_source_that_changes_during_install_never_leaves_a_wrong_copy_under_the_
     flipper.join().unwrap();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn p15_a_manifest_that_names_one_file_for_two_roles_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let mut v = manifest();
+    v["program"] = json!({ "file": "models/enc1.bin", "sha256": sha(MODEL) });
+    let m = serde_json::to_vec_pretty(&v).unwrap();
+    let dir = write_pack(
+        &t.path().join("src"),
+        &[("models/enc1.bin", MODEL), ("NOTICES/enc1.txt", NOTICE)],
+        &m,
+        &key(),
+    );
+    assert_eq!(code(verify(&dir, &pubkey())), "bad_manifest");
+}
+
+// Unix only: install is Unix only (it makes the installed files private)
+#[cfg(unix)]
+#[test]
+fn p16_list_names_an_install_that_did_not_finish() {
+    let t = tempfile::tempdir().unwrap();
+    let src = good(&t.path().join("src"));
+    let data = t.path().join("data");
+    install(&src, &pubkey(), &data).unwrap();
+    std::fs::create_dir_all(data.join("packs/e1-demo/.incoming-1.0.0-1-2")).unwrap();
+    let l: Vec<(String, String, &str)> = list(&data, &pubkey())
+        .into_iter()
+        .map(|(n, v, r)| (n, v, code(r)))
+        .collect();
+    assert_eq!(
+        l,
+        vec![
+            (
+                "e1-demo".into(),
+                ".incoming-1.0.0-1-2".into(),
+                "incomplete_install"
+            ),
+            ("e1-demo".into(), "1.0.0".into(), "ok"),
+        ]
+    );
+    assert!(
+        data.join("packs/e1-demo/.incoming-1.0.0-1-2").is_dir(),
+        "it is named, never deleted"
+    );
+}

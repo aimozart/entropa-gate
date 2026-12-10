@@ -287,3 +287,30 @@ fn q7_the_pack_command_has_no_network_code() {
         assert!(!src.contains(bad), "{bad}");
     }
 }
+
+// Unix only: install makes private directories and files, which is refused off Unix
+#[cfg(unix)]
+#[test]
+fn q8_list_names_an_install_that_did_not_finish_and_fails() {
+    let t = t();
+    let data = t.p("node");
+    let (d1, s1) = t.pack("a", "1.0.0");
+    let install = gate(&[
+        "pack",
+        "install",
+        "--dir",
+        &d1,
+        "--key",
+        &pubkey(),
+        "--data",
+        &data,
+    ]);
+    assert_eq!(install.0, 0);
+    std::fs::create_dir_all(Path::new(&data).join("packs/e1-demo/.incoming-1.0.0-1-2")).unwrap();
+    let (code, out, _) = gate(&["pack", "list", "--data", &data, "--key", &pubkey()]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        out,
+        format!("e1-demo .incoming-1.0.0-1-2 - incomplete_install\ne1-demo 1.0.0 {s1} ok\n")
+    );
+}
