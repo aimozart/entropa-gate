@@ -436,3 +436,100 @@ impl Detector for SupervisedDetector {
         self.sup.score(tier, payload, budget_ms)
     }
 }
+
+#[cfg(test)]
+mod props {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::{parse_score, read_frame, Reply, MAX_REPLY_BYTES};
+    use proptest::prelude::*;
+
+    /// PR-time cases; set H1_CASES for a larger run.
+    fn cases() -> u32 {
+        std::env::var("H1_CASES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(256)
+    }
+
+    /// A reader that counts every byte handed out, and hands them out in small random pieces.
+    struct Counting<'a> {
+        data: &'a [u8],
+        pos: usize,
+        step: usize,
+    }
+    impl std::io::Read for Counting<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.step).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        /// Any bytes, delivered in any piece size: one frame read never panics and never takes more than the 4-byte header plus the cap.
+        #[test]
+        fn p_a1_the_frame_reader_never_reads_past_the_cap(data in proptest::collection::vec(any::<u8>(), 0..64), step in 1usize..9) {
+            let mut r = Counting { data: &data, pos: 0, step };
+            let got = read_frame(&mut r);
+            prop_assert!(r.pos <= 4 + MAX_REPLY_BYTES as usize);
+            match got {
+                Reply::Frame(b) => {
+                    let len = u32::from_be_bytes(data[..4].try_into().unwrap());
+                    prop_assert!(len <= MAX_REPLY_BYTES);
+                    prop_assert_eq!(b.as_slice(), &data[4..4 + len as usize]);
+                }
+                Reply::Eof => prop_assert!(data.is_empty()),
+                Reply::Bad => prop_assert!(!data.is_empty()),
+            }
+        }
+
+        /// A well-formed frame of up to 4 bytes followed by anything is read exactly, and nothing after it is consumed.
+        #[test]
+        fn p_a2_a_whole_frame_is_read_exactly(body in proptest::collection::vec(any::<u8>(), 0..=4), rest in proptest::collection::vec(any::<u8>(), 0..16), step in 1usize..9) {
+            let mut data = (body.len() as u32).to_be_bytes().to_vec();
+            data.extend_from_slice(&body);
+            let whole = data.len();
+            data.extend_from_slice(&rest);
+            let mut r = Counting { data: &data, pos: 0, step };
+            match read_frame(&mut r) {
+                Reply::Frame(b) => prop_assert_eq!(b, body),
+                _ => prop_assert!(false, "a whole frame was not read"),
+            }
+            prop_assert_eq!(r.pos, whole);
+        }
+
+        /// A frame cut anywhere before its end is Bad (or Eof when nothing came at all).
+        #[test]
+        fn p_a3_a_truncated_frame_is_bad(body in proptest::collection::vec(any::<u8>(), 1..=4), cut_seed in any::<usize>()) {
+            let mut data = (body.len() as u32).to_be_bytes().to_vec();
+            data.extend_from_slice(&body);
+            let cut = cut_seed % data.len();
+            let mut r = Counting { data: &data[..cut], pos: 0, step: 3 };
+            let got = read_frame(&mut r);
+            if cut == 0 {
+                prop_assert!(matches!(got, Reply::Eof));
+            } else {
+                prop_assert!(matches!(got, Reply::Bad));
+            }
+        }
+
+        /// The score parser accepts exactly the plain decimal numbers 0..=1000 and nothing else.
+        #[test]
+        fn p_a4_only_decimal_digits_from_0_to_1000_are_a_score(b in proptest::collection::vec(any::<u8>(), 0..6)) {
+            let want = if !b.is_empty() && b.iter().all(u8::is_ascii_digit) {
+                std::str::from_utf8(&b).unwrap().parse::<u32>().ok().filter(|v| *v <= 1000).map(|v| v as u16)
+            } else {
+                None
+            };
+            prop_assert_eq!(parse_score(&b), want);
+        }
+
+        #[test]
+        fn p_a5_every_score_from_0_to_1000_round_trips(v in 0u16..=1000) {
+            prop_assert_eq!(parse_score(v.to_string().as_bytes()), Some(v));
+        }
+    }
+}

@@ -16,6 +16,7 @@ hex = { workspace = true }
 
 [dev-dependencies]
 entropa-core = { path = "../core" }
+proptest = "1"
 
 [lints]
 workspace = true

@@ -369,3 +369,55 @@ impl Gate<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod props {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::{ContextMap, Passage};
+    use proptest::prelude::*;
+
+    /// PR-time cases; set H1_CASES for a larger run.
+    fn cases() -> u32 {
+        std::env::var("H1_CASES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(256)
+    }
+    fn p(n: u8) -> Vec<Passage> {
+        vec![Passage {
+            standard: "S".into(),
+            clause_id: n.to_string(),
+            text: "t".into(),
+        }]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        /// Random puts (keys from a small set, time moving forward or back): the map never holds more than its cap, an entry is
+        /// returned only inside [put time, put time + ttl), and what is returned is what the last put for that key stored.
+        #[test]
+        fn p_c1_the_context_map_stays_under_its_cap_and_never_returns_an_expired_entry(
+            cap in 0usize..6, ttl in 0u64..50,
+            ops in proptest::collection::vec((0u8..8, 0u8..3, 0u64..200, any::<bool>()), 1..80),
+        ) {
+            let m = ContextMap::new(cap, ttl);
+            let mut last: std::collections::HashMap<(String, String), (u64, u8)> = Default::default();
+            for (k, t, now, put) in ops {
+                let key = (format!("r{k}"), format!("t{t}"));
+                if put {
+                    m.put(key.clone(), now, p(k));
+                    if cap > 0 {
+                        last.insert(key.clone(), (now, k));
+                    }
+                    prop_assert!(m.len() <= cap, "len {} cap {}", m.len(), cap);
+                }
+                if let Some(got) = m.get(&key, now) {
+                    let (at, v) = *last.get(&key).expect("returned a key never stored");
+                    prop_assert!(now >= at && now < at.saturating_add(ttl), "expired or early: at {} now {} ttl {}", at, now, ttl);
+                    prop_assert_eq!(got, p(v));
+                }
+            }
+        }
+    }
+}

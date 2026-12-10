@@ -1229,6 +1229,7 @@ dependencies = [
  "entropa-tiers",
  "entropa-tokens",
  "hex",
+ "proptest",
  "sha2 0.10.9",
 ]
 
@@ -1436,6 +1437,7 @@ dependencies = [
  "entropa-standards",
  "entropa-tokens",
  "hex",
+ "proptest",
  "serde_json",
  "sha2 0.10.9",
 ]
