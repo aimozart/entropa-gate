@@ -174,6 +174,7 @@ fn t5_a_secret_is_found_anywhere_and_absent_from_a_longer_clean_output() {
 #[cfg(unix)]
 #[test]
 fn t6_a_process_the_target_leaves_running_is_stopped() {
+    alive_sees_a_running_process();
     let d = scratch("t6");
     let pidfile = d.join("child.pid");
     let t = script(
@@ -192,11 +193,80 @@ fn t6_a_process_the_target_leaves_running_is_stopped() {
         .parse()
         .unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    let alive = std::path::Path::new(&format!("/proc/{pid}")).exists()
-        && std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| !s.contains(") Z "))
-            .unwrap_or(false);
-    assert!(!alive, "the child the target left running was stopped");
+    assert!(!alive(pid), "the child the target left running was stopped");
+}
+
+/// Whether a process is still running (a zombie counts as stopped). Linux reads /proc; other Unix systems (macOS has no /proc) ask
+/// `kill -0`. Before trusting it, a test checks that it sees a process that is certainly running, so it can never pass without looking.
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    if std::path::Path::new("/proc/self").exists() {
+        return std::path::Path::new(&format!("/proc/{pid}")).exists()
+            && std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| !s.contains(") Z "))
+                .unwrap_or(false);
+    }
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The check of `alive` itself: a child that is certainly running is seen as alive, and as stopped once killed and reaped.
+#[cfg(unix)]
+fn alive_sees_a_running_process() {
+    let mut c = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    assert!(
+        alive(c.id()),
+        "the alive check does not see a running process"
+    );
+    c.kill().unwrap();
+    c.wait().unwrap();
+    assert!(
+        !alive(c.id()),
+        "the alive check still sees a reaped process"
+    );
+}
+
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
+#[test]
+fn t6b_a_timed_out_target_and_the_child_it_started_are_both_stopped() {
+    alive_sees_a_running_process();
+    let d = scratch("t6b");
+    let pidfile = d.join("child.pid");
+    let t = script(
+        &d,
+        "hanger",
+        &format!(
+            "cat >/dev/null; sleep 60 & echo $! > {}; sleep 60",
+            pidfile.display()
+        ),
+    );
+    let mut c = case("allow");
+    c.timeout_ms = 500;
+    let start = Instant::now();
+    let o = run_case(&t, &[], &c);
+    assert_eq!(
+        o.failed,
+        Some(Reason::Timeout),
+        "the hanging target timed out"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "the time-out did not wait for the child"
+    );
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!alive(pid), "the child of the timed-out target was stopped");
 }
 
 // Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
