@@ -31,21 +31,27 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file() && std::fs::metadata(p).is_ok_and(|m| is_executable(&m, p)))
 }
 
-/// Free space on `/` in GB, from `df -BG --output=avail /`.
+/// Free space on `/` in whole GB, from the portable POSIX form `df -Pk /` (GNU and BSD/macOS): the last line's fourth column is
+/// the available space in 1024-byte blocks. Anything else (df missing or failing, fewer columns, not a number) is None, which the
+/// caller refuses (fail closed).
 fn free_gb() -> Option<u64> {
     let o = Command::new("df")
-        .args(["-BG", "--output=avail", "/"])
+        .args(["-Pk", "/"])
         .stderr(Stdio::null())
         .output()
         .ok()?;
+    if !o.status.success() {
+        return None;
+    }
     let text = String::from_utf8_lossy(&o.stdout);
-    let digits: String = text
+    let kb: u64 = text
         .lines()
         .last()?
-        .chars()
-        .filter(char::is_ascii_digit)
-        .collect();
-    digits.parse().ok()
+        .split_whitespace()
+        .nth(3)?
+        .parse()
+        .ok()?;
+    Some(kb / (1024 * 1024))
 }
 
 fn start(tool: &str, cargo_args: &[String], err: &mut dyn Write) -> i32 {
