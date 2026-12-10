@@ -761,3 +761,72 @@ fn t17_an_approval_that_cannot_be_written_is_a_plain_error_and_never_queued_with
         "nothing was written"
     );
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t18_a_replay_whose_move_to_done_fails_does_not_append_the_event_twice() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let b = bob(&n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    let w = n.dir.join("work");
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = record_work(&n.dir, &b, &req("green_commit"), NOW + 1);
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r, Err(WorkError::Queued));
+    let done = n.dir.join("outbox/done");
+    std::fs::set_permissions(&done, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let first = replay_outbox(&n.dir, NOW + 2);
+    std::fs::set_permissions(&done, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        first.is_err(),
+        "the move to done/ failed, so the replay reports it: {first:?}"
+    );
+    let _ = replay_outbox(&n.dir, NOW + 3);
+    assert_eq!(outbox_pending(&n.dir), 0);
+    assert!(
+        records(&n).starts_with("OK records=2 "),
+        "two events, two records: {}",
+        records(&n)
+    );
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t19_a_ledger_holding_the_same_work_event_twice_does_not_verify() {
+    let n = node();
+    let b = bob(&n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    // the same signed fields appended again with the node's own key, as a replay that appended twice would leave them
+    let seed = std::fs::read_to_string(n.dir.join("platinum.key")).unwrap();
+    let probe = Probe::from_signing_key_hex(seed.trim()).unwrap();
+    let store = entropa_ledger::FileStore::open_read_only(&n.dir.join("work")).unwrap();
+    let rec = entropa_ledger::LedgerStore::record(&store, 0).unwrap();
+    let (payload, _) = entropa_core::transparency_log::decode_record(&rec).unwrap();
+    let fields = entropa_ledger::decode_event(&payload).unwrap().fields;
+    drop(store);
+    entropa_nodecore::append_v2(&n.dir, "work", &probe, &fields).unwrap();
+    assert!(
+        verify_work(&n.dir).is_err(),
+        "a duplicate must not verify as two events"
+    );
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t20_the_same_event_by_the_same_writer_at_the_same_time_is_refused_as_a_duplicate() {
+    let n = node();
+    let b = bob(&n);
+    let e = format!(
+        r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":3,"total":11,"ts":{NOW}}}"#
+    );
+    record_work(&n.dir, &b, &e, NOW).unwrap();
+    assert_eq!(
+        refused(record_work(&n.dir, &b, &e, NOW + 1)),
+        "duplicate_event"
+    );
+    assert!(records(&n).starts_with("OK records=1 "));
+}
