@@ -282,6 +282,7 @@ impl Generator {
             attested_by: None,
             pubkey_fingerprint: None,
             evidence: None,
+            work: None,
         }
     }
 

@@ -1,0 +1,702 @@
+//! Work records on the node: a writer's token decides which event types it may record; the event has closed codes, ids, hashes and
+//! counts only; the ledger verifies offline from a copy, a changed byte fails, and a later copy must extend the one verified before.
+//! Approvals given on a keyless human's word are recorded only for publish, merge and deploy. Test keys only; no network.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use entropa_approvals::{
+    check, encode as encode_approval, sign as sign_approval, ActionClass, Actor, AttestationPolicy,
+    Body, Directory, Event as ApprovalEvent, GateDecision, Role,
+};
+use entropa_core::Probe;
+use entropa_gate::work::{
+    approvals_state, configure, export_work, outbox_pending, read_approvals, read_work,
+    record_approval, record_work, replay_outbox, set_directory, set_revocations, verify_extends,
+    verify_work, WorkError, EVENT_TYPES,
+};
+use entropa_ledger::{Handle, Severity, WorkCode};
+use entropa_tokens::{empty_revocations, issue_a, issue_revocations, Claims, Reason, Tier};
+use std::path::{Path, PathBuf};
+
+const NOW: u64 = 1_800_000_000;
+const AUD: &str = "work-node-1";
+const C1: &str = "1111111111111111111111111111111111111111";
+const C2: &str = "2222222222222222222222222222222222222222";
+const H1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const H2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The reviewing side's types and the building side's types.
+const A_TYPES: [&str; 6] = [
+    "finding",
+    "pr_merged",
+    "pr_opened",
+    "sealed_run",
+    "site_released",
+    "stage_accepted",
+];
+const B_TYPES: [&str; 4] = ["finding", "green_commit", "red_commit", "test_run"];
+
+struct Node {
+    _t: tempfile::TempDir,
+    dir: PathBuf,
+    issuer: Probe,
+}
+fn node() -> Node {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("node");
+    entropa_gate::keys::init(&dir).unwrap();
+    let issuer = Probe::spawn();
+    configure(
+        &dir,
+        &issuer.pubkey_hex(),
+        AUD,
+        &[
+            ("alice", Handle::OrchestratorAgent),
+            ("bob", Handle::BuilderAgent),
+        ],
+    )
+    .unwrap();
+    set_revocations(&dir, &empty_revocations(&issuer, NOW)).unwrap();
+    Node { _t: t, dir, issuer }
+}
+fn token_full(
+    issuer: &Probe,
+    n: u32,
+    subject: &str,
+    types: &[&str],
+    aud: &str,
+    expiry: u64,
+) -> Vec<u8> {
+    let mut actions: Vec<String> = types.iter().map(|t| format!("record:{t}")).collect();
+    actions.sort();
+    issue_a(
+        issuer,
+        &Claims {
+            token_id: format!("{n:032x}"),
+            subject: subject.into(),
+            tier: Tier::T1,
+            corpora: vec![],
+            actions,
+            spend_cap: 0,
+            rate_cap: 120,
+            not_before: NOW - 60,
+            expiry,
+            audience: aud.into(),
+            parent: None,
+        },
+    )
+    .unwrap()
+}
+fn alice(n: &Node) -> Vec<u8> {
+    token_full(&n.issuer, 1, "alice", &A_TYPES, AUD, NOW + 86_400)
+}
+fn bob(n: &Node) -> Vec<u8> {
+    token_full(&n.issuer, 2, "bob", &B_TYPES, AUD, NOW + 86_400)
+}
+/// One valid request of each type.
+fn req(t: &str) -> String {
+    match t {
+        "stage_accepted" => {
+            format!(r#"{{"event":"stage_accepted","stage_id":"s12-a1","commit":"{C1}"}}"#)
+        }
+        "pr_opened" => format!(r#"{{"event":"pr_opened","pr":18,"head_commit":"{C1}"}}"#),
+        "pr_merged" => format!(r#"{{"event":"pr_merged","pr":18,"merge_commit":"{C2}"}}"#),
+        "site_released" => {
+            format!(r#"{{"event":"site_released","site_sha256":"{H1}","commit":"{C1}"}}"#)
+        }
+        "red_commit" => format!(
+            r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":3,"total":11}}"#
+        ),
+        "green_commit" => format!(
+            r#"{{"event":"green_commit","commit":"{C2}","red_commit":"{C1}","passed":11,"failed":0}}"#
+        ),
+        "test_run" => format!(
+            r#"{{"event":"test_run","commit":"{C2}","cmd_sha256":"{H2}","passed":540,"failed":0,"ignored":5}}"#
+        ),
+        "sealed_run" => format!(
+            r#"{{"event":"sealed_run","set_sha256":"{H1}","report_sha256":"{H2}","commit":"{C1}"}}"#
+        ),
+        "finding" => r#"{"event":"finding","finding_id":"f-1","severity":"medium"}"#.to_string(),
+        _ => panic!("{t}"),
+    }
+}
+fn refused(r: Result<entropa_gate::work::WorkReceipt, WorkError>) -> &'static str {
+    match r {
+        Err(WorkError::Refused(c)) => c,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+fn records(n: &Node) -> String {
+    verify_work(&n.dir).unwrap()
+}
+
+#[test]
+fn t1_the_building_token_cannot_write_the_reviewing_types_and_nothing_is_written() {
+    let n = node();
+    for t in [
+        "stage_accepted",
+        "pr_opened",
+        "pr_merged",
+        "site_released",
+        "sealed_run",
+    ] {
+        assert_eq!(
+            refused(record_work(&n.dir, &bob(&n), &req(t), NOW)),
+            "action_not_allowed",
+            "{t}"
+        );
+    }
+    assert!(records(&n).starts_with("OK records=0 "), "{}", records(&n));
+}
+
+#[test]
+fn t2_the_reviewing_token_cannot_write_the_building_types_and_nothing_is_written() {
+    let n = node();
+    for t in ["red_commit", "green_commit", "test_run"] {
+        assert_eq!(
+            refused(record_work(&n.dir, &alice(&n), &req(t), NOW)),
+            "action_not_allowed",
+            "{t}"
+        );
+    }
+    assert!(records(&n).starts_with("OK records=0 "));
+}
+
+#[test]
+fn t3_expired_other_audience_unknown_issuer_revoked_and_unknown_subject_tokens_are_refused() {
+    let n = node();
+    let r = req("red_commit");
+    let expired = token_full(&n.issuer, 3, "bob", &B_TYPES, AUD, NOW);
+    assert_eq!(refused(record_work(&n.dir, &expired, &r, NOW)), "expired");
+    let other_aud = token_full(&n.issuer, 4, "bob", &B_TYPES, "another-node", NOW + 600);
+    assert_eq!(
+        refused(record_work(&n.dir, &other_aud, &r, NOW)),
+        "wrong_audience"
+    );
+    let stranger = Probe::spawn();
+    let foreign = token_full(&stranger, 5, "bob", &B_TYPES, AUD, NOW + 600);
+    assert_eq!(
+        refused(record_work(&n.dir, &foreign, &r, NOW)),
+        "unknown_key"
+    );
+    let nobody = token_full(&n.issuer, 6, "carol", &B_TYPES, AUD, NOW + 600);
+    assert_eq!(
+        refused(record_work(&n.dir, &nobody, &r, NOW)),
+        "unknown_subject"
+    );
+    set_revocations(
+        &n.dir,
+        &issue_revocations(
+            &n.issuer,
+            NOW,
+            &[(format!("{:032x}", 2), NOW, Reason::Compromise)],
+        ),
+    )
+    .unwrap();
+    assert_eq!(refused(record_work(&n.dir, &bob(&n), &r, NOW)), "revoked");
+    assert!(records(&n).starts_with("OK records=0 "));
+}
+
+#[test]
+fn t4_malformed_events_are_refused_bad_event() {
+    let n = node();
+    let bad = [
+        format!(
+            r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":3,"total":11,"extra":1}}"#
+        ),
+        format!(
+            r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":3,"total":11,"note":"text"}}"#
+        ),
+        format!(
+            r#"{{"event":"red_commit","commit":"{}","branch_sha256":"{H1}","failing":3,"total":11}}"#,
+            &C1[..39]
+        ),
+        format!(
+            r#"{{"event":"red_commit","commit":"{}","branch_sha256":"{H1}","failing":3,"total":11}}"#,
+            "A".repeat(40)
+        ),
+        format!(
+            r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":-3,"total":11}}"#
+        ),
+        format!(
+            r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":3.5,"total":11}}"#
+        ),
+        format!(
+            r#"{{"event":"red_commit","commit":"{C1}","branch":"main","failing":3,"total":11}}"#
+        ),
+        format!(r#"{{"event":"red_commit","commit":"{C1}","failing":3,"total":11}}"#),
+        format!(
+            r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":12,"total":11}}"#
+        ),
+        format!(
+            r#"{{"event":"red_commit","commit":"{C1}","commit":"{C2}","branch_sha256":"{H1}","failing":3,"total":11}}"#
+        ),
+        r#"{"event":"finding","finding_id":"f-1","severity":"urgent"}"#.to_string(),
+        r#"{"event":"finding","finding_id":"has space","severity":"low"}"#.to_string(),
+        "not json".to_string(),
+    ];
+    for b in &bad {
+        assert_eq!(
+            refused(record_work(&n.dir, &bob(&n), b, NOW)),
+            "bad_event",
+            "{b}"
+        );
+    }
+    assert!(records(&n).starts_with("OK records=0 "));
+}
+
+#[test]
+fn t5_an_event_type_outside_the_closed_list_is_refused_and_the_list_is_exactly_nine() {
+    let n = node();
+    for t in ["deploy", "merge", "", "RED_COMMIT"] {
+        let r = format!(r#"{{"event":"{t}","commit":"{C1}"}}"#);
+        assert_eq!(
+            refused(record_work(&n.dir, &bob(&n), &r, NOW)),
+            "unknown_event",
+            "{t}"
+        );
+    }
+    let mut want: Vec<&str> = WorkCode::ALL.iter().map(|c| c.as_str()).collect();
+    want.sort();
+    let mut got = EVENT_TYPES.to_vec();
+    got.sort();
+    assert_eq!(got, want);
+    assert_eq!(got.len(), 9);
+}
+
+#[test]
+fn t6_a_red_then_a_green_commit_verify_and_the_ledger_holds_no_token_or_name() {
+    let n = node();
+    let b = bob(&n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    record_work(&n.dir, &b, &req("green_commit"), NOW + 1).unwrap();
+    assert!(
+        records(&n).starts_with("OK records=2 checkpoints=2"),
+        "{}",
+        records(&n)
+    );
+    let mut all = Vec::new();
+    for e in walk(&n.dir.join("work")) {
+        all.extend(std::fs::read(e).unwrap());
+    }
+    let text = String::from_utf8_lossy(&all);
+    let token_sig = String::from_utf8_lossy(&b);
+    assert!(
+        !text.contains(token_sig.as_ref()),
+        "the token is not stored"
+    );
+    assert!(!text.contains("main"), "no branch name");
+}
+
+fn walk(d: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(d).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+/// A node with three bob records, exported.
+fn exported() -> (Node, PathBuf) {
+    let n = node();
+    let b = bob(&n);
+    for (i, t) in ["red_commit", "green_commit", "test_run"]
+        .iter()
+        .enumerate()
+    {
+        record_work(&n.dir, &b, &req(t), NOW + i as u64).unwrap();
+    }
+    let out = n.dir.parent().unwrap().join("export");
+    export_work(&n.dir, &out).unwrap();
+    (n, out)
+}
+
+#[test]
+fn t7_tamper_a_byte_in_a_record_or_a_checkpoint_a_dropped_or_swapped_record_each_fail() {
+    let (n, out) = exported();
+    assert!(verify_work(&out)
+        .unwrap()
+        .starts_with("OK records=3 checkpoints=3"));
+    let lines = |p: &Path| -> Vec<String> {
+        std::fs::read_to_string(p)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect()
+    };
+    let rec = |d: &Path| d.join("work/records.log");
+    let cps = |d: &Path| d.join("work/checkpoints.log");
+    let base = n.dir.parent().unwrap();
+    let mut cases: Vec<(&str, PathBuf)> = Vec::new();
+    // one byte inside a record body
+    let d = base.join("t-record");
+    copy_dir(&out, &d);
+    let mut l = lines(&rec(&d));
+    let mid = l[1].len() / 2;
+    let c = l[1].as_bytes()[mid];
+    l[1].replace_range(mid..mid + 1, if c == b'a' { "b" } else { "a" });
+    std::fs::write(rec(&d), l.join("\n") + "\n").unwrap();
+    cases.push(("record byte", d));
+    // one byte inside a checkpoint signature
+    let d = base.join("t-cp");
+    copy_dir(&out, &d);
+    let mut l = lines(&cps(&d));
+    let at = l[2].rfind("\"sig").unwrap() + 20;
+    let c = l[2].as_bytes()[at];
+    l[2].replace_range(at..at + 1, if c == b'0' { "1" } else { "0" });
+    std::fs::write(cps(&d), l.join("\n") + "\n").unwrap();
+    cases.push(("checkpoint byte", d));
+    // the last record dropped
+    let d = base.join("t-drop");
+    copy_dir(&out, &d);
+    let l = lines(&rec(&d));
+    std::fs::write(rec(&d), l[..2].join("\n") + "\n").unwrap();
+    cases.push(("dropped record", d));
+    // two records swapped
+    let d = base.join("t-swap");
+    copy_dir(&out, &d);
+    let mut l = lines(&rec(&d));
+    l.swap(0, 1);
+    std::fs::write(rec(&d), l.join("\n") + "\n").unwrap();
+    cases.push(("swapped records", d));
+    for (what, d) in &cases {
+        assert!(verify_work(d).is_err(), "{what} must fail verification");
+    }
+    assert!(
+        verify_work(&out).unwrap().starts_with("OK records=3"),
+        "the untouched copy still verifies"
+    );
+}
+
+#[test]
+fn t8_the_export_holds_no_private_key() {
+    let (n, out) = exported();
+    let key = std::fs::read(n.dir.join("platinum.key")).unwrap();
+    for f in walk(&out) {
+        assert_ne!(f.file_name().unwrap(), "platinum.key");
+        let b = std::fs::read(&f).unwrap();
+        assert!(
+            !b.windows(key.len().min(64))
+                .any(|w| w == &key[..key.len().min(64)]),
+            "{}",
+            f.display()
+        );
+    }
+}
+
+/// The approvals directory: the reviewer (alice's key) may attest for a keyless human, who may approve publish, merge, deploy and
+/// delete; bob requests.
+struct Appr {
+    alice: Probe,
+    bob: Probe,
+    human: String,
+    alice_id: String,
+    bob_id: String,
+}
+fn appr_dir(n: &Node, human_key: Option<&Probe>, attest: bool) -> Appr {
+    let alice = Probe::from_signing_key_hex(&"0a".repeat(32)).unwrap();
+    let bob = Probe::from_signing_key_hex(&"0b".repeat(32)).unwrap();
+    let mut d = Directory::new();
+    let classes = vec![
+        ActionClass::Publish,
+        ActionClass::Merge,
+        ActionClass::Deploy,
+        ActionClass::Delete,
+        ActionClass::Spend,
+        ActionClass::CredentialsChange,
+    ];
+    let human = match human_key {
+        None => {
+            let id = d.add_keyless_human("principal");
+            d.actors.get_mut(&id).unwrap().may_approve = classes.clone();
+            id
+        }
+        Some(k) => d.add(Actor {
+            pubkey_hex: k.pubkey_hex(),
+            role: Role::Human,
+            may_approve: classes.clone(),
+            may_attest_for: vec![],
+            revoked_at: None,
+        }),
+    };
+    let alice_id = d.add(Actor {
+        pubkey_hex: alice.pubkey_hex(),
+        role: Role::Ai,
+        may_approve: vec![],
+        may_attest_for: if attest { vec![human.clone()] } else { vec![] },
+        revoked_at: None,
+    });
+    let bob_id = d.add(Actor {
+        pubkey_hex: bob.pubkey_hex(),
+        role: Role::Ai,
+        may_approve: vec![],
+        may_attest_for: vec![],
+        revoked_at: None,
+    });
+    set_directory(&n.dir, &d).unwrap();
+    Appr {
+        alice,
+        bob,
+        human,
+        alice_id,
+        bob_id,
+    }
+}
+fn signed(k: &Probe, e: &ApprovalEvent) -> String {
+    encode_approval(&sign_approval(k, e).unwrap()).unwrap()
+}
+/// bob asks for `class` on subject H1; returns the request id.
+fn ask(n: &Node, a: &Appr, class: ActionClass, ts: u64) -> String {
+    let e = ApprovalEvent::request(&a.bob_id, ts, class, H1, "work", 3600);
+    record_approval(&n.dir, &signed(&a.bob, &e), ts).unwrap();
+    e.request_id
+}
+fn attested(n: &Node, a: &Appr, rid: &str, ts: u64) -> Result<u64, WorkError> {
+    let e = ApprovalEvent::approve(&a.alice_id, ts, rid, Some(&a.human), None);
+    record_approval(&n.dir, &signed(&a.alice, &e), ts)
+}
+
+#[test]
+fn t9_an_attested_approval_for_publish_is_recorded_as_attested_and_opens_nothing() {
+    let n = node();
+    let a = appr_dir(&n, None, true);
+    let rid = ask(&n, &a, ActionClass::Publish, NOW);
+    attested(&n, &a, &rid, NOW + 1).expect("recorded");
+    let evs = read_approvals(&n.dir).unwrap();
+    assert_eq!(evs.len(), 2);
+    match &evs[1].event.body {
+        Body::Approve { on_behalf_of, .. } => {
+            assert_eq!(on_behalf_of.as_deref(), Some(a.human.as_str()))
+        }
+        other => panic!("{other:?}"),
+    }
+    let st = approvals_state(&n.dir, NOW + 2).unwrap();
+    assert!(st.rejected.is_empty(), "{:?}", st.rejected);
+    // recording opens nothing: the gate never accepts an attestation for a hard-rule class
+    assert!(matches!(
+        check(
+            &st,
+            ActionClass::Publish,
+            H1,
+            NOW + 2,
+            &AttestationPolicy {
+                accepted_for: vec![ActionClass::Publish]
+            }
+        ),
+        GateDecision::Blocked(_)
+    ));
+}
+
+#[test]
+fn t14_an_attested_approval_for_delete_spend_or_credentials_is_refused_and_not_written() {
+    let n = node();
+    let a = appr_dir(&n, None, true);
+    for class in [
+        ActionClass::Delete,
+        ActionClass::Spend,
+        ActionClass::CredentialsChange,
+    ] {
+        let rid = ask(&n, &a, class, NOW);
+        assert_eq!(
+            attested(&n, &a, &rid, NOW + 1),
+            Err(WorkError::Refused("attestation_not_permitted")),
+            "{class:?}"
+        );
+    }
+    assert_eq!(
+        read_approvals(&n.dir).unwrap().len(),
+        3,
+        "only the three requests are recorded"
+    );
+}
+
+#[test]
+fn t9b_after_the_human_has_a_key_and_the_grant_is_removed_a_new_attestation_is_refused() {
+    let n = node();
+    let a = appr_dir(&n, None, true);
+    let r1 = ask(&n, &a, ActionClass::Merge, NOW);
+    attested(&n, &a, &r1, NOW + 1).unwrap();
+    let human_key = Probe::from_signing_key_hex(&"0c".repeat(32)).unwrap();
+    let a2 = appr_dir(&n, Some(&human_key), false);
+    let r2 = ask(&n, &a2, ActionClass::Merge, NOW + 2);
+    let e = ApprovalEvent::approve(&a2.alice_id, NOW + 3, &r2, Some(&a.human), None);
+    assert_eq!(
+        record_approval(&n.dir, &signed(&a2.alice, &e), NOW + 3),
+        Err(WorkError::Refused("attestation_not_permitted"))
+    );
+    assert_eq!(
+        read_approvals(&n.dir).unwrap().len(),
+        3,
+        "the earlier attested approval stays recorded"
+    );
+}
+
+#[test]
+fn t10_an_approval_signed_by_the_humans_own_key_is_recorded_and_a_changed_byte_is_refused() {
+    let n = node();
+    let human_key = Probe::from_signing_key_hex(&"0c".repeat(32)).unwrap();
+    let a = appr_dir(&n, Some(&human_key), false);
+    let rid = ask(&n, &a, ActionClass::Delete, NOW);
+    let e = ApprovalEvent::approve(&a.human, NOW + 1, &rid, None, None);
+    let good = signed(&human_key, &e);
+    let mut bad = good.clone();
+    let at = bad.rfind("\"sig\"").unwrap() + 12;
+    let c = bad.as_bytes()[at];
+    bad.replace_range(at..at + 1, if c == b'0' { "1" } else { "0" });
+    assert_eq!(
+        record_approval(&n.dir, &bad, NOW + 1),
+        Err(WorkError::Refused("bad_signature"))
+    );
+    record_approval(&n.dir, &good, NOW + 1).expect("the human's own signature is recorded");
+    let st = approvals_state(&n.dir, NOW + 2).unwrap();
+    assert!(matches!(
+        check(
+            &st,
+            ActionClass::Delete,
+            H1,
+            NOW + 2,
+            &AttestationPolicy {
+                accepted_for: vec![]
+            }
+        ),
+        GateDecision::Allowed {
+            attested: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn t11_when_the_ledger_cannot_be_written_the_event_waits_in_the_outbox_and_is_appended_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let b = bob(&n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    let w = n.dir.join("work");
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = record_work(&n.dir, &b, &req("green_commit"), NOW + 1);
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r, Err(WorkError::Queued));
+    assert_eq!(outbox_pending(&n.dir), 1);
+    assert!(records(&n).starts_with("OK records=1 "));
+    assert_eq!(replay_outbox(&n.dir, NOW + 2), Ok(1));
+    assert_eq!(replay_outbox(&n.dir, NOW + 3), Ok(0));
+    assert_eq!(outbox_pending(&n.dir), 0);
+    assert!(records(&n).starts_with("OK records=2 "));
+    assert_eq!(
+        walk(&n.dir.join("outbox/done")).len(),
+        1,
+        "the replayed event is kept in done/, never deleted"
+    );
+}
+
+#[test]
+fn t12_a_time_more_than_five_minutes_ahead_is_refused_and_a_past_time_is_kept() {
+    let n = node();
+    let b = bob(&n);
+    let ahead = format!(
+        r#"{{"event":"finding","finding_id":"f-2","severity":"low","ts":{}}}"#,
+        NOW + 301
+    );
+    assert_eq!(refused(record_work(&n.dir, &b, &ahead, NOW)), "clock_ahead");
+    let past = format!(
+        r#"{{"event":"finding","finding_id":"f-3","severity":"high","ts":{}}}"#,
+        NOW - 86_400
+    );
+    record_work(&n.dir, &b, &past, NOW).unwrap();
+    let w = read_work(&n.dir).unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].1.severity, Some(Severity::High));
+}
+
+#[test]
+fn t13_the_work_module_has_no_network_code() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/work.rs")).unwrap();
+    for w in [
+        "std::net",
+        "TcpStream",
+        "UdpSocket",
+        "reqwest",
+        "hyper",
+        "ureq",
+        "http://",
+        "https://",
+    ] {
+        assert!(!src.contains(w), "{w}");
+    }
+}
+
+#[test]
+fn t15_each_record_shows_which_subject_wrote_it_and_as_which_handle() {
+    let n = node();
+    record_work(&n.dir, &alice(&n), &req("stage_accepted"), NOW).unwrap();
+    record_work(&n.dir, &bob(&n), &req("red_commit"), NOW + 1).unwrap();
+    record_work(&n.dir, &alice(&n), &req("finding"), NOW + 2).unwrap();
+    let w = read_work(&n.dir).unwrap();
+    let got: Vec<(Handle, &str, WorkCode, String)> = w
+        .iter()
+        .map(|(h, m)| (*h, m.subject.as_str(), m.event, m.token_id.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (
+                Handle::OrchestratorAgent,
+                "alice",
+                WorkCode::StageAccepted,
+                format!("{:032x}", 1)
+            ),
+            (
+                Handle::BuilderAgent,
+                "bob",
+                WorkCode::RedCommit,
+                format!("{:032x}", 2)
+            ),
+            (
+                Handle::OrchestratorAgent,
+                "alice",
+                WorkCode::Finding,
+                format!("{:032x}", 1)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn t16_a_later_copy_must_extend_the_root_verified_before() {
+    let n = node();
+    let b = bob(&n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    let r2 = record_work(&n.dir, &b, &req("green_commit"), NOW + 1).unwrap();
+    record_work(&n.dir, &b, &req("test_run"), NOW + 2).unwrap();
+    assert!(verify_extends(&n.dir, r2.size, &r2.root).is_ok());
+    let mut wrong = r2.root.clone();
+    wrong.replace_range(0..1, if wrong.starts_with('0') { "1" } else { "0" });
+    assert!(verify_extends(&n.dir, r2.size, &wrong).is_err());
+    assert!(
+        verify_extends(&n.dir, 4, &r2.root).is_err(),
+        "a size past the ledger"
+    );
+    // a different history of the same length
+    let other = node();
+    let ob = bob(&other);
+    record_work(&other.dir, &ob, &req("test_run"), NOW).unwrap();
+    record_work(&other.dir, &ob, &req("green_commit"), NOW + 1).unwrap();
+    record_work(&other.dir, &ob, &req("red_commit"), NOW + 2).unwrap();
+    assert!(verify_extends(&other.dir, r2.size, &r2.root).is_err());
+}

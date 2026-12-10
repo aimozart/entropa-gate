@@ -150,5 +150,6 @@ pub fn evidence_fields(r: &EvidenceRecord<'_>) -> Result<EventFields, LedgerErro
             passed: r.passed,
             flagged: r.flagged,
         }),
+        work: None,
     })
 }

@@ -1,7 +1,8 @@
 //! The event: fields, canonical bytes, signature, strict decoder.
 
 use crate::vocab::{
-    ControlCode, Decision, Handle, Kind, LabelCode, Provider, ReasonCode, RoleCode, Tenant,
+    ControlCode, Decision, Handle, Kind, LabelCode, Provider, ReasonCode, RoleCode, Severity,
+    Tenant, WorkCode,
 };
 use crate::{LedgerError, EVENT_TYPE, MAX_EVENT_BYTES};
 use entropa_core::CheckpointSigner;
@@ -39,6 +40,39 @@ pub struct EvidenceMeta {
     pub flagged: u64,
 }
 
+/// Work metadata, for work events only: closed codes, ids, hashes and counts; there is no free-text field.
+/// Which of the optional fields an event must carry depends on `event` (see [`work_shape`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkMeta {
+    /// What is recorded.
+    pub event: WorkCode,
+    /// The subject of the token that wrote it, `[a-z0-9._-]{1,64}`.
+    pub subject: String,
+    /// The id of that token, 32 lowercase hex.
+    pub token_id: String,
+    /// A stage id or finding id, `[a-z0-9._-]{1,64}`.
+    pub id: Option<String>,
+    /// A commit, 40 lowercase hex.
+    pub commit: Option<String>,
+    /// A second commit (the red commit of a green one), 40 lowercase hex.
+    pub other_commit: Option<String>,
+    /// A sha256 (site, set, command or branch name hash), 64 lowercase hex.
+    pub sha256: Option<String>,
+    /// A second sha256 (the report of a sealed run), 64 lowercase hex.
+    pub other_sha256: Option<String>,
+    /// A pull request number.
+    pub pr: Option<u64>,
+    /// Counts; their number and meaning depend on `event`.
+    pub counts: Vec<u64>,
+    /// A finding's severity.
+    pub severity: Option<Severity>,
+}
+
+/// Check that a work record carries exactly the fields its event needs, each in its format.
+pub fn work_shape(_m: &WorkMeta) -> Result<(), LedgerError> {
+    Err(LedgerError::Invalid(crate::NOT_IMPLEMENTED.into()))
+}
+
 /// The signed fields of an event (everything except the signature). `synthetic` is always true.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventFields {
@@ -72,6 +106,8 @@ pub struct EventFields {
     pub pubkey_fingerprint: Option<String>,
     /// Evidence metadata, for the evidence kinds only.
     pub evidence: Option<EvidenceMeta>,
+    /// Work metadata, for work events only.
+    pub work: Option<WorkMeta>,
 }
 
 /// A signed event.
@@ -348,6 +384,7 @@ pub fn decode_event(payload: &str) -> Result<Event, LedgerError> {
         attested_by: closed_opt(&m["attested_by"], "attested_by", Handle::parse)?,
         pubkey_fingerprint: opt_hex(&m["pubkey_fingerprint"], "pubkey_fingerprint", 16)?,
         evidence,
+        work: None,
     };
     if fields.kind.is_evidence() != fields.evidence.is_some() {
         return Err(invalid(

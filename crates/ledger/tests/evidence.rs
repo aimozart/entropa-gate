@@ -39,7 +39,9 @@ fn x1_the_vocabulary_grows_at_the_end_only() {
         assert_eq!(Kind::parse(w), Some(k));
     }
     // the council kind was appended after the evidence kinds (stage C1); the evidence kinds keep their positions
-    assert_eq!(Kind::ALL.last().copied(), Some(Kind::CouncilStep));
+    // Test change (work records): the work kind was appended after the council kind; the council kind keeps its position
+    assert_eq!(Kind::ALL.last().copied(), Some(Kind::WorkEvent));
+    assert_eq!(Kind::ALL[Kind::ALL.len() - 2], Kind::CouncilStep);
     for w in [
         "bronze",
         "silver",
