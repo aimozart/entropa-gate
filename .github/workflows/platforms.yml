@@ -47,7 +47,7 @@ jobs:
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
-          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log -p entropa-tokens
+          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate -p entropa-tokens --no-fail-fast -- --nocapture 2>&1 | tee test.log
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips windows test.log
@@ -77,7 +77,7 @@ jobs:
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
-          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log -p entropa-tokens
+          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate -p entropa-tokens --no-fail-fast -- --nocapture 2>&1 | tee test.log
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips macos test.log
