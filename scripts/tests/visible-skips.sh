@@ -23,6 +23,11 @@ for f in $(grep -E '^\s+(- )?run: ' .github/workflows/ci.yml | grep -oE 'scripts
     && ok "$f builds the release entropa-platinum before it runs the workspace's tests" \
     || bad "$f runs the workspace's tests without first building the release entropa-platinum (m10 fails when tools are required)"
 done
+# h13_props measures heap growth only when its binary runs single-threaded (the reading is process-wide); a multi-threaded run
+# leaves the heap budget unasserted, so the main check runs it once more, single-threaded
+grep -qE 'cargo test .*-p entropa-standards --test h13_props .*-- .*--test-threads=1' scripts/check.sh \
+  && ok "scripts/check.sh runs h13_props single-threaded, so its heap budget is asserted" \
+  || bad "scripts/check.sh never runs h13_props single-threaded: its heap budget is asserted in no CI run"
 m10="$(awk '/^fn m10_/ {on=1} on {print} on && /^}/ {exit}' crates/standards/tests/mcp_protocol.rs)"
 printf '%s\n' "$m10" | grep -q 'ENTROPA_REQUIRE_TOOLS' && ok "m10 fails on a missing node binary when tools are required" \
   || bad "m10 does not fail on a missing node binary when ENTROPA_REQUIRE_TOOLS=1"
