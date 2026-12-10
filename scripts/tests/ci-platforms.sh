@@ -58,7 +58,7 @@ for j in windows macos; do
   printf '%s\n' "$body" | grep -E 'cargo build ' | grep -qF '${{ matrix.packages }}' || bad "job $j: its cargo build line does not build \${{ matrix.packages }}"
   printf '%s\n' "$body" | grep -E 'cargo test ' | sed -e 's/ -- .*//' -e 's/|.*//' | grep -qF '${{ matrix.packages }}' || bad "job $j: its cargo test line does not test \${{ matrix.packages }} (before -- and any pipe)"
   pk="$(printf '%s\n' "$body" | sed -nE 's/^\s+packages: *"?([^"]*)"?\s*$/\1/p')"
-  for c in entropa-winsec entropa-core entropa-gate entropa-tokens entropa-tiers entropa-egress; do
+  for c in entropa-winsec entropa-core entropa-gate entropa-tokens entropa-tiers entropa-egress entropa-ledger entropa-nodecore entropa-platinum; do
     n="$(printf '%s\n' "$pk" | grep -oE -- "-p $c( |$)" | wc -l)"
     [ "$n" = 1 ] || bad "job $j: $c is in $n matrix groups (must be exactly 1)"
   done
