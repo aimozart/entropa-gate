@@ -52,7 +52,7 @@ for j in windows macos; do
   printf '%s\n' "$body" | grep -q -- '--nocapture' || bad "job $j does not print test output (--nocapture), so skips would be hidden"
   printf '%s\n' "$body" | grep -q "scripts/tests/ci-platforms.sh --check-skips $j " || bad "job $j does not check its skips against the list"
   printf '%s\n' "$body" | grep -q "hashFiles('Cargo.lock'" || bad "job $j has no cache keyed on Cargo.lock"
-  for c in entropa-winsec entropa-core entropa-gate; do
+  for c in entropa-winsec entropa-core entropa-gate entropa-tokens; do
     printf '%s\n' "$body" | grep -q -- "-p $c" || bad "job $j does not build and test $c"
   done
 done
