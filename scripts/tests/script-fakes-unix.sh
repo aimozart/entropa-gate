@@ -3,6 +3,7 @@
 # That is a Unix mechanism: Windows does not run a file by its #! line. So in the crates of the Windows and macOS slice (the list in
 # scripts/tests/ci-platforms.sh), every test that writes such a script, directly or through a helper or a constant in the same file,
 # must say so: #[cfg(unix)] with a "// Unix only: <reason>" line directly above it, or "// Runs off Unix: <reason>" if it never runs it.
+# A helper in a shared test module (tests/common/...) that writes such a script counts for every test file of that crate that calls it.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 slice="$(sed -nE 's/^\s+for c in (entropa-winsec [^;]*); do$/\1/p' scripts/tests/ci-platforms.sh | head -1)"
@@ -20,8 +21,31 @@ for c in os.environ["SLICE"].split():
 FN = re.compile(r"^(pub(\([^)]*\))?\s+)?fn\s+(\w+)")
 CONST = re.compile(r"^(pub\s+)?(const|static)\s+(\w+)")
 bad = []
+def parse(f):
+    lines = open(f).read().split("\n")
+    items, cur = {}, None
+    for i, l in enumerate(lines):
+        m, c = FN.match(l), CONST.match(l)
+        if m: cur = ("fn", m.group(3)); items[cur] = [i, []]
+        elif c: cur = ("const", c.group(3)); items[cur] = [i, []]
+        if cur: items[cur][1].append(l)
+    body = {k: re.sub(r"^\s*//.*$", "", "\n".join(b), flags=re.M) for k, (s, b) in items.items()}
+    return lines, items, body
+def spread(body, keyed):
+    changed = True
+    while changed:
+        changed = False
+        for (kind, n), b in body.items():
+            if kind == "fn" and n not in keyed and any(re.search(r"\b" + re.escape(k) + r"\b", b) for k in keyed if k != n):
+                keyed.add(n); changed = True
+    return keyed
 for d in dirs:
     files = subprocess.run(["git", "ls-files", f"{d}/tests/*.rs", f"{d}/tests/**/*.rs"], capture_output=True, text=True).stdout.split()
+    shared = set()
+    for f in files:
+        if "/tests/common/" in f:
+            _, _, body = parse(f)
+            shared |= spread(body, {k[1] for k, b in body.items() if "#!/" in b})
     for f in files:
         lines = open(f).read().split("\n")
         items, cur = {}, None
@@ -31,13 +55,7 @@ for d in dirs:
             elif c: cur = ("const", c.group(3)); items[cur] = [i, []]
             if cur: items[cur][1].append(l)
         body = {k: re.sub(r"^\s*//.*$", "", "\n".join(b), flags=re.M) for k, (s, b) in items.items()}
-        keyed = {k[1] for k, b in body.items() if "#!/" in b}
-        changed = True
-        while changed:
-            changed = False
-            for (kind, n), b in body.items():
-                if kind == "fn" and n not in keyed and any(re.search(r"\b" + re.escape(k) + r"\b", b) for k in keyed if k != n):
-                    keyed.add(n); changed = True
+        keyed = spread(body, {k[1] for k, b in body.items() if "#!/" in b} | shared)
         for (kind, n), (start, _) in items.items():
             if kind != "fn" or n not in keyed: continue
             attrs, k = [], start - 1
