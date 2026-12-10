@@ -1,5 +1,5 @@
-# Windows and macOS: a slice (entropa-winsec, entropa-core, entropa-gate, entropa-tokens, entropa-tiers, entropa-egress), to prove what builds
-# and passes off Linux, in three groups per platform so each job fits its time limit.
+# Windows and macOS: a slice (entropa-winsec, entropa-core, entropa-gate, entropa-tokens, entropa-tiers, entropa-egress, entropa-ledger,
+# entropa-nodecore, entropa-platinum), to prove what builds and passes off Linux, in four groups per platform so each job fits its time limit.
 # Separate from ci.yml on purpose: ci.yml runs every check inside the Linux dev image; these runners call cargo directly.
 # ENTROPA_REQUIRE_TOOLS is "0" here only: a test whose external tool is missing prints "SKIPPED <test>: ..." instead of failing,
 # and the last step fails the job on any skip that is not in scripts/ci/platform-skips.txt for that platform, with its reason.
@@ -38,7 +38,9 @@ jobs:
             packages: "-p entropa-tokens -p entropa-egress"
           - name: tiers
             packages: "-p entropa-tiers"
-    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers about 150 s, core-gate-winsec about 50 s; Windows ran at3_battery 2.8x slower.
+          - name: ledger-nodecore-platinum
+            packages: "-p entropa-ledger -p entropa-nodecore -p entropa-platinum"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers about 150 s, ledger-nodecore-platinum about 75 s, core-gate-winsec about 50 s.
     # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
     timeout-minutes: 90
     env:
@@ -84,7 +86,9 @@ jobs:
             packages: "-p entropa-tokens -p entropa-egress"
           - name: tiers
             packages: "-p entropa-tiers"
-    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers about 150 s, core-gate-winsec about 50 s; Windows ran at3_battery 2.8x slower.
+          - name: ledger-nodecore-platinum
+            packages: "-p entropa-ledger -p entropa-nodecore -p entropa-platinum"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers about 150 s, ledger-nodecore-platinum about 75 s, core-gate-winsec about 50 s.
     # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
     timeout-minutes: 90
     env:
