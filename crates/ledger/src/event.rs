@@ -148,6 +148,11 @@ pub fn work_shape(m: &WorkMeta) -> Result<(), LedgerError> {
     if m.event == RedCommit && (m.counts[0] == 0 || m.counts[0] > m.counts[1]) {
         return bad("counts");
     }
+    // a green commit has no failed test. Its `other_commit` names the red commit it answers; that the ledger holds that red commit
+    // is NOT checked (a green may be recorded without its red)
+    if m.event == GreenCommit && m.counts[1] != 0 {
+        return bad("counts");
+    }
     Ok(())
 }
 fn work_value(w: &WorkMeta) -> Value {
