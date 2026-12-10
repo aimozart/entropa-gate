@@ -1,6 +1,6 @@
 # Windows and macOS: a slice (entropa-winsec, entropa-core, entropa-gate, entropa-tokens, entropa-tiers, entropa-egress, entropa-ledger,
-# entropa-nodecore, entropa-platinum, entropa-standards, entropa-try, entropa-try-http), to prove what builds and passes off Linux, in
-# five groups per platform so each job fits its time limit.
+# entropa-nodecore, entropa-platinum, entropa-standards, entropa-try, entropa-try-http, entropa-api), to prove what builds and passes off
+# Linux, in six groups per platform so each job fits its time limit. Only the api group uses the network beyond cargo (its admin UI build).
 # Separate from ci.yml on purpose: ci.yml runs every check inside the Linux dev image; these runners call cargo directly.
 # ENTROPA_REQUIRE_TOOLS is "0" here only: a test whose external tool is missing prints "SKIPPED <test>: ..." instead of failing,
 # and the last step fails the job on any skip that is not in scripts/ci/platform-skips.txt for that platform, with its reason.
@@ -43,7 +43,9 @@ jobs:
             packages: "-p entropa-ledger -p entropa-nodecore -p entropa-platinum"
           - name: standards-try
             packages: "-p entropa-standards -p entropa-try -p entropa-try-http"
-    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s.
+          - name: api
+            packages: "-p entropa-api"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, api ~5 s.
     # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
     timeout-minutes: 90
     env:
@@ -67,6 +69,16 @@ jobs:
           key: platforms-windows-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
+      # entropa-api compiles the admin UI's built files in. Only the api group builds them, from admin-ui/package-lock.json
+      # (npm ci, the same lock file the Linux Docker build installs), with the runner's Node: minimum Node 18 (vite 5.4, rollup 4).
+      # Install scripts are off (esbuild's only checks its platform binary, which npm installs as an optional package).
+      - name: admin UI (api group only; npm ci downloads the lock file's packages)
+        if: matrix.name == 'api'
+        working-directory: admin-ui
+        run: |
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
       - name: build
         run: cargo build --locked ${{ matrix.packages }}
       - name: test (output kept for the skip check)
@@ -93,7 +105,9 @@ jobs:
             packages: "-p entropa-ledger -p entropa-nodecore -p entropa-platinum"
           - name: standards-try
             packages: "-p entropa-standards -p entropa-try -p entropa-try-http"
-    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s.
+          - name: api
+            packages: "-p entropa-api"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, api ~5 s.
     # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
     timeout-minutes: 90
     env:
@@ -114,6 +128,16 @@ jobs:
           key: platforms-macos-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
+      # entropa-api compiles the admin UI's built files in. Only the api group builds them, from admin-ui/package-lock.json
+      # (npm ci, the same lock file the Linux Docker build installs), with the runner's Node: minimum Node 18 (vite 5.4, rollup 4).
+      # Install scripts are off (esbuild's only checks its platform binary, which npm installs as an optional package).
+      - name: admin UI (api group only; npm ci downloads the lock file's packages)
+        if: matrix.name == 'api'
+        working-directory: admin-ui
+        run: |
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
       - name: build
         run: cargo build --locked ${{ matrix.packages }}
       - name: test (output kept for the skip check)
