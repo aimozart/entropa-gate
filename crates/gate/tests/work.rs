@@ -8,9 +8,9 @@ use entropa_approvals::{
 };
 use entropa_core::Probe;
 use entropa_gate::work::{
-    approvals_state, configure, export_work, outbox_pending, outbox_status, read_approvals,
-    read_work, record_approval, record_work, replay_outbox, set_directory, set_revocations,
-    verify_extends, verify_work, WorkError, EVENT_TYPES,
+    approvals_state, configure, configure_replace, export_work, outbox_pending, outbox_status,
+    read_approvals, read_work, record_approval, record_work, replay_outbox, set_directory,
+    set_revocations, verify_extends, verify_work, WorkError, EVENT_TYPES,
 };
 use entropa_ledger::{Handle, Severity, WorkCode};
 use entropa_tokens::{empty_revocations, issue_a, issue_revocations, Claims, Reason, Tier};
@@ -959,4 +959,132 @@ fn t24_with_two_writers_at_once_every_receipt_names_its_own_record_and_root() {
     }
     assert!(!receipts.is_empty());
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t25_configure_never_replaces_silently_and_configure_replace_keeps_the_previous_trust() {
+    let n = node();
+    let b = bob(&n);
+    let before = std::fs::read(n.dir.join("work-trust.json")).unwrap();
+    let other = Probe::spawn();
+    let subjects = [("bob", Handle::BuilderAgent)];
+    assert!(
+        configure(&n.dir, &other.pubkey_hex(), AUD, &subjects).is_err(),
+        "a second configure is refused"
+    );
+    assert_eq!(
+        std::fs::read(n.dir.join("work-trust.json")).unwrap(),
+        before
+    );
+    record_work(&n.dir, &b, &req("red_commit"), NOW).expect("the first issuer still holds");
+    configure_replace(&n.dir, &other.pubkey_hex(), AUD, &subjects).unwrap();
+    assert_eq!(
+        std::fs::read(n.dir.join("work-trust.json.prev-1")).unwrap(),
+        before,
+        "the previous trust is kept"
+    );
+    assert_eq!(
+        refused(record_work(&n.dir, &b, &req("test_run"), NOW)),
+        "unknown_key"
+    );
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t26_the_trust_key_revocation_and_directory_files_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let _ = appr_dir(&n, None, true);
+    for f in [
+        "work-trust.json",
+        "node.pub",
+        "work-revocations.bin",
+        "approvals-directory.json",
+    ] {
+        let mode = std::fs::metadata(n.dir.join(f))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "{f}");
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t27_replacing_revocations_or_the_directory_keeps_the_previous_file() {
+    let n = node();
+    let first = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
+    let newer = empty_revocations(&n.issuer, NOW + 10);
+    set_revocations(&n.dir, &newer).unwrap();
+    assert_eq!(
+        std::fs::read(n.dir.join("work-revocations.bin")).unwrap(),
+        newer
+    );
+    assert_eq!(
+        std::fs::read(n.dir.join("work-revocations.bin.prev-1")).unwrap(),
+        first
+    );
+    let _ = appr_dir(&n, None, true);
+    let d1 = std::fs::read(n.dir.join("approvals-directory.json")).unwrap();
+    let _ = appr_dir(&n, None, false);
+    assert_eq!(
+        std::fs::read(n.dir.join("approvals-directory.json.prev-1")).unwrap(),
+        d1
+    );
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t28_a_replace_that_fails_leaves_the_old_file_intact_and_readable() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let b = bob(&n);
+    let first = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
+    let mode = std::fs::metadata(&n.dir).unwrap().permissions().mode();
+    std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 10));
+    std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    assert!(r.is_err());
+    assert_eq!(
+        std::fs::read(n.dir.join("work-revocations.bin")).unwrap(),
+        first
+    );
+    record_work(&n.dir, &b, &req("red_commit"), NOW).expect("the old list still works");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t29_the_revocation_list_in_force_is_never_missing_or_empty_during_a_replace() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let n = node();
+    let path = n.dir.join("work-revocations.bin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, p2) = (stop.clone(), path.clone());
+    let reader = std::thread::spawn(move || {
+        let mut bad = 0u32;
+        while !s2.load(Ordering::Relaxed) {
+            match std::fs::read(&p2) {
+                Ok(b) if !b.is_empty() => {}
+                _ => bad += 1,
+            }
+        }
+        bad
+    });
+    for i in 0..200 {
+        set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + i)).unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(
+        reader.join().unwrap(),
+        0,
+        "reads that found the list missing or empty"
+    );
 }
