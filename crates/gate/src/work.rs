@@ -3,10 +3,26 @@
 //! only when the token's actions include `record:<event>`. The event schema has closed codes, ids, hashes and counts, and no free-text
 //! field. Approvals (request, approve, deny) are recorded in a second ledger; an approval given on a keyless human's word is accepted
 //! only for the classes in [`ATTESTED_CLASSES`]. No network code.
+//!
+//! Files under the node directory: `work/` and `approvals/` (the two ledgers), `node.pub` (the node's public key), `work-trust.json`,
+//! `work-revocations.bin`, `approvals-directory.json`, and `outbox/` (events waiting to be appended; `outbox/done/` keeps every queued event
+//! once it is appended: nothing is deleted).
+use crate::keys::load;
 use crate::{GateError, Res};
-use entropa_approvals::{ActionClass, Directory, SignedEvent, State};
-use entropa_ledger::{Handle, WorkMeta};
-use std::path::Path;
+use entropa_approvals::{
+    append_event, decode as decode_approval, replay, ActionClass, Actor, Body, Directory,
+    RejectReason, Role, SignedEvent, State,
+};
+use entropa_core::merkle::{leaf_hash, root as merkle_root};
+use entropa_core::transparency_log::{decode_record, TransparencyLog};
+use entropa_ledger::{
+    decode_event, work_fields, FileStore, Handle, Kind, LedgerStore, Severity, WorkCode, WorkMeta,
+};
+use entropa_nodecore::{append_record_v2, append_v2, verify_ledger, NodeError, StoreStage};
+use entropa_tokens::{verify_a, Policy, Trust};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 /// The event types a work ledger records (closed).
 pub const EVENT_TYPES: [&str; 9] = [
@@ -31,6 +47,15 @@ pub const ATTESTED_CLASSES: [ActionClass; 3] = [
 
 /// How far ahead of the node's clock an event's time may be, in seconds.
 pub const MAX_AHEAD_SECS: u64 = 300;
+/// Token checks: `not_before` skew, the longest token life, the oldest revocation list accepted (seconds).
+const SKEW: u64 = 300;
+const MAX_TTL: u64 = 31 * 86_400;
+const REV_MAX_AGE: u64 = 30 * 86_400;
+/// The largest request or approval event read (bytes).
+pub const MAX_WORK_REQUEST: usize = 16 * 1024;
+
+const WORK: &str = "work";
+const APPROVALS: &str = "approvals";
 
 /// Why a work record or approval was not written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,79 +79,656 @@ pub struct WorkReceipt {
     pub root: String,
 }
 
+fn io<T>(m: &str) -> Res<T> {
+    Err(GateError::Io(m.to_string()))
+}
+fn write_new(p: &Path, bytes: &[u8]) -> Res<()> {
+    use std::io::Write;
+    let mut f =
+        std::fs::File::create(p).map_err(|_| GateError::Io("cannot write a file".into()))?;
+    f.write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|_| GateError::Io("cannot write a file".into()))
+}
+fn short_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
 /// Set the node's trust for work records: the token issuer's public key, the audience tokens must name, and the subjects that may
-/// write with the public handle each one writes as.
+/// write with the public handle each one writes as. Also writes the node's public key (`node.pub`) for verifiers.
 pub fn configure(
-    _dir: &Path,
-    _issuer_pubkey_hex: &str,
-    _audience: &str,
-    _subjects: &[(&str, Handle)],
+    dir: &Path,
+    issuer_pubkey_hex: &str,
+    audience: &str,
+    subjects: &[(&str, Handle)],
 ) -> Res<()> {
-    Err(GateError::NotImplemented)
+    let probe = load(dir)?;
+    if Trust::default().add(issuer_pubkey_hex).is_empty() {
+        return Err(GateError::Invalid("issuer: not a public key".into()));
+    }
+    let mut s = Map::new();
+    for (name, h) in subjects {
+        if !short_name(name) {
+            return Err(GateError::Invalid("subject: not a short name".into()));
+        }
+        s.insert((*name).to_string(), json!(h.as_str()));
+    }
+    let v = json!({"issuer": issuer_pubkey_hex, "audience": audience, "subjects": s});
+    write_new(&dir.join("work-trust.json"), v.to_string().as_bytes())?;
+    write_new(&dir.join("node.pub"), probe.pubkey_hex().as_bytes())
 }
 
 /// Store the issuer's signed revocation list (the node refuses every token without a current one).
-pub fn set_revocations(_dir: &Path, _list: &[u8]) -> Res<()> {
-    Err(GateError::NotImplemented)
+pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
+    write_new(&dir.join("work-revocations.bin"), list)
 }
 
-/// Record one work event (one JSON request) written under `token` at the node time `now`.
+struct NodeTrust {
+    issuer: String,
+    audience: String,
+    subjects: BTreeMap<String, Handle>,
+}
+fn node_trust(dir: &Path) -> Option<NodeTrust> {
+    let t = std::fs::read_to_string(dir.join("work-trust.json")).ok()?;
+    let v: Value = serde_json::from_str(&t).ok()?;
+    let mut subjects = BTreeMap::new();
+    for (k, h) in v["subjects"].as_object()? {
+        subjects.insert(k.clone(), Handle::parse(h.as_str()?)?);
+    }
+    Some(NodeTrust {
+        issuer: v["issuer"].as_str()?.to_string(),
+        audience: v["audience"].as_str()?.to_string(),
+        subjects,
+    })
+}
+
+fn empty_meta(event: WorkCode) -> WorkMeta {
+    WorkMeta {
+        event,
+        subject: String::new(),
+        token_id: String::new(),
+        id: None,
+        commit: None,
+        other_commit: None,
+        sha256: None,
+        other_sha256: None,
+        pr: None,
+        counts: vec![],
+        severity: None,
+    }
+}
+
+/// One work request, read strictly: the closed event and exactly the fields that event names. Returns the work block (without the
+/// writer, which the token gives) and the event time.
+fn parse_request(request: &str, now: u64) -> Result<(WorkMeta, u64), WorkError> {
+    const BAD: WorkError = WorkError::Refused("bad_event");
+    if request.len() > MAX_WORK_REQUEST {
+        return Err(BAD);
+    }
+    let v = entropa_witness::strict_json::from_str(request).map_err(|_| BAD)?;
+    let obj = v.as_object().ok_or(BAD)?;
+    let event = obj.get("event").and_then(Value::as_str).ok_or(BAD)?;
+    let code = WorkCode::parse(event).ok_or(WorkError::Refused("unknown_event"))?;
+    // the request's own names for the fields of each event
+    let names: &[&str] = match code {
+        WorkCode::StageAccepted => &["stage_id", "commit"],
+        WorkCode::PrOpened => &["pr", "head_commit"],
+        WorkCode::PrMerged => &["pr", "merge_commit"],
+        WorkCode::SiteReleased => &["site_sha256", "commit"],
+        WorkCode::RedCommit => &["commit", "branch_sha256", "failing", "total"],
+        WorkCode::GreenCommit => &["commit", "red_commit", "passed", "failed"],
+        WorkCode::TestRun => &["commit", "cmd_sha256", "passed", "failed", "ignored"],
+        WorkCode::SealedRun => &["set_sha256", "report_sha256", "commit"],
+        WorkCode::Finding => &["finding_id", "severity", "commit", "file_sha256"],
+    };
+    let optional: &[&str] = if code == WorkCode::Finding {
+        &["commit", "file_sha256"]
+    } else {
+        &[]
+    };
+    if obj
+        .keys()
+        .any(|k| k != "event" && k != "ts" && !names.contains(&k.as_str()))
+    {
+        return Err(BAD);
+    }
+    if names
+        .iter()
+        .any(|n| !optional.contains(n) && !obj.contains_key(*n))
+    {
+        return Err(BAD);
+    }
+    let ts = match obj.get("ts") {
+        None => now,
+        Some(t) => t.as_u64().ok_or(BAD)?,
+    };
+    if ts > now.saturating_add(MAX_AHEAD_SECS) {
+        return Err(WorkError::Refused("clock_ahead"));
+    }
+    let s = |k: &str| -> Result<Option<String>, WorkError> {
+        match obj.get(k) {
+            None => Ok(None),
+            Some(Value::String(x)) => Ok(Some(x.clone())),
+            Some(_) => Err(BAD),
+        }
+    };
+    let n = |k: &str| -> Result<u64, WorkError> { obj.get(k).and_then(Value::as_u64).ok_or(BAD) };
+    let mut m = empty_meta(code);
+    match code {
+        WorkCode::StageAccepted => {
+            m.id = s("stage_id")?;
+            m.commit = s("commit")?;
+        }
+        WorkCode::PrOpened => {
+            m.pr = Some(n("pr")?);
+            m.commit = s("head_commit")?;
+        }
+        WorkCode::PrMerged => {
+            m.pr = Some(n("pr")?);
+            m.commit = s("merge_commit")?;
+        }
+        WorkCode::SiteReleased => {
+            m.sha256 = s("site_sha256")?;
+            m.commit = s("commit")?;
+        }
+        WorkCode::RedCommit => {
+            m.commit = s("commit")?;
+            m.sha256 = s("branch_sha256")?;
+            m.counts = vec![n("failing")?, n("total")?];
+        }
+        WorkCode::GreenCommit => {
+            m.commit = s("commit")?;
+            m.other_commit = s("red_commit")?;
+            m.counts = vec![n("passed")?, n("failed")?];
+        }
+        WorkCode::TestRun => {
+            m.commit = s("commit")?;
+            m.sha256 = s("cmd_sha256")?;
+            m.counts = vec![n("passed")?, n("failed")?, n("ignored")?];
+        }
+        WorkCode::SealedRun => {
+            m.sha256 = s("set_sha256")?;
+            m.other_sha256 = s("report_sha256")?;
+            m.commit = s("commit")?;
+        }
+        WorkCode::Finding => {
+            m.id = s("finding_id")?;
+            m.severity = Some(
+                s("severity")?
+                    .as_deref()
+                    .and_then(Severity::parse)
+                    .ok_or(BAD)?,
+            );
+            m.commit = s("commit")?;
+            m.sha256 = s("file_sha256")?;
+        }
+    }
+    Ok((m, ts))
+}
+
+/// Record one work event (one JSON request) written under `token` at the node time `now`. Events already waiting in the outbox are
+/// appended first, so the ledger keeps their order.
 pub fn record_work(
-    _dir: &Path,
-    _token: &[u8],
-    _request: &str,
-    _now: u64,
+    dir: &Path,
+    token: &[u8],
+    request: &str,
+    now: u64,
 ) -> Result<WorkReceipt, WorkError> {
-    Err(WorkError::Refused("not_implemented"))
+    let trust = node_trust(dir).ok_or(WorkError::Refused("not_configured"))?;
+    let revocations = std::fs::read(dir.join("work-revocations.bin"))
+        .map_err(|_| WorkError::Refused("revocation_missing"))?;
+    let mut t = Trust::default();
+    t.add(&trust.issuer);
+    let policy = Policy {
+        audience: trust.audience.clone(),
+        now,
+        skew: SKEW,
+        max_ttl: MAX_TTL,
+        rev_max_age: REV_MAX_AGE,
+    };
+    let verified = verify_a(token, &t, &policy, Some(&revocations), None)
+        .map_err(|d| WorkError::Refused(d.as_str()))?;
+    let handle = *trust
+        .subjects
+        .get(&verified.claims.subject)
+        .ok_or(WorkError::Refused("unknown_subject"))?;
+    let (mut meta, ts) = parse_request(request, now)?;
+    if !verified
+        .claims
+        .actions
+        .iter()
+        .any(|a| a.strip_prefix("record:") == Some(meta.event.as_str()))
+    {
+        return Err(WorkError::Refused("action_not_allowed"));
+    }
+    meta.subject = verified.claims.subject.clone();
+    meta.token_id = verified.token_id.clone();
+    if entropa_ledger::work_shape(&meta).is_err() {
+        return Err(WorkError::Refused("bad_event"));
+    }
+    // what is kept in the outbox: the checked work block, the handle and the time (never the token)
+    let pending = json!({"handle": handle.as_str(), "ts": ts, "work": work_json(&meta)});
+    // older events waiting in the outbox go first; if they cannot, this one waits behind them
+    if replay_outbox(dir, now).is_err() {
+        queue(dir, &pending)?;
+        return Err(WorkError::Queued);
+    }
+    match append_pending(dir, &pending) {
+        Ok(()) => {}
+        Err(WorkError::Queued) => {
+            queue(dir, &pending)?;
+            return Err(WorkError::Queued);
+        }
+        Err(e) => return Err(e),
+    }
+    let store = FileStore::open_read_only(&dir.join(WORK)).map_err(|_| WorkError::Queued)?;
+    let size = store.len();
+    let root = ledger_root(&store, size).ok_or(WorkError::Queued)?;
+    Ok(WorkReceipt {
+        index: size as u64 - 1,
+        size: size as u64,
+        root,
+    })
+}
+
+fn work_json(m: &WorkMeta) -> Value {
+    json!({"event": m.event.as_str(), "subject": m.subject, "token_id": m.token_id, "id": m.id, "commit": m.commit,
+        "other_commit": m.other_commit, "sha256": m.sha256, "other_sha256": m.other_sha256, "pr": m.pr,
+        "counts": m.counts, "severity": m.severity.map(Severity::as_str)})
+}
+fn work_from_json(v: &Value) -> Option<WorkMeta> {
+    let opt = |k: &str| v[k].as_str().map(String::from);
+    Some(WorkMeta {
+        event: WorkCode::parse(v["event"].as_str()?)?,
+        subject: opt("subject")?,
+        token_id: opt("token_id")?,
+        id: opt("id"),
+        commit: opt("commit"),
+        other_commit: opt("other_commit"),
+        sha256: opt("sha256"),
+        other_sha256: opt("other_sha256"),
+        pr: v["pr"].as_u64(),
+        counts: v["counts"]
+            .as_array()?
+            .iter()
+            .map(Value::as_u64)
+            .collect::<Option<Vec<u64>>>()?,
+        severity: match &v["severity"] {
+            Value::Null => None,
+            s => Some(Severity::parse(s.as_str()?)?),
+        },
+    })
+}
+
+/// Write one pending event to the outbox under the next sequence number (synced), before any append is tried.
+fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
+    let out = dir.join("outbox");
+    std::fs::create_dir_all(out.join("done"))
+        .map_err(|_| WorkError::Io("cannot write the outbox".into()))?;
+    let count = |d: &Path, json_only: bool| {
+        std::fs::read_dir(d)
+            .map(|it| {
+                it.filter_map(Result::ok)
+                    .filter(|e| !json_only || e.path().extension().is_some_and(|x| x == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let next = count(&out, true) + count(&out.join("done"), true) + 1;
+    let p = out.join(format!("{next:08}.json"));
+    if p.exists() {
+        return Err(WorkError::Io(
+            "the outbox numbering is not consistent".into(),
+        ));
+    }
+    write_new(&p, pending.to_string().as_bytes())
+        .map_err(|_| WorkError::Io("cannot write the outbox".into()))
+}
+
+fn pending_files(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir.join("outbox"))
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Append one checked pending event (work block, handle, time) to the work ledger. A store that cannot be opened or written gives
+/// `Queued`.
+fn append_pending(dir: &Path, v: &Value) -> Result<(), WorkError> {
+    let malformed = || WorkError::Io("an outbox entry is malformed".into());
+    let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    let key_id = entropa_approvals::key_id(&probe.pubkey_hex());
+    let meta = work_from_json(&v["work"]).ok_or_else(malformed)?;
+    let handle = v["handle"]
+        .as_str()
+        .and_then(Handle::parse)
+        .ok_or_else(malformed)?;
+    let ts = v["ts"].as_u64().ok_or_else(malformed)?;
+    let fields = work_fields(meta, handle, &key_id, ts).map_err(|_| malformed())?;
+    match append_v2(dir, WORK, &probe, &fields) {
+        Ok(_) => Ok(()),
+        Err(NodeError::Store(StoreStage::Open | StoreStage::Append, _)) => Err(WorkError::Queued),
+        Err(e) => Err(WorkError::Io(e.to_string())),
+    }
 }
 
 /// The number of events waiting in the outbox.
-pub fn outbox_pending(_dir: &Path) -> usize {
-    0
+pub fn outbox_pending(dir: &Path) -> usize {
+    pending_files(dir).len()
 }
 
-/// Append every event waiting in the outbox, in order; returns how many were appended.
-pub fn replay_outbox(_dir: &Path, _now: u64) -> Result<usize, WorkError> {
-    Err(WorkError::Refused("not_implemented"))
+/// Append every event waiting in the outbox, in order; returns how many were appended. An event is moved to `outbox/done/` only after
+/// its record and checkpoint are written; a failed append leaves it (and every later one) waiting.
+pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
+    let mut n = 0;
+    for p in pending_files(dir) {
+        let text = std::fs::read_to_string(&p)
+            .map_err(|_| WorkError::Io("cannot read the outbox".into()))?;
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|_| WorkError::Io("an outbox entry is malformed".into()))?;
+        append_pending(dir, &v)?;
+        let to = dir
+            .join("outbox/done")
+            .join(p.file_name().unwrap_or_default());
+        std::fs::rename(&p, &to)
+            .map_err(|_| WorkError::Io("cannot move an outbox entry to done".into()))?;
+        n += 1;
+    }
+    Ok(n)
 }
 
-/// Re-read the work ledger and check every signature: `OK records=N checkpoints=M root=R`.
-pub fn verify_work(_dir: &Path) -> Res<String> {
-    Err(GateError::NotImplemented)
+fn node_pub(dir: &Path) -> Res<String> {
+    match std::fs::read_to_string(dir.join("node.pub")) {
+        Ok(s) => Ok(s.trim().to_string()),
+        Err(_) => io("no node public key (node.pub)"),
+    }
+}
+fn ledger_root(store: &FileStore, size: usize) -> Option<String> {
+    let mut leaves = Vec::with_capacity(size);
+    for i in 0..size {
+        leaves.push(leaf_hash(&store.record(i)?));
+    }
+    if leaves.is_empty() {
+        return Some(String::new());
+    }
+    merkle_root(&leaves).map(hex::encode)
+}
+
+/// Re-read the work ledger and check every record and checkpoint signature and every checkpoint against the records:
+/// `OK records=N checkpoints=M root=R`.
+pub fn verify_work(dir: &Path) -> Res<String> {
+    let pubkey = node_pub(dir)?;
+    let line =
+        verify_ledger(dir, WORK, |k| k == Kind::WorkEvent, &pubkey).map_err(|e| match e {
+            NodeError::Store(StoreStage::Open, _) => GateError::Verify(
+                "the ledger does not match its checkpoints or is malformed".into(),
+            ),
+            NodeError::Verify(m) => GateError::Verify(m),
+            other => GateError::Io(other.to_string()),
+        })?;
+    let root = match FileStore::open_read_only(&dir.join(WORK)) {
+        Ok(s) => ledger_root(&s, s.len()).unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    Ok(format!("{line} root={root}"))
 }
 
 /// Verify the work ledger and check that its first `size` records still have the Merkle root `root_hex` (the ledger extends the one
 /// verified before).
-pub fn verify_extends(_dir: &Path, _size: u64, _root_hex: &str) -> Res<String> {
-    Err(GateError::NotImplemented)
+pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
+    let line = verify_work(dir)?;
+    let store = FileStore::open_read_only(&dir.join(WORK))
+        .map_err(|_| GateError::Verify("the ledger does not open".into()))?;
+    let size = usize::try_from(size).map_err(|_| GateError::Verify("size".into()))?;
+    if size == 0 || size > store.len() {
+        return Err(GateError::Verify(
+            "the ledger is shorter than the one verified before".into(),
+        ));
+    }
+    match ledger_root(&store, size) {
+        Some(r) if r == root_hex => Ok(format!("{line} extends={size}")),
+        _ => Err(GateError::Verify(
+            "the ledger does not extend the one verified before".into(),
+        )),
+    }
 }
 
 /// The work records, in ledger order, after a full verification.
-pub fn read_work(_dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
-    Err(GateError::NotImplemented)
+pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
+    verify_work(dir)?;
+    let Ok(store) = FileStore::open_read_only(&dir.join(WORK)) else {
+        return Ok(vec![]);
+    };
+    let undecodable = || GateError::Verify("undecodable".into());
+    let mut out = Vec::new();
+    for i in 0..store.len() {
+        let rec = store.record(i).ok_or_else(undecodable)?;
+        let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
+        let ev = decode_event(&payload).map_err(|_| undecodable())?;
+        let w = ev.fields.work.ok_or_else(undecodable)?;
+        out.push((ev.fields.handle, w));
+    }
+    Ok(out)
 }
 
-/// Copy what a verifier needs (both ledgers and the public keys) to `out`; never a private key.
-pub fn export_work(_dir: &Path, _out: &Path) -> Res<()> {
-    Err(GateError::NotImplemented)
+/// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
+pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
+    let fail = || GateError::Io("cannot write the export".into());
+    std::fs::create_dir_all(out).map_err(|_| fail())?;
+    for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
+        if dir.join(f).exists() {
+            std::fs::copy(dir.join(f), out.join(f)).map_err(|_| fail())?;
+        }
+    }
+    for sub in [WORK, APPROVALS] {
+        let from = dir.join(sub);
+        if !from.is_dir() {
+            continue;
+        }
+        std::fs::create_dir_all(out.join(sub)).map_err(|_| fail())?;
+        for f in ["records.log", "checkpoints.log", "witnesses.log"] {
+            if from.join(f).exists() {
+                std::fs::copy(from.join(f), out.join(sub).join(f)).map_err(|_| fail())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn role_str(r: Role) -> &'static str {
+    match r {
+        Role::Human => "human",
+        Role::Ai => "ai",
+        Role::Service => "service",
+    }
+}
+fn role_parse(s: &str) -> Option<Role> {
+    match s {
+        "human" => Some(Role::Human),
+        "ai" => Some(Role::Ai),
+        "service" => Some(Role::Service),
+        _ => None,
+    }
 }
 
 /// Set the approvals directory (who may request, approve or attest).
-pub fn set_directory(_dir: &Path, _directory: &Directory) -> Res<()> {
-    Err(GateError::NotImplemented)
+pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
+    let actors: Vec<Value> = directory
+        .actors
+        .iter()
+        .map(|(id, a)| {
+            json!({"key_id": id, "pubkey": a.pubkey_hex, "role": role_str(a.role),
+                "may_approve": a.may_approve.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+                "may_attest_for": a.may_attest_for, "revoked_at": a.revoked_at})
+        })
+        .collect();
+    write_new(
+        &dir.join("approvals-directory.json"),
+        json!({ "actors": actors }).to_string().as_bytes(),
+    )
+}
+fn load_directory(dir: &Path) -> Option<Directory> {
+    let text = std::fs::read_to_string(dir.join("approvals-directory.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let mut d = Directory::new();
+    for a in v["actors"].as_array()? {
+        let actor = Actor {
+            pubkey_hex: a["pubkey"].as_str()?.to_string(),
+            role: role_parse(a["role"].as_str()?)?,
+            may_approve: a["may_approve"]
+                .as_array()?
+                .iter()
+                .map(|c| c.as_str().and_then(ActionClass::parse))
+                .collect::<Option<Vec<_>>>()?,
+            may_attest_for: a["may_attest_for"]
+                .as_array()?
+                .iter()
+                .map(|c| c.as_str().map(String::from))
+                .collect::<Option<Vec<_>>>()?,
+            revoked_at: a["revoked_at"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok()),
+        };
+        d.actors.insert(a["key_id"].as_str()?.to_string(), actor);
+    }
+    Some(d)
 }
 
-/// Record one signed approval event (request, approve, deny, consume), checked against the directory and the earlier events first.
-pub fn record_approval(_dir: &Path, _signed_event: &str, _now: u64) -> Result<u64, WorkError> {
-    Err(WorkError::Refused("not_implemented"))
+/// The approvals ledger as an in-memory log (records as stored), after its checkpoints are checked under the node key.
+fn approvals_log(dir: &Path) -> Res<TransparencyLog> {
+    let mut log = TransparencyLog::new();
+    let sub = dir.join(APPROVALS);
+    if !sub.is_dir() {
+        return Ok(log);
+    }
+    let pubkey = node_pub(dir)?;
+    let store = FileStore::open_read_only(&sub).map_err(|_| {
+        GateError::Verify(
+            "the approvals ledger does not match its checkpoints or is malformed".into(),
+        )
+    })?;
+    for cp in store.any_checkpoints() {
+        let ok = match &cp {
+            entropa_core::anchor::AnyCheckpoint::V1(c) => c.verify_signature(&pubkey),
+            entropa_core::anchor::AnyCheckpoint::V2(c) => c.verify_signature(&pubkey),
+        };
+        if !ok {
+            return Err(GateError::Verify(
+                "an approvals checkpoint does not verify".into(),
+            ));
+        }
+    }
+    if store.checkpoints().last().map_or(0, |c| c.size) != store.len() {
+        return Err(GateError::Verify(
+            "the last approvals checkpoint does not cover every record".into(),
+        ));
+    }
+    for i in 0..store.len() {
+        log.append(
+            &store
+                .record(i)
+                .ok_or_else(|| GateError::Verify("record missing".into()))?,
+        );
+    }
+    Ok(log)
+}
+
+fn reject_code(r: RejectReason) -> &'static str {
+    match r {
+        RejectReason::Malformed => "bad_event",
+        RejectReason::UnknownActor => "unknown_actor",
+        RejectReason::RevokedKey => "revoked",
+        RejectReason::BadSignature => "bad_signature",
+        RejectReason::NotAllowedApprover => "not_allowed_approver",
+        RejectReason::SelfApproval => "self_approval",
+        RejectReason::NoSuchRequest => "no_such_request",
+        RejectReason::Expired => "expired",
+        RejectReason::Superseded => "superseded",
+        RejectReason::FutureTimestamp => "clock_ahead",
+        RejectReason::AttestationNotPermitted => "attestation_not_permitted",
+        RejectReason::BadConsume => "bad_consume",
+    }
+}
+
+/// Record one signed approval event (request, approve, deny, consume), checked first: the event replays without rejection after the
+/// events already recorded, under the current directory, and an approval or denial on a keyless human's word is for a class in
+/// [`ATTESTED_CLASSES`].
+pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, WorkError> {
+    const BAD: WorkError = WorkError::Refused("bad_event");
+    if signed_event.len() > MAX_WORK_REQUEST {
+        return Err(BAD);
+    }
+    let e = decode_approval(signed_event.trim()).map_err(|_| BAD)?;
+    let directory = load_directory(dir).ok_or(WorkError::Refused("not_configured"))?;
+    let mut log = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    let attested = matches!(
+        &e.event.body,
+        Body::Approve {
+            on_behalf_of: Some(_),
+            ..
+        } | Body::Deny {
+            on_behalf_of: Some(_),
+            ..
+        }
+    );
+    if attested {
+        let class = (0..log.len())
+            .filter_map(|i| log.record(i))
+            .filter_map(|r| decode_record(r).ok())
+            .filter_map(|(p, _)| decode_approval(&p).ok())
+            .find_map(|s| match s.event.body {
+                Body::Request { action_class, .. } if s.event.request_id == e.event.request_id => {
+                    Some(action_class)
+                }
+                _ => None,
+            });
+        if !class.is_some_and(|c| ATTESTED_CLASSES.contains(&c)) {
+            return Err(WorkError::Refused("attestation_not_permitted"));
+        }
+    }
+    let index = append_event(&mut log, &e).map_err(|_| BAD)?;
+    let state = replay(&log, &directory, now);
+    if let Some(r) = state.rejected.iter().find(|r| r.index == index) {
+        return Err(WorkError::Refused(reject_code(r.reason)));
+    }
+    let record = log
+        .record(index)
+        .ok_or_else(|| WorkError::Io("the record was not built".into()))?
+        .to_vec();
+    let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    let r = append_record_v2(dir, APPROVALS, &probe, &record, now).map_err(|e| match e {
+        NodeError::Store(StoreStage::Open | StoreStage::Append, _) => WorkError::Queued,
+        other => WorkError::Io(other.to_string()),
+    })?;
+    Ok(r.index)
 }
 
 /// Replay the approvals ledger under the current directory.
-pub fn approvals_state(_dir: &Path, _now: u64) -> Res<State> {
-    Err(GateError::NotImplemented)
+pub fn approvals_state(dir: &Path, now: u64) -> Res<State> {
+    let directory =
+        load_directory(dir).ok_or_else(|| GateError::Invalid("no approvals directory".into()))?;
+    Ok(replay(&approvals_log(dir)?, &directory, now))
 }
 
-/// The recorded approval events, in ledger order, after a full verification of the approvals ledger.
-pub fn read_approvals(_dir: &Path) -> Res<Vec<SignedEvent>> {
-    Err(GateError::NotImplemented)
+/// The recorded approval events, in ledger order, after the approvals ledger's checkpoints are checked.
+pub fn read_approvals(dir: &Path) -> Res<Vec<SignedEvent>> {
+    let log = approvals_log(dir)?;
+    let undecodable = || GateError::Verify("undecodable".into());
+    let mut out = Vec::new();
+    for i in 0..log.len() {
+        let (p, _) =
+            decode_record(log.record(i).ok_or_else(undecodable)?).map_err(|_| undecodable())?;
+        out.push(decode_approval(&p).map_err(|_| undecodable())?);
+    }
+    Ok(out)
 }

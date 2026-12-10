@@ -302,6 +302,20 @@ pub fn append_v2(
     .map_err(|e| NodeError::Io(format!("{e:?}")))?;
     let record = encode_record(&payload, Some(label))
         .map_err(|_| NodeError::Invalid("record too large".into()))?;
+    let mut r = append_record_v2(dir, sub, signer, &record, fields.ts)?;
+    r.subject_hash = fields.subject_hash.clone();
+    Ok(r)
+}
+
+/// Append one already encoded record to the ledger `dir/sub` with a signed v2 checkpoint (see [`append_v2`]); the receipt's subject
+/// hash is empty.
+pub fn append_record_v2(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    record: &[u8],
+    ts: u64,
+) -> Result<Receipt, NodeError> {
     let mut store = FileStore::open(&dir.join(sub))
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
     let mut leaves = Vec::with_capacity(store.len() + 1);
@@ -310,7 +324,7 @@ pub fn append_v2(
             NodeError::Io("store changed while reading".into())
         })?));
     }
-    leaves.push(leaf_hash(&record));
+    leaves.push(leaf_hash(record));
     let root = merkle_root(&leaves).ok_or_else(|| NodeError::Io("empty tree".into()))?;
     let (counter, prev, last_time) = match store.any_checkpoints().last() {
         Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
@@ -323,18 +337,18 @@ pub fn append_v2(
         &prev,
         &root,
         leaves.len(),
-        fields.ts.max(last_time),
+        ts.max(last_time),
     )
     .map_err(|e| NodeError::Io(e.to_string()))?;
     let index = store
-        .append(&record)
+        .append(record)
         .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
     store
         .put_checkpoint_v2(&cp)
         .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
     Ok(Receipt {
         index: index as u64,
-        subject_hash: fields.subject_hash.clone(),
+        subject_hash: String::new(),
         size: cp.size as u64,
         root: hex::encode(cp.root),
     })
