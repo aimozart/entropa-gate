@@ -470,41 +470,48 @@ fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), 
         std::process::id()
     ));
     private_dir(&tmp)?;
-    let copy = |rel: &Path, mode: u32| -> Result<(), PackError> {
+    // every file is copied from the bytes that are hashed here, and must hash to its verified entry: a source that changes after
+    // the verify above is caught while copying, never after the copy is in place
+    let copy = |rel: &Path, mode: u32, want: Option<&str>| -> Result<Vec<u8>, PackError> {
         let to = tmp.join(rel);
         if let Some(d) = to.parent() {
             private_dir(d)?;
         }
         let bytes = std::fs::read(src.join(rel)).map_err(|_| PackError::Io)?;
-        new_file(&to, &bytes, mode)
+        if want.is_some_and(|w| hex::encode(Sha256::digest(&bytes)) != w) {
+            return Err(PackError::HashMismatch);
+        }
+        new_file(&to, &bytes, mode)?;
+        Ok(bytes)
     };
-    copy(Path::new("manifest.json"), 0o600)?;
-    copy(Path::new("manifest.sig"), 0o600)?;
-    copy(&p.program, 0o700)?;
-    let attributions: Vec<PathBuf> = {
-        // the attribution paths are in the manifest only; read them back from the verified source manifest
-        let bytes = std::fs::read(src.join("manifest.json")).map_err(|_| PackError::Io)?;
-        let m: RawManifest = serde_json::from_slice(&bytes).map_err(|_| PackError::BadManifest)?;
-        m.components
-            .iter()
-            .map(|c| PathBuf::from(&c.attribution))
-            .collect()
-    };
+    let manifest = copy(Path::new("manifest.json"), 0o600, Some(&p.manifest_sha256))?;
+    copy(Path::new("manifest.sig"), 0o600, None)?;
+    copy(&p.program, 0o700, Some(&p.program_sha256))?;
     for c in &p.components {
-        copy(&c.file, 0o600)?;
+        copy(&c.file, 0o600, Some(&c.sha256))?;
     }
-    for a in &attributions {
-        if std::fs::symlink_metadata(tmp.join(a)).is_err() {
-            copy(a, 0o600)?;
+    // the attribution paths and hashes are in the manifest only: read them from the bytes just checked against the verified hash
+    let m: RawManifest = serde_json::from_slice(&manifest).map_err(|_| PackError::BadManifest)?;
+    for c in &m.components {
+        let a = PathBuf::from(&c.attribution);
+        if std::fs::symlink_metadata(tmp.join(&a)).is_err() {
+            copy(&a, 0o600, Some(&c.attribution_sha256))?;
         }
     }
-    // the rename fails if another install made the version directory meanwhile: nothing is overwritten
-    std::fs::rename(&tmp, &dest).map_err(|_| PackError::VersionConflict)?;
-    let installed = verify(&dest, key_hex)?;
+    // the copy is verified BEFORE it takes the version name; a copy that does not verify stays under its .incoming name
+    let installed = verify(&tmp, key_hex)?;
     if installed.manifest_sha256 != p.manifest_sha256 {
         return Err(PackError::HashMismatch);
     }
-    Ok((installed, true))
+    // the rename fails if another install made the version directory meanwhile: nothing is overwritten
+    std::fs::rename(&tmp, &dest).map_err(|_| PackError::VersionConflict)?;
+    Ok((
+        Pack {
+            dir: dest,
+            ..installed
+        },
+        true,
+    ))
 }
 
 /// The node's pack directories `data/packs`, `data/packs/<name>` and `data/packs/<name>/<version>`: each one that exists must be a
