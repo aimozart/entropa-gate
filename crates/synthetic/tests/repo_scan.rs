@@ -340,6 +340,22 @@ fn parse_allowlist(text: &str) -> Result<Allowed, String> {
     Ok(Allowed { exact, prefixes })
 }
 
+/// A file's key in the allowlist: its path relative to the repository root with '/' between parts on every platform (Windows
+/// gives '\\'), so an allowlist path matches the same file everywhere.
+fn rel_key(rel: &str) -> String {
+    rel.replace('\\', "/")
+}
+
+/// Whether a card-shaped number found in the file keyed `rel` is allowed: listed exactly, or under a listed digit prefix in a
+/// listed path.
+fn card_allowed(allowed: &Allowed, d: &str, rel: &str) -> bool {
+    allowed.exact.iter().any(|e| e == d)
+        || allowed
+            .prefixes
+            .iter()
+            .any(|(p, path)| d.starts_with(p.as_str()) && rel.starts_with(path.as_str()))
+}
+
 fn mask(d: &str) -> String {
     format!("{}…({} digits)", &d[..2], d.len())
 }
@@ -355,18 +371,10 @@ fn t5_every_luhn_valid_card_shaped_number_in_the_repository_is_on_the_allowlist_
         if f.starts_with(root().join("docs/archive")) {
             continue;
         }
-        let rel = f
-            .strip_prefix(root())
-            .unwrap()
-            .to_string_lossy()
-            .to_string();
+        let rel = rel_key(&f.strip_prefix(root()).unwrap().to_string_lossy());
         if let Ok(text) = std::fs::read_to_string(&f) {
             for d in card_shaped(&text) {
-                let ok = allowed.exact.contains(&d)
-                    || allowed.prefixes.iter().any(|(p, path)| {
-                        d.starts_with(p.as_str()) && rel.starts_with(path.as_str())
-                    });
-                if !ok {
+                if !card_allowed(&allowed, &d, &rel) {
                     *found.entry(format!("{rel}: {}", mask(&d))).or_default() += 1;
                 }
             }
