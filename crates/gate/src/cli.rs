@@ -244,7 +244,7 @@ fn work_cmd(
         Some("configure") => Spec {
             once: &["--dir", "--issuer", "--audience"],
             many: &["--subject"],
-            flags: &[],
+            flags: &["--replace"],
         },
         Some("revocations" | "directory") => Spec {
             once: &["--dir", "--file"],
@@ -324,7 +324,13 @@ fn work_cmd(
             }
             std::fs::read_to_string(&issuer)
                 .map_err(|_| GateError::Io("cannot read the issuer key".into()))
-                .and_then(|k| work::configure(&dir, k.trim(), &audience, &subjects))
+                .and_then(|k| {
+                    if o.flag("--replace") {
+                        work::configure_replace(&dir, k.trim(), &audience, &subjects)
+                    } else {
+                        work::configure(&dir, k.trim(), &audience, &subjects)
+                    }
+                })
                 .map(|()| "configured".to_string())
         }
         "revocations" => {
