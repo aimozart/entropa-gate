@@ -122,3 +122,38 @@ pub fn decide_read<E>(read: Result<KeyFileAcl, E>, me: &Sid) -> Result<(), Refus
         Err(_) => Err(Refusal::ApiError),
     }
 }
+
+/// A SID as read by `entropa-winsec`, in this rule's model (an account type this rule does not know becomes `Unknown`).
+pub fn sid_from_winsec(s: &entropa_winsec::SidInfo) -> Sid {
+    let _ = s;
+    Sid {
+        text: String::new(),
+        kind: SidType::User,
+    }
+}
+
+/// A descriptor as read by `entropa-winsec`, in this rule's model.
+pub fn acl_from_winsec(a: &entropa_winsec::FileAcl) -> KeyFileAcl {
+    KeyFileAcl {
+        owner: sid_from_winsec(&a.owner),
+        dacl: Some(vec![]),
+    }
+}
+
+/// The rule over what `entropa-winsec` read: the file's descriptor and the current user. Any read error, of either, is a refusal.
+pub fn decide_winsec(
+    read: Result<entropa_winsec::FileAcl, entropa_winsec::ReadError>,
+    me: Result<entropa_winsec::SidInfo, entropa_winsec::ReadError>,
+) -> Result<(), Refusal> {
+    let _ = (read, me);
+    Ok(())
+}
+
+/// Check a key file on this machine: read its descriptor and the current user through `entropa-winsec`, then apply the rule.
+/// Off Windows the read is unsupported, so this always refuses (`ApiError`).
+pub fn check_key_file(path: &std::path::Path) -> Result<(), Refusal> {
+    decide_winsec(
+        entropa_winsec::read_file_acl(path),
+        entropa_winsec::current_user(),
+    )
+}

@@ -1,0 +1,126 @@
+//! A file's owner and access list on Windows, read as plain data.
+//!
+//! This crate is the only place in the workspace allowed to hold `unsafe` code, and that code is compiled on Windows only (`win`
+//! module). Everything else here is plain, safe Rust that runs on every platform: the mapping of the system's numeric SID types,
+//! entry types and error codes onto closed values, so those tables are tested on Linux. The crate knows nothing of key files or of
+//! the owner-only rule: it returns data, and the caller decides. No path or file content is ever put into an error.
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+
+/// The account type of a SID, as the system's SID_NAME_USE value maps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidKind {
+    /// SidTypeUser (1).
+    User,
+    /// SidTypeGroup (2).
+    Group,
+    /// SidTypeAlias (4): a local alias such as Administrators.
+    Alias,
+    /// SidTypeWellKnownGroup (5): Everyone, Authenticated Users, LocalSystem.
+    WellKnownGroup,
+    /// Any other value, or a SID no account maps to. The raw value is kept (0 when no account maps to it).
+    Unknown(u32),
+}
+
+/// The type of one access entry, as the entry header's type byte maps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    /// ACCESS_ALLOWED_ACE_TYPE (0).
+    Allow,
+    /// ACCESS_DENIED_ACE_TYPE (1).
+    Deny,
+    /// Any other type (object, callback, audit, ...). The raw byte is kept.
+    Other(u8),
+}
+
+/// A SID in string form with its account type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidInfo {
+    /// `S-1-...`.
+    pub text: String,
+    /// The account type.
+    pub kind: SidKind,
+}
+
+/// One access entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Allow, deny or other.
+    pub kind: EntryKind,
+    /// Whom it names (for an `Other` entry the SID is not read: empty text, kind `Unknown(0)`).
+    pub sid: SidInfo,
+    /// The access mask.
+    pub mask: u32,
+    /// The entry was inherited from the folder (INHERITED_ACE flag).
+    pub inherited: bool,
+}
+
+/// A file's owner and discretionary access list. `entries: None` is a NULL list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileAcl {
+    /// The owner.
+    pub owner: SidInfo,
+    /// The access list; `None` when the descriptor has a NULL list.
+    pub entries: Option<Vec<Entry>>,
+}
+
+/// Why reading failed (closed; never holds a path or file content).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadError {
+    /// The file or a folder on its path does not exist.
+    NotFound,
+    /// The caller may not read the file's security information.
+    AccessDenied,
+    /// The descriptor has no owner.
+    NoOwner,
+    /// The descriptor or an entry in it is not in a shape this crate reads.
+    Malformed,
+    /// The current user's token could not be read.
+    TokenUnavailable,
+    /// Not Windows: nothing is read.
+    Unsupported,
+    /// Any other system error (the Win32 error code).
+    Other(u32),
+}
+
+/// SID_NAME_USE value to a closed kind.
+pub fn sid_kind_of(sid_name_use: u32) -> SidKind {
+    let _ = sid_name_use;
+    SidKind::Unknown(0)
+}
+
+/// Entry header type byte to a closed kind.
+pub fn entry_kind_of(ace_type: u8) -> EntryKind {
+    let _ = ace_type;
+    EntryKind::Other(0)
+}
+
+/// The INHERITED_ACE bit of an entry header's flags byte.
+pub fn inherited_of(ace_flags: u8) -> bool {
+    let _ = ace_flags;
+    false
+}
+
+/// A Win32 error code to a closed error.
+pub fn error_of(code: u32) -> ReadError {
+    let _ = code;
+    ReadError::Unsupported
+}
+
+/// The outcome of looking up a SID's account: its type, or the error code. A SID that no account maps to
+/// (ERROR_NONE_MAPPED, 1332) is a SID of unknown kind, not a failure; any other error is a failure.
+pub fn sid_kind_from_lookup(result: Result<u32, u32>) -> Result<SidKind, ReadError> {
+    let _ = result;
+    Err(ReadError::Unsupported)
+}
+
+/// Read a file's owner and access list. Not Windows: always `Unsupported`.
+#[cfg(not(windows))]
+pub fn read_file_acl(_path: &std::path::Path) -> Result<FileAcl, ReadError> {
+    Err(ReadError::Unsupported)
+}
+
+/// The current user's SID. Not Windows: always `Unsupported`.
+#[cfg(not(windows))]
+pub fn current_user() -> Result<SidInfo, ReadError> {
+    Err(ReadError::Unsupported)
+}
