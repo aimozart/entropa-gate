@@ -1,4 +1,5 @@
-# Windows and macOS: a small slice first (entropa-winsec, entropa-core, entropa-gate, entropa-tokens, entropa-tiers, entropa-egress), to prove what builds and passes off Linux.
+# Windows and macOS: a slice (entropa-winsec, entropa-core, entropa-gate, entropa-tokens, entropa-tiers, entropa-egress), to prove what builds
+# and passes off Linux, in three groups per platform so each job fits its time limit.
 # Separate from ci.yml on purpose: ci.yml runs every check inside the Linux dev image; these runners call cargo directly.
 # ENTROPA_REQUIRE_TOOLS is "0" here only: a test whose external tool is missing prints "SKIPPED <test>: ..." instead of failing,
 # and the last step fails the job on any skip that is not in scripts/ci/platform-skips.txt for that platform, with its reason.
@@ -17,10 +18,29 @@ env:
   AT3_CASES: "2000"
   EG1_CASES: "2000"
   H13_CASES: "2000"
+  # the heavy suites at the main workflow's pull-request sizes (they print "reduced counts: ... not a result"); full sizes stay in
+  # ci.yml's nightly job on Linux
+  AT_BATTERY_PER_CLASS: "30"
+  INCREMENTAL_BIG_APPENDS: "300"
+  HARDENING_CASES: "20000"
+  TRY_CONTRACT_CALLS: "2000"
 jobs:
   windows:
+    name: windows (${{ matrix.name }})
     runs-on: windows-latest
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core-gate-winsec
+            packages: "-p entropa-winsec -p entropa-core -p entropa-gate"
+          - name: tokens-egress
+            packages: "-p entropa-tokens -p entropa-egress"
+          - name: tiers
+            packages: "-p entropa-tiers"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers about 150 s, core-gate-winsec about 50 s; Windows ran at3_battery 2.8x slower.
+    # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
+    timeout-minutes: 90
     env:
       ENTROPA_REQUIRE_TOOLS: "0"
     defaults:
@@ -39,21 +59,34 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: platforms-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: platforms-windows-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: build
-        run: cargo build --locked -p entropa-winsec -p entropa-core -p entropa-gate -p entropa-tokens -p entropa-tiers -p entropa-egress
+        run: cargo build --locked ${{ matrix.packages }}
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
-          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate -p entropa-tokens -p entropa-tiers -p entropa-egress --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked ${{ matrix.packages }} --no-fail-fast -- --nocapture 2>&1 | tee test.log
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips windows test.log
   macos:
+    name: macos (${{ matrix.name }})
     runs-on: macos-latest
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core-gate-winsec
+            packages: "-p entropa-winsec -p entropa-core -p entropa-gate"
+          - name: tokens-egress
+            packages: "-p entropa-tokens -p entropa-egress"
+          - name: tiers
+            packages: "-p entropa-tiers"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers about 150 s, core-gate-winsec about 50 s; Windows ran at3_battery 2.8x slower.
+    # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
+    timeout-minutes: 90
     env:
       ENTROPA_REQUIRE_TOOLS: "0"
     defaults:
@@ -69,15 +102,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: platforms-macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: platforms-macos-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: build
-        run: cargo build --locked -p entropa-winsec -p entropa-core -p entropa-gate -p entropa-tokens -p entropa-tiers -p entropa-egress
+        run: cargo build --locked ${{ matrix.packages }}
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
-          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate -p entropa-tokens -p entropa-tiers -p entropa-egress --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked ${{ matrix.packages }} --no-fail-fast -- --nocapture 2>&1 | tee test.log
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips macos test.log
