@@ -90,6 +90,11 @@ jobs:
           npm run build
       - name: build
         run: cargo build --locked ${{ matrix.packages }}
+      # release's SBOM tests (s2, s3) read `cargo metadata --offline` for the whole workspace on Linux's target list
+      # reason: this group's build fetches only its own crates, so every locked package is downloaded first (Cargo.lock only)
+      - name: fetch every locked package (mockview-release group only)
+        if: matrix.name == 'mockview-release'
+        run: cargo fetch --locked
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
@@ -157,6 +162,11 @@ jobs:
           npm run build
       - name: build
         run: cargo build --locked ${{ matrix.packages }}
+      # release's SBOM tests (s2, s3) read `cargo metadata --offline` for the whole workspace on Linux's target list
+      # reason: this group's build fetches only its own crates, so every locked package is downloaded first (Cargo.lock only)
+      - name: fetch every locked package (mockview-release group only)
+        if: matrix.name == 'mockview-release'
+        run: cargo fetch --locked
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
