@@ -85,13 +85,40 @@ pub struct WorkReceipt {
 fn io<T>(m: &str) -> Res<T> {
     Err(GateError::Io(m.to_string()))
 }
-fn write_new(p: &Path, bytes: &[u8]) -> Res<()> {
+/// Write `dir/name` (owner-only on Unix) by replacing it whole: the bytes go to a new temporary file in the same directory, an
+/// existing file is first kept as `name.prev-N` (a second link to it, so the file in force never goes missing), and the temporary
+/// file is then renamed over the name. Any failure leaves the file in force as it was. Nothing is deleted.
+fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
     use std::io::Write;
-    let mut f =
-        std::fs::File::create(p).map_err(|_| GateError::Io("cannot write a file".into()))?;
+    let fail = || GateError::Io("cannot write a file".into());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = dir.join(format!(".{name}.tmp-{}-{nanos}", std::process::id()));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(&tmp).map_err(|_| fail())?;
     f.write_all(bytes)
         .and_then(|()| f.sync_all())
-        .map_err(|_| GateError::Io("cannot write a file".into()))
+        .map_err(|_| fail())?;
+    drop(f);
+    let target = dir.join(name);
+    if std::fs::symlink_metadata(&target).is_ok() {
+        let mut n = 1u32;
+        loop {
+            match std::fs::hard_link(&target, dir.join(format!("{name}.prev-{n}"))) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100_000 => n += 1,
+                Err(_) => return Err(fail()),
+            }
+        }
+    }
+    std::fs::rename(&tmp, &target).map_err(|_| fail())
 }
 fn short_name(s: &str) -> bool {
     !s.is_empty()
@@ -102,8 +129,36 @@ fn short_name(s: &str) -> bool {
 }
 
 /// Set the node's trust for work records: the token issuer's public key, the audience tokens must name, and the subjects that may
-/// write with the public handle each one writes as. Also writes the node's public key (`node.pub`) for verifiers.
+/// write with the public handle each one writes as. Also writes the node's public key (`node.pub`) for verifiers. A node that is
+/// already configured is refused: replacing its trust is [`configure_replace`], never silent.
 pub fn configure(
+    dir: &Path,
+    issuer_pubkey_hex: &str,
+    audience: &str,
+    subjects: &[(&str, Handle)],
+) -> Res<()> {
+    if ["work-trust.json", "node.pub"]
+        .iter()
+        .any(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
+    {
+        return Err(GateError::Invalid(
+            "already configured: replacing the trust needs --replace".into(),
+        ));
+    }
+    write_trust(dir, issuer_pubkey_hex, audience, subjects)
+}
+
+/// [`configure`] on purpose over an existing trust: the previous files are kept as `work-trust.json.prev-N` and `node.pub.prev-N`.
+pub fn configure_replace(
+    dir: &Path,
+    issuer_pubkey_hex: &str,
+    audience: &str,
+    subjects: &[(&str, Handle)],
+) -> Res<()> {
+    write_trust(dir, issuer_pubkey_hex, audience, subjects)
+}
+
+fn write_trust(
     dir: &Path,
     issuer_pubkey_hex: &str,
     audience: &str,
@@ -121,13 +176,14 @@ pub fn configure(
         s.insert((*name).to_string(), json!(h.as_str()));
     }
     let v = json!({"issuer": issuer_pubkey_hex, "audience": audience, "subjects": s});
-    write_new(&dir.join("work-trust.json"), v.to_string().as_bytes())?;
-    write_new(&dir.join("node.pub"), probe.pubkey_hex().as_bytes())
+    replace_file(dir, "work-trust.json", v.to_string().as_bytes())?;
+    replace_file(dir, "node.pub", probe.pubkey_hex().as_bytes())
 }
 
-/// Store the issuer's signed revocation list (the node refuses every token without a current one).
+/// Store the issuer's signed revocation list (the node refuses every token without a current one). A newer list replaces the one in
+/// force, which is kept as `work-revocations.bin.prev-N`; the list in force is never missing or partly written.
 pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
-    write_new(&dir.join("work-revocations.bin"), list)
+    replace_file(dir, "work-revocations.bin", list)
 }
 
 struct NodeTrust {
@@ -681,7 +737,7 @@ fn role_parse(s: &str) -> Option<Role> {
     }
 }
 
-/// Set the approvals directory (who may request, approve or attest).
+/// Set the approvals directory (who may request, approve or attest). The previous one is kept as `approvals-directory.json.prev-N`.
 pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
     let actors: Vec<Value> = directory
         .actors
@@ -692,8 +748,9 @@ pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
                 "may_attest_for": a.may_attest_for, "revoked_at": a.revoked_at})
         })
         .collect();
-    write_new(
-        &dir.join("approvals-directory.json"),
+    replace_file(
+        dir,
+        "approvals-directory.json",
         json!({ "actors": actors }).to_string().as_bytes(),
     )
 }
