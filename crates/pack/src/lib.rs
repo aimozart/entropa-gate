@@ -509,18 +509,6 @@ fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), 
 /// Every installed pack (sorted by name and version): name, version, and the result of a fresh verify of the installed copy.
 /// Entries whose names start with '.' (an install that did not finish) are skipped.
 pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, PackError>)> {
-    let names = |d: &Path| -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(d)
-            .map(|it| {
-                it.filter_map(Result::ok)
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|n| !n.starts_with('.'))
-                    .collect()
-            })
-            .unwrap_or_default();
-        v.sort();
-        v
-    };
     let packs = data.join("packs");
     let mut out = Vec::new();
     for n in names(&packs) {
@@ -532,12 +520,45 @@ pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, Pac
     out
 }
 
-/// Find the installed pack whose manifest hashes to `pinned_manifest_sha256` (the policy's pack pin) and verify it again.
+/// The entries of a directory that are not dot entries and are valid UTF-8, sorted; none when it cannot be read.
+fn names(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(d)
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| !n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Find the installed pack whose manifest hashes to `pinned_manifest_sha256` (the policy's pack pin) and verify it again
+/// ([`load_installed`]). No installed manifest with that hash: `not_installed`. A manifest that is a link is never read.
 pub fn find_installed(
-    _data: &Path,
-    _pinned_manifest_sha256: &str,
-    _key_hex: &str,
+    data: &Path,
+    pinned_manifest_sha256: &str,
+    key_hex: &str,
 ) -> Result<Pack, PackError> {
+    let packs = data.join("packs");
+    for n in names(&packs) {
+        for v in names(&packs.join(&n)) {
+            let m = packs.join(&n).join(&v).join("manifest.json");
+            let plain = std::fs::symlink_metadata(&m)
+                .map(|md| md.file_type().is_file() && md.len() <= MAX_MANIFEST)
+                .unwrap_or(false);
+            if !plain {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&m) else {
+                continue;
+            };
+            if hex::encode(Sha256::digest(&bytes)) == pinned_manifest_sha256 {
+                return load_installed(data, &n, &v, pinned_manifest_sha256, key_hex);
+            }
+        }
+    }
     Err(PackError::NotInstalled)
 }
 
