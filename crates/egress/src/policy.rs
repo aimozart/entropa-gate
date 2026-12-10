@@ -80,6 +80,28 @@ impl Engine {
     }
 }
 
+/// The kind of an embedded detector model: an encoder that scores text, or a judge model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DetectorKind {
+    /// A small encoder (CPU).
+    Encoder,
+    /// A judge model.
+    Judge,
+}
+
+/// The signed pin of one embedded detector model for a tier: the model file must hash to `sha256` or it is not loaded. Advisory only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DetectorPin {
+    /// Lowercase id (a to z, 0 to 9, dash), 1 to 64 characters.
+    pub id: String,
+    /// Encoder or judge.
+    pub kind: DetectorKind,
+    /// The sha256 of the model file, 64 lowercase hex.
+    pub sha256: String,
+    /// The time budget per call in milliseconds, 1 to 10000.
+    pub budget_ms: u32,
+}
+
 /// Why a policy was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyError {
@@ -192,6 +214,51 @@ struct RawTier {
     allow_egress: bool,
     #[serde(default)]
     engine: Option<String>,
+    #[serde(default)]
+    detector: Option<RawPin>,
+    #[serde(default)]
+    output_guard: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPin {
+    id: String,
+    kind: String,
+    sha256: String,
+    budget_ms: u64,
+}
+fn pin_of(r: &RawPin) -> Result<DetectorPin, PolicyError> {
+    let id_ok = !r.id.is_empty()
+        && r.id.len() <= 64
+        && r.id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !id_ok {
+        return bad("detector id");
+    }
+    let kind = match r.kind.as_str() {
+        "encoder" => DetectorKind::Encoder,
+        "judge" => DetectorKind::Judge,
+        _ => return bad("detector kind"),
+    };
+    if r.sha256.len() != 64
+        || !r
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return bad("detector sha256");
+    }
+    let budget_ms = match u32::try_from(r.budget_ms) {
+        Ok(b) if (1..=10_000).contains(&b) => b,
+        _ => return bad("detector budget_ms"),
+    };
+    Ok(DetectorPin {
+        id: r.id.clone(),
+        kind,
+        sha256: r.sha256.clone(),
+        budget_ms,
+    })
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -219,6 +286,43 @@ struct Raw {
     /// Registered names (optional; read as a JSON value so that every malformed list is an invalid policy, not a parse error).
     #[serde(default)]
     names: Option<Value>,
+    /// The output guard's canary registry (optional; read as a JSON value so that every malformed list is an invalid policy).
+    #[serde(default)]
+    canaries: Option<Value>,
+}
+
+/// Most canaries a policy may register.
+pub const MAX_CANARIES: usize = 1_000;
+
+/// The canary registry: 8 to 128 printable ASCII characters each (no spaces or controls), strictly ascending in ASCII byte order, and no
+/// two equal when case is ignored (the output guard matches them case-insensitively).
+fn canaries_of(v: &Option<Value>) -> Result<Vec<String>, PolicyError> {
+    let Some(v) = v else {
+        return Ok(vec![]);
+    };
+    let Some(a) = v.as_array() else {
+        return bad("canaries must be a list");
+    };
+    if a.len() > MAX_CANARIES {
+        return bad("canaries: at most 1,000");
+    }
+    let mut out: Vec<String> = Vec::with_capacity(a.len());
+    for x in a {
+        let Some(c) = x.as_str() else {
+            return bad("canaries: every entry must be a string");
+        };
+        if !(8..=128).contains(&c.len()) || !c.bytes().all(|b| b.is_ascii_graphic()) {
+            return bad("canaries: an entry is not 8 to 128 printable ASCII characters");
+        }
+        if out.last().is_some_and(|prev| prev.as_str() >= c) {
+            return bad("canaries must be in strictly ascending ASCII byte order (no duplicates)");
+        }
+        if out.iter().any(|prev| prev.eq_ignore_ascii_case(c)) {
+            return bad("canaries: two entries differ only in case");
+        }
+        out.push(c.to_string());
+    }
+    Ok(out)
 }
 
 /// Most names a policy may register.
@@ -306,6 +410,9 @@ pub struct Policy {
     egress: BTreeMap<Tier, bool>,
     engines: BTreeMap<Tier, Engine>,
     names: Vec<String>,
+    pins: BTreeMap<Tier, DetectorPin>,
+    canaries: Vec<String>,
+    output_guards: BTreeMap<Tier, bool>,
     cfg: DetectCfg,
 }
 
@@ -388,6 +495,8 @@ impl Policy {
         }
         let mut egress = BTreeMap::new();
         let mut engines = BTreeMap::new();
+        let mut pins = BTreeMap::new();
+        let mut output_guards = BTreeMap::new();
         for (k, t) in &raw.tiers {
             let Ok(tier) = k.parse::<Tier>() else {
                 return bad("tiers");
@@ -402,6 +511,10 @@ impl Policy {
                 };
                 engines.insert(tier, e);
             }
+            if let Some(p) = &t.detector {
+                pins.insert(tier, pin_of(p)?);
+            }
+            output_guards.insert(tier, t.output_guard);
         }
         let mut modes = BTreeMap::new();
         for (k, m) in &raw.detectors {
@@ -432,6 +545,7 @@ impl Policy {
             }
         }
         let names = names_of(&raw.names)?;
+        let canaries = canaries_of(&raw.canaries)?;
         let cfg = DetectCfg {
             terms: raw
                 .terms
@@ -457,6 +571,9 @@ impl Policy {
             egress,
             engines,
             names,
+            pins,
+            canaries,
+            output_guards,
             cfg,
         })
     }
@@ -488,6 +605,14 @@ impl Policy {
     pub fn allows_egress(&self, tier: Tier) -> bool {
         tier != Tier::T0 && self.egress.get(&tier).copied().unwrap_or(false)
     }
+    /// The canary registry for the output guard (empty when the policy has none), in ascending order.
+    pub fn canaries(&self) -> &[String] {
+        &self.canaries
+    }
+    /// Whether this tier runs the output guard (off unless the signed policy turns it on).
+    pub fn output_guard(&self, tier: Tier) -> bool {
+        self.output_guards.get(&tier).copied().unwrap_or(false)
+    }
     /// The registered names (empty when the policy has none), in ascending order.
     pub fn names(&self) -> &[String] {
         &self.names
@@ -495,6 +620,10 @@ impl Policy {
     /// The engine of a tier (default: the detectors only).
     pub fn engine(&self, tier: Tier) -> Engine {
         self.engines.get(&tier).copied().unwrap_or(Engine::Detector)
+    }
+    /// The pinned detector model of a tier, if the signed policy names one.
+    pub fn detector_pin(&self, tier: Tier) -> Option<&DetectorPin> {
+        self.pins.get(&tier)
     }
     /// The detector configuration.
     pub fn detect_cfg(&self) -> &DetectCfg {

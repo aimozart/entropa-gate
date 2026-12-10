@@ -196,10 +196,14 @@ fn reason_for(r: &TierRecord) -> ReasonCode {
     };
     ReasonCode::parse(word).unwrap_or(ReasonCode::GateDenied)
 }
-impl RecordSink for LedgerSink {
-    fn write(&self, r: &TierRecord) -> Result<(), String> {
+impl LedgerSink {
+    fn append(
+        &self,
+        r: &TierRecord,
+        advice: Option<&crate::detector::Advice>,
+    ) -> Result<(), String> {
         let allowed = r.decision == "allowed";
-        let detail = format!(
+        let mut detail = format!(
             "word={};tier={};action={};token={};policy={}",
             if allowed {
                 "allowed"
@@ -211,6 +215,10 @@ impl RecordSink for LedgerSink {
             r.token_hash.as_deref().unwrap_or("none"),
             r.policy_hash
         );
+        if let Some(a) = advice {
+            detail.push(';');
+            detail.push_str(&a.detail());
+        }
         let rec = EvidenceRecord {
             kind: Kind::parse("evidence.policy").ok_or("kind")?,
             label: LabelCode::parse("policy_verdict").ok_or("label")?,
@@ -231,5 +239,14 @@ impl RecordSink for LedgerSink {
         };
         let fields = evidence_fields(&rec).map_err(|e| format!("{e:?}"))?;
         self.ledger.append_event(&fields).map(|_| ())
+    }
+}
+impl RecordSink for LedgerSink {
+    fn write(&self, r: &TierRecord) -> Result<(), String> {
+        self.append(r, None)
+    }
+    /// The advice is committed in the hashed detail of the same signed record.
+    fn write_advised(&self, r: &TierRecord, a: &crate::detector::Advice) -> Result<(), String> {
+        self.append(r, Some(a))
     }
 }
