@@ -1,0 +1,18 @@
+{
+ "counts": {
+  "clean": 300,
+  "families": {
+   "names_registered": 160,
+   "names_unregistered": 80,
+   "no_name": 60
+  }
+ },
+ "files": {
+  "eg_clean_names.jsonl": "f872ee7ae291923398781206a904577b664461960efbf7c59346a126d309cc54",
+  "eg_policy_extra.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "names_dev_registered.txt": "7171c99c14a4112a61b393e8a8b08a12f378213700aded5133c50a0a3100dc7d",
+  "names_dev_unregistered.txt": "9453ec51d93cc5cbb69c8e6afdfbd4ce03bd88163fa0223e4e2f1baec7557c48"
+ },
+ "note": "frozen before the registered-names feature; names only from the two dev lists (split mechanically from the reviewer's candidates); written by the same author as the feature, so its figures are dev numbers",
+ "seed": 20261203
+}

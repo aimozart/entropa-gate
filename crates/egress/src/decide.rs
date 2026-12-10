@@ -965,9 +965,8 @@ fn core(
             .filter(|l| l.join)
             .map(|l| l.text.as_str())
             .collect();
-        if crate::allow::check_free_text(&crate::allow::Vocabulary::base(), &text.join("\n"))
-            .is_err()
-        {
+        let vocab = crate::allow::Vocabulary::base().with_names(policy.names());
+        if crate::allow::check_free_text(&vocab, &text.join("\n")).is_err() {
             return blk(Reason::NotAllowlisted);
         }
     }

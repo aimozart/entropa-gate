@@ -253,6 +253,8 @@ pub struct Vocabulary {
     acronyms: Arc<HashSet<String>>,
     /// The closed contraction table, as `suffix<TAB>stem` (base vocabulary only).
     contractions: Arc<HashSet<String>>,
+    /// Registered names (from a verified policy): accepted only as a whole word or a whole hyphen run, exactly as written.
+    names: HashSet<String>,
 }
 
 impl Vocabulary {
@@ -265,6 +267,7 @@ impl Vocabulary {
             hyphen_digit: Arc::default(),
             acronyms: Arc::default(),
             contractions: Arc::default(),
+            names: HashSet::new(),
         }
     }
     /// The same vocabulary plus exact extra tokens (closed codes and tenant ids; they may contain digits and hyphens).
@@ -310,6 +313,7 @@ impl Vocabulary {
             contractions: Arc::clone(
                 CONTRACTIONS_SET.get_or_init(|| Arc::new(list_lines(CONTRACTIONS))),
             ),
+            names: HashSet::new(),
         }
     }
     /// The same vocabulary plus registered hyphen runs that contain a digit (lower case, exact).
@@ -341,6 +345,15 @@ impl Vocabulary {
     /// Whether a lower-case word is in the vocabulary.
     pub fn contains_word(&self, w: &str) -> bool {
         self.words.contains(w) || self.listed.contains(w)
+    }
+    /// The same vocabulary plus registered names (from a verified policy; the policy has already checked their shape and order).
+    pub fn with_names(mut self, names: &[String]) -> Vocabulary {
+        self.names.extend(names.iter().cloned());
+        self
+    }
+    /// Whether a whole word or hyphen run is a registered name, exactly as written.
+    pub fn contains_name(&self, run: &str) -> bool {
+        self.names.contains(run)
     }
     /// Whether an exact extra token (closed code or tenant id) is registered.
     pub fn contains_extra(&self, t: &str) -> bool {
@@ -391,10 +404,163 @@ impl Vocabulary {
         }
         false
     }
+    /// Whether `word` (letters, one apostrophe, letters) is one entry of the closed contraction table: the suffix lower case, the stem lower
+    /// case or Capitalised. A negative contraction is keyed by the token before 't (don't is "n't" after "don").
+    fn closed_contraction(&self, word: &[u8]) -> bool {
+        let Some(p) = word.iter().position(|c| *c == b'\'') else {
+            return false;
+        };
+        let (stem, suffix) = (&word[..p], &word[p + 1..]);
+        let stem_ok = !stem.is_empty()
+            && (stem.iter().all(u8::is_ascii_lowercase)
+                || (stem[0].is_ascii_uppercase() && stem[1..].iter().all(u8::is_ascii_lowercase)));
+        if !stem_ok || suffix.is_empty() || !suffix.iter().all(u8::is_ascii_lowercase) {
+            return false;
+        }
+        let stem = String::from_utf8_lossy(stem).to_ascii_lowercase();
+        let key = if suffix == b"t" {
+            format!("n't\t{stem}")
+        } else {
+            format!("{}\t{stem}", String::from_utf8_lossy(suffix))
+        };
+        self.contractions.contains(&key)
+    }
     /// Number of words in the added lists.
     pub fn listed_count(&self) -> usize {
         self.listed.len()
     }
+}
+
+/// Words with an inner apostrophe (an ASCII letter directly on both sides). Each such word is the whole run of letters and inner apostrophes
+/// around it, and it passes only when it holds exactly one inner apostrophe and is one entry of the closed contraction table (suffix after
+/// stem; the stem lower case or Capitalised, the suffix lower case), or when the whole word is in the base list; it must also stand alone
+/// (no letter, digit, hyphen or apostrophe right before or after it). Every other apostrophe shape is an unknown word. An apostrophe at a
+/// word's edge (a quote, a plural possessive) is not inner and stays an ordinary mark.
+fn check_apostrophe_words(vocab: &Vocabulary, b: &[u8]) -> Result<(), Reason> {
+    let inner = |k: usize| {
+        b[k] == b'\''
+            && k > 0
+            && k + 1 < b.len()
+            && b[k - 1].is_ascii_alphabetic()
+            && b[k + 1].is_ascii_alphabetic()
+    };
+    let mut k = 0;
+    while k < b.len() {
+        if !inner(k) {
+            k += 1;
+            continue;
+        }
+        let mut s = k;
+        while s > 0 && (b[s - 1].is_ascii_alphabetic() || inner(s - 1)) {
+            s -= 1;
+        }
+        let mut e = k + 1;
+        while e < b.len() && (b[e].is_ascii_alphabetic() || inner(e)) {
+            e += 1;
+        }
+        let edge = |p: usize| b[p].is_ascii_alphanumeric() || b[p] == b'-' || b[p] == b'\'';
+        let left_alone = s == 0 || !edge(s - 1);
+        let right_alone = e >= b.len() || !edge(e);
+        let word = &b[s..e];
+        let marks = word.iter().filter(|c| **c == b'\'').count();
+        let ok = right_alone
+            && ((left_alone
+                && (vocab.contains_word(&String::from_utf8_lossy(word).to_ascii_lowercase())
+                    || (marks == 1 && vocab.closed_contraction(word))))
+                || (marks == 1 && registered_possessive(vocab, b, s, k, e)));
+        if !ok {
+            return Err(Reason::UnknownWord);
+        }
+        k = e;
+    }
+    Ok(())
+}
+
+/// Whether `b[s..e]`, with its one inner apostrophe at `k`, is the possessive 's of a name registered in the signed policy: the suffix is
+/// exactly `s`, and the name before the apostrophe is matched whole (with its hyphens, Mary-Jane's), standing alone on its left.
+fn registered_possessive(vocab: &Vocabulary, b: &[u8], s: usize, k: usize, e: usize) -> bool {
+    if e != k + 2 || b[k + 1] != b's' {
+        return false;
+    }
+    let mut n = s;
+    while n > 0 && (b[n - 1].is_ascii_alphanumeric() || b[n - 1] == b'-') {
+        n -= 1;
+    }
+    let left_alone = n == 0 || b[n - 1] != b'\'';
+    left_alone && vocab.contains_name(&String::from_utf8_lossy(&b[n..k]))
+}
+
+/// The number of digits of `tok` when it is an ordinal: 1 to 4 digits (no leading zero unless the digit is alone) directly followed by their
+/// own lower-case suffix: th after 11, 12 and 13 (as the last two digits), else st after 1, nd after 2, rd after 3, and th after any other.
+fn ordinal_digits(tok: &str) -> Option<usize> {
+    let n = tok.bytes().take_while(u8::is_ascii_digit).count();
+    let (digits, suffix) = tok.split_at(n);
+    if n == 0 || n > MAX_DIGITS || (n > 1 && digits.starts_with('0')) {
+        return None;
+    }
+    let d = digits.as_bytes();
+    let last = d[n - 1];
+    let teen = n >= 2 && d[n - 2] == b'1';
+    let want = match last {
+        b'1' if !teen => "st",
+        b'2' if !teen => "nd",
+        b'3' if !teen => "rd",
+        _ => "th",
+    };
+    (suffix == want).then_some(n)
+}
+
+/// The number of digits of `run` when it is a closed slash shape: two groups of 1 or 2 digits (a fraction or a short date: 1/2, 12/05), or
+/// three groups of 1 or 2, 1 or 2, and 2 or 4 digits (a date: 5/12/26, 12/05/2026). Digits and slashes only.
+fn slash_digits(run: &str) -> Option<usize> {
+    let groups: Vec<&str> = run.split('/').collect();
+    if !groups
+        .iter()
+        .all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let short = |g: &&str| (1..=2).contains(&g.len());
+    let ok = match groups.as_slice() {
+        [a, b] => short(a) && short(b),
+        [a, b, y] => short(a) && short(b) && (y.len() == 2 || y.len() == 4),
+        _ => false,
+    };
+    ok.then(|| groups.iter().map(|g| g.len()).sum())
+}
+
+/// The number of digits of `run` when it is a clock time: an hour of 1 or 2 digits (0 to 23), minutes of exactly 2 digits (00 to 59), and
+/// optionally seconds of exactly 2 digits (00 to 59). Digits and colons only.
+fn clock_digits(run: &str) -> Option<usize> {
+    let groups: Vec<&str> = run.split(':').collect();
+    if !groups
+        .iter()
+        .all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let num = |g: &str| g.parse::<u32>().ok();
+    let sixty = |g: &&str| g.len() == 2 && num(g).is_some_and(|v| v < 60);
+    let hour = |g: &&str| (1..=2).contains(&g.len()) && num(g).is_some_and(|v| v < 24);
+    let ok = match groups.as_slice() {
+        [h, m] => hour(h) && sixty(m),
+        [h, m, s] => hour(h) && sixty(m) && sixty(s),
+        _ => false,
+    };
+    ok.then(|| groups.iter().map(|g| g.len()).sum())
+}
+
+/// The number of digits of `run` when it is a thousands amount: 1 to 3 digits, then one or more groups of exactly 3 digits, each after a
+/// comma (1,200, 1,250,000). Digits and commas only; a dot after it is read as before.
+fn thousands_digits(run: &str) -> Option<usize> {
+    let groups: Vec<&str> = run.split(',').collect();
+    let digits = groups
+        .iter()
+        .all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_digit()));
+    let shape = groups.len() >= 2
+        && (1..=3).contains(&groups[0].len())
+        && groups[1..].iter().all(|g| g.len() == 3);
+    (digits && shape).then(|| groups.iter().map(|g| g.len()).sum())
 }
 
 /// The punctuation a sentence needs: one mark at a time (and the three dots of an ellipsis).
@@ -430,6 +596,7 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
         }
     }
     let b = text.as_bytes();
+    check_apostrophe_words(vocab, b)?;
     let mut i = 0usize;
     let mut total_digits = 0usize; // every digit of every digit token in the text; nothing resets it
     while i < b.len() {
@@ -442,11 +609,50 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                 && ((b[j] as char).is_ascii_alphanumeric()
                     || (b[j] == b'-'
                         && j + 1 < b.len()
-                        && (b[j + 1] as char).is_ascii_alphanumeric()))
+                        && (b[j + 1] as char).is_ascii_alphanumeric())
+                    || (matches!(b[j], b'/' | b':' | b',')
+                        && b[j - 1].is_ascii_digit()
+                        && j + 1 < b.len()
+                        && b[j + 1].is_ascii_digit()))
             {
                 j += 1;
             }
             let run = &text[start..j];
+            if run.contains(',') {
+                // a comma between digits only inside a thousands amount (1,200, 1,250,000); its digits count in the budget
+                let n = thousands_digits(run).ok_or(Reason::BadPunctuation)?;
+                total_digits += n;
+                if total_digits > MAX_TOTAL_DIGITS {
+                    return Err(Reason::DigitBudget);
+                }
+                i = j;
+                continue;
+            }
+            if run.contains(':') {
+                // a colon between digits only inside a clock time (9:05, 23:59, 12:00:30); its digits count in the budget
+                let n = clock_digits(run).ok_or(Reason::BadPunctuation)?;
+                total_digits += n;
+                if total_digits > MAX_TOTAL_DIGITS {
+                    return Err(Reason::DigitBudget);
+                }
+                i = j;
+                continue;
+            }
+            if run.contains('/') {
+                // a slash only inside a closed digit shape (1/2, 12/05, 12/05/2026); its digits count in the budget
+                let n = slash_digits(run).ok_or(Reason::BadPunctuation)?;
+                total_digits += n;
+                if total_digits > MAX_TOTAL_DIGITS {
+                    return Err(Reason::DigitBudget);
+                }
+                i = j;
+                continue;
+            }
+            if vocab.contains_name(run) {
+                // a name registered in the signed policy, matched as the whole run only (its parts are not names on their own)
+                i = j;
+                continue;
+            }
             if vocab.contains_hyphen_digit_run(run) {
                 // a registered token such as covid-19 or 3-day: a word of the vocabulary, its digits are not a number
                 i = j;
@@ -475,6 +681,12 @@ pub fn check_free_text(vocab: &Vocabulary, text: &str) -> Result<(), Reason> {
                         return Err(Reason::DigitRun);
                     }
                     total_digits += tok.len();
+                    if total_digits > MAX_TOTAL_DIGITS {
+                        return Err(Reason::DigitBudget);
+                    }
+                } else if let Some(n) = ordinal_digits(tok) {
+                    // an ordinal (1st, 22nd, 113th): its digits are a number and count in the same budget
+                    total_digits += n;
                     if total_digits > MAX_TOTAL_DIGITS {
                         return Err(Reason::DigitBudget);
                     }

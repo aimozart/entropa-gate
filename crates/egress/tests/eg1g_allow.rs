@@ -462,13 +462,60 @@ fn b9_the_pinned_base_list_is_there_and_has_the_documented_shape() {
 fn oracle_accepts_tokens(v: &Vocabulary, t: &str) -> bool {
     // independent check of what an accepted text may contain: only ASCII, only the allowed punctuation, every alphanumeric run either all digits (<= 4) or a vocabulary word / registered token of at most 24 characters
     // Test change (EG1h step B): the dollar sign joins the allowed marks (the gate allows it only before digits; this oracle is deliberately looser, so it still bounds what the gate may accept)
-    let allowed_punct = " \n\r\t.,;:!?()\"'-$";
+    // Test change (S8): the slash joins this list only so the closed-shape step below can see it; that step refuses every slash outside a
+    // closed digit shape
+    let allowed_punct = " \n\r\t.,;:!?()\"'-$/";
     if !t.is_ascii()
         || t.chars()
             .any(|c| !(c.is_ascii_alphanumeric() || allowed_punct.contains(c)))
     {
         return false;
     }
+    // Test change (S8): a slash is allowed only inside the closed digit shapes the gate accepts (two groups of 1-2 digits, or 1-2, 1-2 and
+    // 2 or 4 digits); each such shape is checked here on its own, its digits join the total, and it is then read as a space. Any other
+    // slash is still refused by this oracle.
+    let tb = t.as_bytes();
+    let mut rest = String::new();
+    let mut shape_digits = 0usize;
+    let mut i = 0;
+    while i < tb.len() {
+        if !tb[i].is_ascii_digit() {
+            rest.push(tb[i] as char);
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < tb.len()
+            && (tb[i].is_ascii_digit()
+                || (tb[i] == b'/'
+                    && tb[i - 1].is_ascii_digit()
+                    && i + 1 < tb.len()
+                    && tb[i + 1].is_ascii_digit()))
+        {
+            i += 1;
+        }
+        let run = &t[s..i];
+        if run.contains('/') {
+            let g: Vec<&str> = run.split('/').collect();
+            let short = |x: &str| (1..=2).contains(&x.len());
+            let ok = match g.as_slice() {
+                [a, b] => short(a) && short(b),
+                [a, b, y] => short(a) && short(b) && (y.len() == 2 || y.len() == 4),
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+            shape_digits += run.bytes().filter(u8::is_ascii_digit).count();
+            rest.push(' ');
+        } else {
+            rest.push_str(run);
+        }
+    }
+    if rest.contains('/') {
+        return false;
+    }
+    let t = rest.as_str();
     let mut cur = String::new();
     let mut toks = vec![];
     for c in t.chars().chain(std::iter::once(' ')) {
@@ -479,11 +526,31 @@ fn oracle_accepts_tokens(v: &Vocabulary, t: &str) -> bool {
         }
     }
     // Test change (EG1h): independent total-digit check: whatever the gate accepts has at most eight digits in all outside registered tokens
+    // Test change (S8): an ordinal (1 to 4 digits, no leading zero unless alone, then its own lower-case suffix) is allowed, and its digits
+    // join the total like any number.
+    let ordinal = |k: &str| {
+        let n = k.bytes().take_while(u8::is_ascii_digit).count();
+        let (d, suf) = k.split_at(n);
+        if n == 0 || n > 4 || (n > 1 && d.starts_with('0')) {
+            return None;
+        }
+        let db = d.as_bytes();
+        let teen = n >= 2 && db[n - 2] == b'1';
+        let want = match db[n - 1] {
+            b'1' if !teen => "st",
+            b'2' if !teen => "nd",
+            b'3' if !teen => "rd",
+            _ => "th",
+        };
+        (suf == want).then_some(n)
+    };
     let loose_digits: usize = toks
         .iter()
         .filter(|k| k.chars().all(|c| c.is_ascii_digit()))
         .map(String::len)
-        .sum();
+        .sum::<usize>()
+        + toks.iter().filter_map(|k| ordinal(k)).sum::<usize>()
+        + shape_digits;
     if loose_digits > 8 {
         return false;
     }
@@ -492,7 +559,8 @@ fn oracle_accepts_tokens(v: &Vocabulary, t: &str) -> bool {
             && (k.chars().all(|c| c.is_ascii_digit()) && k.len() <= 4
                 || k.chars().all(|c| c.is_ascii_alphabetic())
                     && v.contains_word(&k.to_ascii_lowercase())
-                || v.contains_extra(k))
+                || v.contains_extra(k)
+                || ordinal(k).is_some())
     })
 }
 proptest! {

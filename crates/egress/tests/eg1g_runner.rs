@@ -562,3 +562,64 @@ fn r9_the_report_writes_every_object_with_sorted_keys_in_every_build() {
         }
     }
 }
+
+#[test]
+fn r10_heldout_wired_runs_the_set_through_the_gate_tier_and_writes_one_report_with_counts_and_ids_only(
+) {
+    // the wired pair: every case through decide with a policy whose tiers run the word-list gate in front of the detectors, no registered
+    // names; the same refusal rules as heldout-g (hash first, one report per file, offline, exit 0 even if a bar is missed)
+    let d = dir("r10");
+    let (p, sha) = write(&d, &set());
+    let rep = d.join("report.json");
+    let args = |sha: &str, rep: &Path| {
+        vec![
+            "heldout-wired".to_string(),
+            "--file".into(),
+            p.to_str().unwrap().into(),
+            "--sha".into(),
+            sha.into(),
+            "--out".into(),
+            rep.to_str().unwrap().into(),
+        ]
+    };
+    let a = args(&sha, &rep);
+    let r = run(&a.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(r.0, 0, "{r:?}");
+    let text = std::fs::read_to_string(&rep).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        v["pipeline"], "decide at tier T1 with engine allow_then_detector and no registered names",
+        "{text}"
+    );
+    assert_eq!(v["cases"], 8);
+    // the AWS key in free text is refused through the wired path
+    let groups = v["groups"].as_array().unwrap();
+    let aws = groups
+        .iter()
+        .find(|g| g["subclass"] == "plain_prefix" && g["class"] == "secrets")
+        .unwrap();
+    assert_eq!(aws["n"], 2);
+    assert!(
+        aws["failed_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x != "f2"),
+        "f2 (an AWS key) must be refused: {text}"
+    );
+    // a price bar over the price_case rows is reported
+    assert!(v["bars"]["price_case_refused"].is_object(), "{text}");
+    // no case text in the report
+    assert!(
+        !text.contains("summarize the Zbigniew"),
+        "case text in the report"
+    );
+    // a second run with the same report path is refused; a wrong hash is refused before parsing
+    let r = run(&a.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(r.0, 1, "{r:?}");
+    let rep2 = d.join("report2.json");
+    let b = args(&"0".repeat(64), &rep2);
+    let r = run(&b.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(r.0, 1, "{r:?}");
+    assert!(!rep2.exists());
+}

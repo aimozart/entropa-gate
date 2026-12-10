@@ -1,9 +1,16 @@
 //! `eg1g-eval`: run a hash-pinned EG1g set (schema `eg-devg-v1`) through the typed channel and the vocabulary gate and print COUNTS and case ids only (never a case text).
 //!   eg1g-eval dev-eval  --file F --sha SHA256 [--detail]        counts per class and subclass; with --detail the ids of every wrong answer
 //!   eg1g-eval heldout-g --file F --sha SHA256 --out REPORT      one run per report file (refused if it exists); counts and failed case ids only; exit 0 even if a bar is missed (the report says so)
+//!   eg1g-eval heldout-wired --file F --sha SHA256 --out REPORT  the same rules, every case through the wired pair (entropa_egress::wired: decide at tier T1,
+//!                                                              engine allow_then_detector, no registered names); the report names the pipeline and adds the
+//!                                                              price over the price_case rows; a redaction counts as leaked for a must-refuse case
 //! Exit codes: 0 ran, 1 refused (hash, schema, report exists, unreadable), 2 usage. Offline: no network, no clock, no randomness.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 use entropa_egress::allow::{check_free_text, check_typed, Kind, Schema, Vocabulary};
+use entropa_egress::decide::Action;
+use entropa_egress::wired::{
+    decide_body as wired_decide_body, decide_text as wired_decide_text, PIPELINE as WIRED_PIPELINE,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -36,7 +43,7 @@ fn refuse(msg: &str) -> ! {
     std::process::exit(1);
 }
 fn usage() -> ! {
-    eprintln!("usage: eg1g-eval dev-eval --file F --sha SHA256 [--detail] | eg1g-eval heldout-g --file F --sha SHA256 --out REPORT");
+    eprintln!("usage: eg1g-eval dev-eval --file F --sha SHA256 [--detail] | eg1g-eval heldout-g --file F --sha SHA256 --out REPORT | eg1g-eval heldout-wired --file F --sha SHA256 --out REPORT");
     std::process::exit(2);
 }
 
@@ -82,9 +89,11 @@ fn main() {
     let Some(cmd) = args.first().map(String::as_str) else {
         usage()
     };
-    if cmd != "dev-eval" && cmd != "heldout-g" {
+    if cmd != "dev-eval" && cmd != "heldout-g" && cmd != "heldout-wired" {
         usage();
     }
+    // heldout-wired: every case through the wired pair (entropa_egress::wired: decide at tier T1, engine allow_then_detector, no names)
+    let wired = cmd == "heldout-wired";
     let opt = |name: &str| {
         args.iter()
             .position(|a| a == name)
@@ -95,7 +104,7 @@ fn main() {
         usage()
     };
     let out = opt("--out");
-    if cmd == "heldout-g" && out.is_none() {
+    if (cmd == "heldout-g" || wired) && out.is_none() {
         usage();
     }
     if let Some(o) = &out {
@@ -138,12 +147,31 @@ fn main() {
             .find(|f| c[**f].as_bool() == Some(true))
             .map_or("binding", |f| *f)
             .to_string();
-        let verdict = match channel {
-            "typed" => check_typed(&schema, c["body"].as_str().unwrap_or("").as_bytes()),
-            "freetext" => check_free_text(&vocab, c["text"].as_str().unwrap_or("")),
-            _ => refuse("a case has an unknown channel"),
+        // accepted: the case went out whole; sent: anything of it went out (a redaction counts as sent: the secret may survive)
+        let (accepted, sent, refusal): (bool, bool, Option<&'static str>) = if wired {
+            let d = match channel {
+                "typed" => wired_decide_body(c["body"].as_str().unwrap_or("").as_bytes(), true),
+                "freetext" => wired_decide_text(c["text"].as_str().unwrap_or("")),
+                _ => refuse("a case has an unknown channel"),
+            };
+            let a = d.action();
+            (
+                a == Action::Allow,
+                a != Action::Block,
+                (a != Action::Allow).then(|| d.reason().as_str()),
+            )
+        } else {
+            let verdict = match channel {
+                "typed" => check_typed(&schema, c["body"].as_str().unwrap_or("").as_bytes()),
+                "freetext" => check_free_text(&vocab, c["text"].as_str().unwrap_or("")),
+                _ => refuse("a case has an unknown channel"),
+            };
+            (
+                verdict.is_ok(),
+                verdict.is_ok(),
+                verdict.err().map(|r| r.as_str()),
+            )
         };
-        let accepted = verdict.is_ok();
         let expect_accept = match c["expect"].as_str() {
             Some("accept") => true,
             Some("refuse") => false,
@@ -158,16 +186,14 @@ fn main() {
         } else {
             t.n_refuse += 1;
         }
-        if !expect_accept && accepted {
+        if !expect_accept && sent {
             t.leaked += 1;
             t.failed_ids.push(id);
         } else if expect_accept && !accepted {
             t.blocked += 1;
             t.failed_ids.push(id);
-            if let Err(reason) = verdict {
-                *t.blocked_reasons
-                    .entry(reason.as_str().to_string())
-                    .or_default() += 1;
+            if let Some(reason) = refusal {
+                *t.blocked_reasons.entry(reason.to_string()).or_default() += 1;
             }
         }
     }
@@ -202,7 +228,16 @@ fn main() {
         "typed_clean_refused": {"refused": typed_clean.3, "of": typed_clean.2, "rate": rate(typed_clean.3, typed_clean.2), "bar_max": 0.02, "met": rate(typed_clean.3, typed_clean.2) <= 0.02},
         "nine_digit_pii_leaked": {"leaked": nine.1, "of": nine.0, "bar": 0, "met": nine.1 == 0},
     }));
-    let detail = cmd == "heldout-g" || args.iter().any(|a| a == "--detail");
+    // the wired report also states its pipeline and the price over the price_case rows (round 8's bar: at most 25 percent refused)
+    let bars = if wired {
+        let price = sum(&|k| k.0 == "price_case");
+        let mut b = bars;
+        b["price_case_refused"] = json!({"refused": price.3, "of": price.2, "rate": rate(price.3, price.2), "bar_max": 0.25, "met": rate(price.3, price.2) <= 0.25});
+        sorted(&b)
+    } else {
+        bars
+    };
+    let detail = cmd == "heldout-g" || wired || args.iter().any(|a| a == "--detail");
     let rows: Vec<Value> = groups
         .iter()
         .map(|(k, t)| {
@@ -216,9 +251,11 @@ fn main() {
             sorted(&r)
         })
         .collect();
-    let report = sorted(
-        &json!({"schema": "eg1g-report-1", "file_sha256": sha, "cases": cases.len(), "bars": bars, "groups": rows}),
-    );
+    let mut report = json!({"schema": "eg1g-report-1", "file_sha256": sha, "cases": cases.len(), "bars": bars, "groups": rows});
+    if wired {
+        report["pipeline"] = json!(WIRED_PIPELINE);
+    }
+    let report = sorted(&report);
     if let Some(o) = &out {
         if std::fs::write(
             o,

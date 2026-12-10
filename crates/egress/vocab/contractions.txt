@@ -30,7 +30,11 @@ ve	might
 ve	must
 ve	what
 ve	there
-# negative stems before 't (don, can, won and haven are listed words already)
+# negative stems before 't
+n't	don
+n't	can
+n't	won
+n't	haven
 n't	isn
 n't	aren
 n't	wasn
@@ -46,3 +50,26 @@ n't	mustn
 n't	needn
 n't	mightn
 n't	shan
+# 'm, 're, 's and 'd after a closed list of stems (no possessives: X's for any word X is an open class)
+m	i
+re	we
+re	you
+re	they
+s	it
+s	that
+s	what
+s	he
+s	she
+s	there
+s	here
+s	who
+s	where
+s	let
+d	i
+d	you
+d	he
+d	she
+d	we
+d	they
+# whole words with an apostrophe
+clock	o

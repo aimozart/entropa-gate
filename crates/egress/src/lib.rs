@@ -15,3 +15,4 @@ pub mod sealed;
 pub mod send;
 pub mod v2;
 pub mod views;
+pub mod wired;

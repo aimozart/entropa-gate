@@ -1,0 +1,14 @@
+{
+ "candidates_sha256": "9bbbf0f845c2d3f0e8018a0ee2bea5b9fbb0c74c37cd487971bcc80ba6df2a9b",
+ "counts": {
+  "candidates": 286,
+  "dropped_already_listed": 56,
+  "registered": 153,
+  "unregistered": 77
+ },
+ "files": {
+  "names_dev_registered.txt": "7171c99c14a4112a61b393e8a8b08a12f378213700aded5133c50a0a3100dc7d",
+  "names_dev_unregistered.txt": "9453ec51d93cc5cbb69c8e6afdfbd4ce03bd88163fa0223e4e2f1baec7557c48"
+ },
+ "rule": "drop candidates that already pass the gate (listed word, every hyphen part); sort the rest by sha256(name) ascending; first floor(2n/3) registered, rest unregistered"
+}
