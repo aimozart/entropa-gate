@@ -1,5 +1,13 @@
-//! Detector packs (RED: interface only). A pack is a directory holding `manifest.json`, `manifest.sig` and exactly the files the
-//! manifest names.
+//! Detector packs. A pack is a directory holding `manifest.json`, `manifest.sig` and exactly the files the manifest names.
+//!
+//! `verify` checks, in this order, and stops at the first failure: the signature over the exact manifest bytes with the operator's
+//! pinned key; the strict manifest shape; the wire version; every path (relative, plain, inside the pack, never through a link); every
+//! file's sha256; each component's licence against a closed allow list and its attribution file; the chain; and that the directory holds
+//! nothing the manifest does not list. `install` copies a verified pack into the node's data directory and verifies the copy again; it
+//! never overwrites and never deletes. Nothing here uses the network: a pack is fetched by hand and only checked here.
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The wire contract version a pack's child program must speak (the detector runtime's frames).
@@ -119,22 +127,409 @@ pub struct Pack {
     pub chain: Vec<Stage>,
 }
 
-/// Verify the pack in `dir` against the pinned public key.
+/// Largest manifest accepted.
+const MAX_MANIFEST: u64 = 64 << 10;
+/// Largest signature file accepted.
+const MAX_SIG: u64 = 16 << 10;
+/// Hardware tiers a pack may name.
+const HARDWARE: &[&str] = &["cpu", "cpu-avx2", "gpu"];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawManifest {
+    format: u64,
+    name: String,
+    version: String,
+    wire: u64,
+    hardware: String,
+    program: RawFile,
+    components: Vec<RawComponent>,
+    chain: Vec<RawStage>,
+    matrix: RawMatrix,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFile {
+    file: String,
+    sha256: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawComponent {
+    id: String,
+    file: String,
+    sha256: String,
+    license: String,
+    attribution: String,
+    attribution_sha256: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawStage {
+    component: String,
+    threshold_milli: u64,
+    #[serde(default)]
+    unsure: Option<[u64; 2]>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMatrix {
+    set_sha256: String,
+    result_sha256: String,
+}
+
+fn hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+/// A pack name: 1 to 40 of a-z, 0-9 and '-'.
+fn good_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 40
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+/// A version: three dot-separated decimal numbers.
+fn good_version(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 9 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+/// A plain relative path: 1 to 200 bytes of [A-Za-z0-9._/-], '/'-separated parts that are never empty, "." or "..".
+fn plain_rel(s: &str) -> Result<PathBuf, PackError> {
+    let ok_chars = s
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+    if s.is_empty() || s.len() > 200 || !ok_chars {
+        return Err(PackError::PathEscape);
+    }
+    if s.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return Err(PackError::PathEscape);
+    }
+    Ok(PathBuf::from(s))
+}
+/// Walk `rel` inside `dir` without following links: every part before the last a real directory, the last a regular file.
+fn check_on_disk(dir: &Path, rel: &Path, missing: PackError) -> Result<(), PackError> {
+    let parts: Vec<_> = rel.components().collect();
+    let mut at = dir.to_path_buf();
+    for (i, c) in parts.iter().enumerate() {
+        at.push(c.as_os_str());
+        let m = match std::fs::symlink_metadata(&at) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(missing),
+            Err(_) => return Err(PackError::Io),
+        };
+        if m.file_type().is_symlink() {
+            return Err(PackError::PathEscape);
+        }
+        let last = i + 1 == parts.len();
+        if (last && !m.is_file()) || (!last && !m.is_dir()) {
+            return Err(PackError::PathEscape);
+        }
+    }
+    Ok(())
+}
+fn sha256_file(p: &Path) -> Result<String, PackError> {
+    let mut f = std::fs::File::open(p).map_err(|_| PackError::Io)?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).map_err(|_| PackError::Io)?;
+    Ok(hex::encode(h.finalize()))
+}
+/// Read a regular file (never through a link) of at most `cap` bytes from the top of `dir`.
+fn read_top(dir: &Path, name: &str, cap: u64, err: PackError) -> Result<Vec<u8>, PackError> {
+    let p = dir.join(name);
+    let m = std::fs::symlink_metadata(&p).map_err(|_| err)?;
+    if !m.is_file() || m.len() > cap {
+        return Err(err);
+    }
+    std::fs::read(&p).map_err(|_| err)
+}
+/// Every entry under `dir` (no link is followed): files as relative '/'-paths, and directories.
+fn walk(
+    dir: &Path,
+    rel: &str,
+    files: &mut Vec<String>,
+    dirs: &mut Vec<String>,
+    other: &mut bool,
+) -> Result<(), PackError> {
+    for e in std::fs::read_dir(dir).map_err(|_| PackError::Io)? {
+        let e = e.map_err(|_| PackError::Io)?;
+        let name = e
+            .file_name()
+            .into_string()
+            .map_err(|_| PackError::ExtraFile)?;
+        let r = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        let t = e.file_type().map_err(|_| PackError::Io)?;
+        if t.is_dir() {
+            dirs.push(r.clone());
+            walk(&e.path(), &r, files, dirs, other)?;
+        } else if t.is_file() {
+            files.push(r);
+        } else {
+            *other = true;
+        }
+    }
+    Ok(())
+}
+
+/// Verify the pack in `dir` against the pinned public key (hex of the ML-DSA-65 verifying key).
 pub fn verify(dir: &Path, key_hex: &str) -> Result<Pack, PackError> {
-    let _ = (dir, key_hex);
-    Err(PackError::Io)
+    // 1, 2: the signature over the exact bytes, before anything in them is read
+    let bytes = read_top(dir, "manifest.json", MAX_MANIFEST, PackError::BadSignature)?;
+    let sig = read_top(dir, "manifest.sig", MAX_SIG, PackError::BadSignature)?;
+    let sig = std::str::from_utf8(&sig)
+        .map_err(|_| PackError::BadSignature)?
+        .trim();
+    if !entropa_core::verify_hex(key_hex, &bytes, sig) {
+        return Err(PackError::BadSignature);
+    }
+    // 3: the strict shape, then the wire version
+    let m: RawManifest = serde_json::from_slice(&bytes).map_err(|_| PackError::BadManifest)?;
+    let ids: Vec<&str> = m.components.iter().map(|c| c.id.as_str()).collect();
+    let unique: BTreeSet<&str> = ids.iter().copied().collect();
+    let shape_ok = m.format == 1
+        && good_name(&m.name)
+        && good_version(&m.version)
+        && HARDWARE.contains(&m.hardware.as_str())
+        && hex64(&m.program.sha256)
+        && !m.components.is_empty()
+        && unique.len() == ids.len()
+        && m.components
+            .iter()
+            .all(|c| good_name(&c.id) && hex64(&c.sha256) && hex64(&c.attribution_sha256))
+        && hex64(&m.matrix.set_sha256)
+        && hex64(&m.matrix.result_sha256);
+    if !shape_ok {
+        return Err(PackError::BadManifest);
+    }
+    if m.wire != u64::from(WIRE_VERSION) {
+        return Err(PackError::WireMismatch);
+    }
+    // 4: paths are plain and on disk without links
+    let program = plain_rel(&m.program.file)?;
+    let mut listed: Vec<(PathBuf, &str, PackError)> = vec![(
+        program.clone(),
+        m.program.sha256.as_str(),
+        PackError::MissingFile,
+    )];
+    for c in &m.components {
+        listed.push((
+            plain_rel(&c.file)?,
+            c.sha256.as_str(),
+            PackError::MissingFile,
+        ));
+        listed.push((
+            plain_rel(&c.attribution)?,
+            c.attribution_sha256.as_str(),
+            PackError::NoAttribution,
+        ));
+    }
+    for (rel, _, missing) in &listed {
+        check_on_disk(dir, rel, *missing)?;
+    }
+    // 5: hashes
+    for (rel, want, _) in &listed {
+        if sha256_file(&dir.join(rel))? != *want {
+            return Err(PackError::HashMismatch);
+        }
+    }
+    // 6: licences (closed list, plain SPDX ids only)
+    if !m
+        .components
+        .iter()
+        .all(|c| ALLOWED_LICENSES.contains(&c.license.as_str()))
+    {
+        return Err(PackError::LicenseRefused);
+    }
+    // 7: the chain
+    let chain_ok = !m.chain.is_empty()
+        && m.chain.iter().all(|s| {
+            unique.contains(s.component.as_str())
+                && s.threshold_milli <= 1000
+                && s.unsure.is_none_or(|[lo, hi]| lo < hi && hi <= 1000)
+        });
+    if !chain_ok {
+        return Err(PackError::BadChain);
+    }
+    // 8: nothing that is not listed
+    let mut want_files: BTreeSet<String> =
+        ["manifest.json".to_string(), "manifest.sig".to_string()].into();
+    let mut want_dirs: BTreeSet<String> = BTreeSet::new();
+    for (rel, _, _) in &listed {
+        let s = rel.to_string_lossy().into_owned();
+        let mut acc = String::new();
+        let parts: Vec<&str> = s.split('/').collect();
+        for p in &parts[..parts.len() - 1] {
+            acc = if acc.is_empty() {
+                (*p).to_string()
+            } else {
+                format!("{acc}/{p}")
+            };
+            want_dirs.insert(acc.clone());
+        }
+        want_files.insert(s);
+    }
+    let (mut files, mut dirs, mut other) = (Vec::new(), Vec::new(), false);
+    walk(dir, "", &mut files, &mut dirs, &mut other)?;
+    if other
+        || files.iter().any(|f| !want_files.contains(f))
+        || dirs.iter().any(|d| !want_dirs.contains(d))
+    {
+        return Err(PackError::ExtraFile);
+    }
+    let num = |v: u64| u16::try_from(v).unwrap_or(u16::MAX);
+    Ok(Pack {
+        dir: dir.to_path_buf(),
+        name: m.name,
+        version: m.version,
+        manifest_sha256: hex::encode(Sha256::digest(&bytes)),
+        program,
+        program_sha256: m.program.sha256,
+        components: m
+            .components
+            .into_iter()
+            .map(|c| Component {
+                id: c.id,
+                file: PathBuf::from(c.file),
+                sha256: c.sha256,
+                license: c.license,
+            })
+            .collect(),
+        chain: m
+            .chain
+            .into_iter()
+            .map(|s| Stage {
+                component: s.component,
+                threshold_milli: num(s.threshold_milli),
+                unsure: s.unsure.map(|[lo, hi]| (num(lo), num(hi))),
+            })
+            .collect(),
+    })
 }
 
-/// Verify `src`, then install it under `data/packs/<name>/<version>/`. `Ok(false)` when the same pack was already installed.
+/// Unix: a private directory (0700), made with its parents.
+#[cfg(unix)]
+fn private_dir(p: &Path) -> Result<(), PackError> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(p)
+        .map_err(|_| PackError::Io)
+}
+/// Unix: write a new file (never an existing one) with `mode`.
+#[cfg(unix)]
+fn new_file(p: &Path, bytes: &[u8], mode: u32) -> Result<(), PackError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(p)
+        .map_err(|_| PackError::Io)?;
+    f.write_all(bytes).map_err(|_| PackError::Io)
+}
+
+/// Verify `src`, then install it under `data/packs/<name>/<version>/`. `Ok(false)` when the same pack was already installed. Another
+/// pack under the same name and version is `version_conflict`: nothing is overwritten. Off Unix it refuses (`unsupported`): the
+/// installed files could not be made private.
 pub fn install(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), PackError> {
-    let _ = (src, key_hex, data);
-    Err(PackError::Io)
+    install_unix(src, key_hex, data)
+}
+#[cfg(not(unix))]
+fn install_unix(_src: &Path, _key_hex: &str, _data: &Path) -> Result<(Pack, bool), PackError> {
+    Err(PackError::Unsupported)
+}
+#[cfg(unix)]
+fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), PackError> {
+    let p = verify(src, key_hex)?;
+    let parent = data.join("packs").join(&p.name);
+    let dest = parent.join(&p.version);
+    if std::fs::symlink_metadata(&dest).is_ok() {
+        return match verify(&dest, key_hex) {
+            Ok(q) if q.manifest_sha256 == p.manifest_sha256 => Ok((q, false)),
+            _ => Err(PackError::VersionConflict),
+        };
+    }
+    private_dir(&parent)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = parent.join(format!(
+        ".incoming-{}-{}-{nanos}",
+        p.version,
+        std::process::id()
+    ));
+    private_dir(&tmp)?;
+    let copy = |rel: &Path, mode: u32| -> Result<(), PackError> {
+        let to = tmp.join(rel);
+        if let Some(d) = to.parent() {
+            private_dir(d)?;
+        }
+        let bytes = std::fs::read(src.join(rel)).map_err(|_| PackError::Io)?;
+        new_file(&to, &bytes, mode)
+    };
+    copy(Path::new("manifest.json"), 0o600)?;
+    copy(Path::new("manifest.sig"), 0o600)?;
+    copy(&p.program, 0o700)?;
+    let attributions: Vec<PathBuf> = {
+        // the attribution paths are in the manifest only; read them back from the verified source manifest
+        let bytes = std::fs::read(src.join("manifest.json")).map_err(|_| PackError::Io)?;
+        let m: RawManifest = serde_json::from_slice(&bytes).map_err(|_| PackError::BadManifest)?;
+        m.components
+            .iter()
+            .map(|c| PathBuf::from(&c.attribution))
+            .collect()
+    };
+    for c in &p.components {
+        copy(&c.file, 0o600)?;
+    }
+    for a in &attributions {
+        if std::fs::symlink_metadata(tmp.join(a)).is_err() {
+            copy(a, 0o600)?;
+        }
+    }
+    // the rename fails if another install made the version directory meanwhile: nothing is overwritten
+    std::fs::rename(&tmp, &dest).map_err(|_| PackError::VersionConflict)?;
+    let installed = verify(&dest, key_hex)?;
+    if installed.manifest_sha256 != p.manifest_sha256 {
+        return Err(PackError::HashMismatch);
+    }
+    Ok((installed, true))
 }
 
-/// Every installed pack: name, version, and the result of a fresh verify of the installed copy.
+/// Every installed pack (sorted by name and version): name, version, and the result of a fresh verify of the installed copy.
+/// Entries whose names start with '.' (an install that did not finish) are skipped.
 pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, PackError>)> {
-    let _ = (data, key_hex);
-    Vec::new()
+    let names = |d: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d)
+            .map(|it| {
+                it.filter_map(Result::ok)
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| !n.starts_with('.'))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let packs = data.join("packs");
+    let mut out = Vec::new();
+    for n in names(&packs) {
+        for v in names(&packs.join(&n)) {
+            let r = verify(&packs.join(&n).join(&v), key_hex);
+            out.push((n.clone(), v, r));
+        }
+    }
+    out
 }
 
 /// Load an installed pack for use: verify the installed copy again and check its manifest sha256 against the policy's pin.
@@ -145,6 +540,19 @@ pub fn load_installed(
     pinned_manifest_sha256: &str,
     key_hex: &str,
 ) -> Result<Pack, PackError> {
-    let _ = (data, name, version, pinned_manifest_sha256, key_hex);
-    Err(PackError::Io)
+    if !good_name(name) || !good_version(version) {
+        return Err(PackError::PathEscape);
+    }
+    let dir = data.join("packs").join(name).join(version);
+    if std::fs::symlink_metadata(&dir).is_err() {
+        return Err(PackError::NotInstalled);
+    }
+    let p = verify(&dir, key_hex)?;
+    if p.name != name || p.version != version {
+        return Err(PackError::BadManifest);
+    }
+    if p.manifest_sha256 != pinned_manifest_sha256 {
+        return Err(PackError::PinMismatch);
+    }
+    Ok(p)
 }
