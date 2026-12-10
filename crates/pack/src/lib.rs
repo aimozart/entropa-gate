@@ -56,6 +56,8 @@ pub enum PackError {
     NotInstalled,
     /// Not supported on this platform.
     Unsupported,
+    /// An install that did not finish left its `.incoming-*` directory (named by `list`, never deleted).
+    IncompleteInstall,
     /// A file could not be read or written.
     Io,
 }
@@ -77,6 +79,7 @@ impl PackError {
             PackError::PinMismatch => "pin_mismatch",
             PackError::NotInstalled => "not_installed",
             PackError::Unsupported => "unsupported",
+            PackError::IncompleteInstall => "incomplete_install",
             PackError::Io => "io",
         }
     }
@@ -331,6 +334,18 @@ pub fn verify(dir: &Path, key_hex: &str) -> Result<Pack, PackError> {
             PackError::NoAttribution,
         ));
     }
+    // one file has one role: the program, a component's model or an attribution; only attributions may share a file (two
+    // components under one notice), and then with one hash
+    let mut roles: std::collections::BTreeMap<&Path, (&str, bool)> =
+        std::collections::BTreeMap::new();
+    for (rel, sha, missing) in &listed {
+        let attribution = *missing == PackError::NoAttribution;
+        if let Some((sha0, attribution0)) = roles.insert(rel.as_path(), (sha, attribution)) {
+            if !(attribution && attribution0 && sha0 == *sha) {
+                return Err(PackError::BadManifest);
+            }
+        }
+    }
     for (rel, _, missing) in &listed {
         check_on_disk(dir, rel, *missing)?;
     }
@@ -537,11 +552,14 @@ fn no_linked_dirs(data: &Path, name: &str, version: &str) -> Result<(), PackErro
 }
 
 /// Every installed pack (sorted by name and version): name, version, and the result of a fresh verify of the installed copy.
-/// Entries whose names start with '.' (an install that did not finish) are skipped.
+/// An install that did not finish (a `.incoming-*` directory under a pack name) is listed as `incomplete_install` and never deleted.
 pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, PackError>)> {
     let packs = data.join("packs");
     let mut out = Vec::new();
     for n in names(&packs) {
+        for v in incoming(&packs.join(&n)) {
+            out.push((n.clone(), v, Err(PackError::IncompleteInstall)));
+        }
         for v in names(&packs.join(&n)) {
             let r = no_linked_dirs(data, &n, &v)
                 .and_then(|()| verify(&packs.join(&n).join(&v), key_hex));
@@ -549,6 +567,20 @@ pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, Pac
         }
     }
     out
+}
+
+/// The `.incoming-*` entries of a directory, sorted; none when it cannot be read.
+fn incoming(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(d)
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.starts_with(".incoming-"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
 }
 
 /// The entries of a directory that are not dot entries and are valid UTF-8, sorted; none when it cannot be read.
