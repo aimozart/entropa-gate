@@ -408,7 +408,8 @@ fn p13_a_link_at_packs_the_pack_name_or_the_version_is_never_followed() {
     let elsewhere = t.path().join("elsewhere");
     install(&src, &pubkey(), &elsewhere).unwrap();
     let real_packs = elsewhere.join("packs");
-    let cases: [(&str, Box<dyn Fn(&Path)>); 3] = [
+    type Make<'a> = Box<dyn Fn(&Path) + 'a>;
+    let cases: [(&str, Make); 3] = [
         (
             "version",
             Box::new(|d: &Path| {
