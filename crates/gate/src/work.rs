@@ -365,29 +365,46 @@ fn work_from_json(v: &Value) -> Option<WorkMeta> {
     })
 }
 
-/// Write one pending event to the outbox under the next sequence number (synced), before any append is tried.
+/// Write one pending event to the outbox under a new sequence number (synced), before any append is tried. The number is one past the
+/// highest number in the outbox and in `done/`, so a gap is tolerated, and the file is created new: an existing file (another writer
+/// took that number meanwhile) is never written over, the next number is tried instead.
 fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
+    use std::io::Write;
     let out = dir.join("outbox");
-    std::fs::create_dir_all(out.join("done"))
-        .map_err(|_| WorkError::Io("cannot write the outbox".into()))?;
-    let count = |d: &Path, json_only: bool| {
+    let fail = || WorkError::Io("cannot write the outbox".into());
+    std::fs::create_dir_all(out.join("done")).map_err(|_| fail())?;
+    let highest = |d: &Path| -> u64 {
         std::fs::read_dir(d)
             .map(|it| {
                 it.filter_map(Result::ok)
-                    .filter(|e| !json_only || e.path().extension().is_some_and(|x| x == "json"))
-                    .count()
+                    .filter_map(|e| {
+                        let name = e.file_name().into_string().ok()?;
+                        name.strip_suffix(".json")?.parse::<u64>().ok()
+                    })
+                    .max()
+                    .unwrap_or(0)
             })
             .unwrap_or(0)
     };
-    let next = count(&out, true) + count(&out.join("done"), true) + 1;
-    let p = out.join(format!("{next:08}.json"));
-    if p.exists() {
-        return Err(WorkError::Io(
-            "the outbox numbering is not consistent".into(),
-        ));
+    let mut next = highest(&out).max(highest(&out.join("done"))) + 1;
+    for _ in 0..1000 {
+        let p = out.join(format!("{next:08}.json"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+        {
+            Ok(mut f) => {
+                return f
+                    .write_all(pending.to_string().as_bytes())
+                    .and_then(|()| f.sync_all())
+                    .map_err(|_| fail());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => next += 1,
+            Err(_) => return Err(fail()),
+        }
     }
-    write_new(&p, pending.to_string().as_bytes())
-        .map_err(|_| WorkError::Io("cannot write the outbox".into()))
+    Err(fail())
 }
 
 fn pending_files(dir: &Path) -> Vec<PathBuf> {
