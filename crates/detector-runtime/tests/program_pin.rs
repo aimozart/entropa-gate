@@ -119,6 +119,7 @@ mod linux {
         // a link to the pinned copy: what runs is the hashed open file, named by its descriptor
         let p = copy("q5");
         let link = p.with_file_name("link");
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&p, &link).unwrap();
         let s = Supervisor::pinned(cfg(link), &sha256_hex(&fake())).unwrap();
         assert!(matches!(
