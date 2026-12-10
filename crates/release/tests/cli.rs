@@ -79,6 +79,7 @@ fn sign(rel: &Path, key: &Path, sbom: &Path, out: &Path) -> (i32, String, String
     ])
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn c1_keygen_writes_a_private_file_prints_only_the_public_key_and_never_overwrites() {
@@ -112,6 +113,8 @@ fn c1_keygen_writes_a_private_file_prints_only_the_public_key_and_never_overwrit
     assert_eq!(before, std::fs::read(&key).unwrap());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c2_the_full_flow_sign_then_verify_exits_zero() {
     let (root, rel, key, pubkey, sbom) = setup("c2");
@@ -141,6 +144,8 @@ fn c2_the_full_flow_sign_then_verify_exits_zero() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c3_verify_exits_one_for_every_tamper_class() {
     let (root, rel, key, pubkey, sbom) = setup("c3");
@@ -189,6 +194,7 @@ fn c3_verify_exits_one_for_every_tamper_class() {
     assert_eq!(v(&pubkey, &m).0, 1, "removed file");
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn c4_sign_refuses_a_bad_key_an_existing_output_a_subdirectory_and_an_empty_directory() {
@@ -223,6 +229,7 @@ fn c4_sign_refuses_a_bad_key_an_existing_output_a_subdirectory_and_an_empty_dire
     assert!(!out2.exists());
 }
 
+// Runs off Unix: every usage error is refused before any key is touched
 #[test]
 fn c5_usage_errors_exit_two() {
     for args in [
@@ -239,6 +246,8 @@ fn c5_usage_errors_exit_two() {
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c6_a_manifest_stored_inside_the_release_directory_is_not_one_of_its_artifacts() {
     let (_root, rel, key, pubkey, sbom) = setup("c6");
@@ -259,6 +268,8 @@ fn c6_a_manifest_stored_inside_the_release_directory_is_not_one_of_its_artifacts
 }
 
 // ---- mutation triage (first run: 45 mutants, 4 missed: the read cap) ----
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c7_the_manifest_read_cap_is_exactly_one_mebibyte() {
     let (root, rel, key, pubkey, sbom) = setup("c7");
@@ -292,4 +303,21 @@ fn c7_the_manifest_read_cap_is_exactly_one_mebibyte() {
     ]);
     assert_eq!(code, 1, "one byte over the cap must be refused");
     assert!(err.contains("too large"), "{err}");
+}
+
+/// Off Unix there is no owner-only access check yet, so keygen refuses with the documented message, exit 1, and no key file exists
+/// afterwards (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that keygen refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_keygen_refuses_and_leaves_no_key_file() {
+    let root = scratch("off-unix");
+    let key = root.join("signing.key");
+    let (code, out, err) = run(&["keygen", "--out", s(&key)]);
+    assert_eq!(code, 1, "keygen was not refused off Unix: {out}{err}");
+    assert!(
+        err.contains("private files (keys) are not supported on this platform yet"),
+        "{err}"
+    );
+    assert!(!key.exists(), "a key file was written off Unix");
 }
