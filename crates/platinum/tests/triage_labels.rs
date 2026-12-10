@@ -44,6 +44,8 @@ fn triage(label: &str) -> String {
     )
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn tl1_log_accepts_claims_triage_and_refuses_the_other_new_labels() {
     let d = dir("tl1");
@@ -62,6 +64,8 @@ fn tl1_log_accepts_claims_triage_and_refuses_the_other_new_labels() {
     assert!(out(&run(&["verify", ds], None)).contains("OK records=1"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn tl2_log_evidence_accepts_the_policy_labels_and_case_outcome_on_their_kinds() {
     let d = dir("tl2");
@@ -99,6 +103,8 @@ fn tl2_log_evidence_accepts_the_policy_labels_and_case_outcome_on_their_kinds() 
     assert!(out(&run(&["verify-evidence", ds], None)).contains("OK records=5 checkpoints=5"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn tl3_the_new_labels_are_refused_on_the_wrong_kinds_and_nothing_is_written() {
     let d = dir("tl3");
@@ -121,4 +127,23 @@ fn tl3_the_new_labels_are_refused_on_the_wrong_kinds_and_nothing_is_written() {
         assert!(!o.status.success(), "{label} on {kind} must be refused");
     }
     assert!(out(&run(&["verify-evidence", ds], None)).contains("OK records=0"));
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = dir("off-unix");
+    let o = run(&["init", d.to_str().unwrap()], None);
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }

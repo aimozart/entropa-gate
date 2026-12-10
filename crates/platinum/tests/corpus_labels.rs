@@ -39,6 +39,8 @@ fn ev(kind: &str, label: &str, control: &str) -> String {
     )
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn cv1_log_evidence_accepts_each_label_on_its_own_kind_and_the_ledger_verifies() {
     let d = dir("cv1");
@@ -60,6 +62,8 @@ fn cv1_log_evidence_accepts_each_label_on_its_own_kind_and_the_ledger_verifies()
     assert!(out(&run(&["verify-evidence", ds], None)).contains("OK records=4 checkpoints=4"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn cv2_each_label_is_refused_on_every_other_kind_and_nothing_is_written() {
     let d = dir("cv2");
@@ -97,6 +101,8 @@ fn cv2_each_label_is_refused_on_every_other_kind_and_nothing_is_written() {
     assert!(out(&run(&["verify-evidence", ds], None)).contains("OK records=0"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn cv3_no_new_control_code_exists_and_unknown_codes_are_still_refused() {
     let d = dir("cv3");
@@ -121,6 +127,8 @@ fn cv3_no_new_control_code_exists_and_unknown_codes_are_still_refused() {
     assert!(out(&run(&["verify-evidence", ds], None)).contains("OK records=0"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn cv4_the_old_labels_still_work_on_their_kinds() {
     let d = dir("cv4");
@@ -139,4 +147,23 @@ fn cv4_the_old_labels_still_work_on_their_kinds() {
     .status
     .success());
     assert!(out(&run(&["verify-evidence", ds], None)).contains("OK records=2"));
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = dir("off-unix");
+    let o = run(&["init", d.to_str().unwrap()], None);
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }

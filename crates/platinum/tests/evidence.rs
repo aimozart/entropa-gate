@@ -35,6 +35,8 @@ fn out(o: &Output) -> String {
 const RUN: &str = r#"{"kind":"evidence.pipeline_run","label":"silver","decision":"allow","reason":"check_passed","control":"hipaa_164_312_c1","total":7000,"passed":6210,"flagged":790,"detail":"night=2026-11-05 layer=silver valid+quarantine=input","run_id":"run-2026-11-05-s"}"#;
 const CHECK: &str = r#"{"kind":"evidence.control_check","label":"rls_test","decision":"allow","reason":"check_passed","control":"hipaa_164_312_a1","total":25,"passed":25,"flagged":0,"detail":"wrong-actor queries returned zero rows","run_id":"run-rls-1"}"#;
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn ec1_log_and_verify_a_separate_evidence_ledger() {
     let d = dir("ec1");
@@ -55,6 +57,8 @@ fn ec1_log_and_verify_a_separate_evidence_ledger() {
     assert!(out(&run(&["verify", ds], None)).contains("OK records=0"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn ec2_bad_requests_are_refused_and_nothing_is_written() {
     let d = dir("ec2");
@@ -80,6 +84,8 @@ fn ec2_bad_requests_are_refused_and_nothing_is_written() {
     assert!(out(&run(&["verify-evidence", ds], None)).contains("OK records=0"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn ec3_the_detail_text_never_reaches_disk() {
     let d = dir("ec3");
@@ -111,6 +117,8 @@ fn ec3_the_detail_text_never_reaches_disk() {
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn ec4_a_tampered_evidence_record_is_detected() {
     let d = dir("ec4");
@@ -132,6 +140,8 @@ fn ec4_a_tampered_evidence_record_is_detected() {
     assert!(!run(&["verify-evidence", ds], None).status.success());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn ex1_the_export_bundle_lists_records_hashes_and_checkpoints_without_detail() {
     let d = dir("ex1");
@@ -181,6 +191,8 @@ fn ex1_the_export_bundle_lists_records_hashes_and_checkpoints_without_detail() {
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn ex2_an_export_of_a_tampered_ledger_fails() {
     let d = dir("ex2");
@@ -201,6 +213,8 @@ fn ex2_an_export_of_a_tampered_ledger_fails() {
     assert!(!run(&["export-evidence", ds], None).status.success());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn ex3_every_exported_record_carries_a_plain_english_sentence() {
     let d = dir("ex3");
@@ -221,6 +235,8 @@ fn ex3_every_exported_record_carries_a_plain_english_sentence() {
     assert!(!p0.contains("run-2026") && !p1.contains("wrong-actor"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn ex4_the_bundle_carries_everything_a_browser_needs_to_verify_independently() {
     use entropa_core::merkle::leaf_hash;
@@ -253,4 +269,23 @@ fn ex4_the_bundle_carries_everything_a_browser_needs_to_verify_independently() {
         3309 * 2,
         "checkpoints carry the full signature"
     );
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = dir("off-unix");
+    let o = run(&["init", d.to_str().unwrap()], None);
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }

@@ -33,6 +33,8 @@ fn text(o: &Output) -> String {
 
 const REQ: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"How many claims were denied by payer?","output":"SELECT payer, COUNT(*) FROM platinum.denials GROUP BY payer LIMIT 100","run_id":"run-2026-11-05-s","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":120,"output_tokens":40,"cost_micro_usd":90}"#;
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c1_init_log_verify_round_trip() {
     let d = dir("c1");
@@ -52,6 +54,8 @@ fn c1_init_log_verify_round_trip() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c2_nothing_raw_reaches_disk() {
     let d = dir("c2");
@@ -93,6 +97,7 @@ fn walk(p: &std::path::Path) -> Vec<PathBuf> {
     out
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn c3_the_key_file_is_private_and_a_loose_one_is_refused() {
@@ -112,6 +117,8 @@ fn c3_the_key_file_is_private_and_a_loose_one_is_refused() {
     assert!(!text(&o).contains(&std::fs::read_to_string(&key).unwrap().trim().to_string()));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c4_bad_requests_are_refused_and_nothing_is_written() {
     let d = dir("c4");
@@ -135,6 +142,8 @@ fn c4_bad_requests_are_refused_and_nothing_is_written() {
     assert!(text(&v).contains("OK records=0"), "{}", text(&v));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c5_tampering_with_a_record_is_detected() {
     let d = dir("c5");
@@ -154,6 +163,8 @@ fn c5_tampering_with_a_record_is_detected() {
     assert!(!v.status.success());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn c6_a_second_writer_is_refused() {
     let d = dir("c6");
@@ -161,4 +172,23 @@ fn c6_a_second_writer_is_refused() {
     run(&["init", ds], None);
     std::fs::write(d.join("ledger").join(".lock"), b"").unwrap();
     assert!(!run(&["log", ds], Some(REQ)).status.success());
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = dir("off-unix");
+    let o = run(&["init", d.to_str().unwrap()], None);
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }

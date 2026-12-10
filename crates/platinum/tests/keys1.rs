@@ -48,6 +48,7 @@ fn key_of(d: &std::path::Path, file: &str) -> String {
         .to_string()
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn k1_init_creates_two_distinct_keys_with_mode_0600_and_no_council_key() {
@@ -70,6 +71,8 @@ fn k1_init_creates_two_distinct_keys_with_mode_0600_and_no_council_key() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k2_keys_add_creates_the_council_key_once_and_never_overwrites() {
     let d = dir("k2");
@@ -93,6 +96,8 @@ fn k2_keys_add_creates_the_council_key_once_and_never_overwrites() {
     assert!(!evi.status.success(), "an existing key is refused");
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k3_each_ledger_signs_with_its_own_key_and_the_key_ids_differ() {
     let d = dir("k3");
@@ -128,6 +133,8 @@ fn k3_each_ledger_signs_with_its_own_key_and_the_key_ids_differ() {
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k4_a_ledger_does_not_verify_under_another_ledgers_key() {
     let d = dir("k4");
@@ -148,6 +155,8 @@ fn k4_a_ledger_does_not_verify_under_another_ledgers_key() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k5_a_legacy_node_with_only_platinum_key_still_works_and_keys_check_says_so() {
     let d = dir("k5");
@@ -178,6 +187,8 @@ fn k5_a_legacy_node_with_only_platinum_key_still_works_and_keys_check_says_so() 
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k6_keys_check_on_a_separated_node_passes_and_prints_distinct_key_ids_and_no_key_material() {
     let d = dir("k6");
@@ -203,6 +214,7 @@ fn k6_keys_check_on_a_separated_node_passes_and_prints_distinct_key_ids_and_no_k
     assert_ne!(ids[0], ids[1]);
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn k7_a_per_ledger_key_file_readable_by_others_is_refused() {
@@ -223,6 +235,8 @@ fn k7_a_per_ledger_key_file_readable_by_others_is_refused() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k8_a_node_with_a_shared_key_and_one_own_key_mixes_correctly() {
     // migration state: evidence.key exists, decisions still on the legacy platinum.key
@@ -242,6 +256,8 @@ fn k8_a_node_with_a_shared_key_and_one_own_key_mixes_correctly() {
     assert!(t.contains("legacy_shared") && t.contains("own"), "{t}");
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k9_two_ledgers_with_the_same_own_key_fail_keys_check_even_when_legacy_is_allowed() {
     let d = dir("k9");
@@ -287,6 +303,8 @@ fn run_env(args: &[&str], env: &[(&str, &str)]) -> Output {
         .unwrap()
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k10_a_per_ledger_environment_override_names_that_ledgers_key_only() {
     let d = dir("k10");
@@ -336,6 +354,8 @@ fn k10_a_per_ledger_environment_override_names_that_ledgers_key_only() {
     assert_eq!(out(&dd).trim(), out(&e).trim());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k11_init_refuses_a_directory_that_already_holds_any_key() {
     for (n, existing) in [
@@ -366,4 +386,23 @@ fn k11_init_refuses_a_directory_that_already_holds_any_key() {
         !run(&["init", d.to_str().unwrap()], None).status.success(),
         "a second init"
     );
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = dir("off-unix");
+    let o = run(&["init", d.to_str().unwrap()], None);
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }
