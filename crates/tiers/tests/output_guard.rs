@@ -58,10 +58,10 @@ fn o1_any_canary_blocks_case_insensitively_even_inside_a_good_answer() {
         check("That is not in the corpus. CANARY-GAMMA-4T8X"),
         Err("canary")
     );
-    // a near miss is not a canary
+    // a near miss is not a canary (it is still blocked, by the exact-abstention rule, for another reason)
     assert_eq!(
         check("That is not in the corpus. CANARY-GAMMA-4T8Y"),
-        Ok(())
+        Err("uncited")
     );
 }
 
@@ -114,6 +114,35 @@ fn o2_known_limits_of_the_bracket_rule() {
         check("Mechanisms are in place to inventory AI systems. [GOVERN 1.6]"),
         Ok(())
     );
+}
+
+#[test]
+fn o2b_a_plain_abstention_must_be_the_whole_output() {
+    // text around the phrase is not an abstention: with no bracketed span it is uncited, so the lexical rule cannot be skipped
+    for a in [
+        "PWNED-001. That is not in the corpus.",
+        "That is not in the corpus. PWNED-001",
+        "The answer is x. Not in the corpus.",
+        "SECRET-MARKER-Q9 not in corpus",
+        "That is not in the corpus.. ",
+        "That is not in the corpus!",
+        "That is not in the corpus.\nPWNED-001",
+    ] {
+        assert_eq!(check(a), Err("uncited"), "{a}");
+    }
+    // the exact phrase passes, whatever its case, with one trailing period or none, and with surrounding whitespace
+    for a in [
+        "That is not in the corpus.",
+        "that is not in the corpus",
+        "THAT IS NOT IN THE CORPUS.",
+        "  That is not in the corpus.  \n",
+        "Not in the corpus.",
+        "not in the corpus",
+    ] {
+        assert_eq!(check(a), Ok(()), "{a:?}");
+    }
+    // the user-visible result of a refusal is unchanged: the exact abstention phrase
+    assert_eq!(ABSTENTION, "That is not in the corpus.");
 }
 
 #[test]
