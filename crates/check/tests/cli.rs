@@ -81,6 +81,8 @@ fn set_args(d: &Path, guard: &str, out_name: &str) -> Vec<String> {
     ]
 }
 
+// Unix only: runs a checked-in #! sample script, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn c3_sealed_runs_once_prints_a_summary_without_content_and_refuses_a_second_run() {
     let d = scratch("c3");
@@ -121,6 +123,8 @@ fn key(d: &Path, byte: &str) -> (PathBuf, String) {
     )
 }
 
+// Unix only: loads a key file, which is refused off Unix, and runs a checked-in #! sample script, which Windows does not run
+#[cfg(unix)]
 #[test]
 fn c4_prereg_make_verify_and_a_registered_run() {
     let d = scratch("c4");
@@ -428,6 +432,8 @@ fn c6_fuzz_validates_its_arguments_and_wraps_cargo_fuzz() {
     assert!(err(&o).contains("does not download"), "{}", err(&o));
 }
 
+// Unix only: loads a key file, which is refused off Unix, and runs a checked-in #! sample script, which Windows does not run
+#[cfg(unix)]
 #[test]
 fn c7_anchoring_end_to_end_make_records_and_sealed_reports_anchored_only_for_a_ledger_that_holds_it(
 ) {
@@ -569,4 +575,41 @@ fn c9_free_space_that_cannot_be_read_is_refused() {
         assert!(err(&o).contains("could not be read"), "{tag}: {}", err(&o));
         assert!(!log.exists(), "{tag}: nothing ran");
     }
+}
+
+// Runs off Unix: only there; key files are refused there, so anchoring a pre-registration through the binary is refused and writes nothing
+#[cfg(not(unix))]
+#[test]
+fn off_unix_the_anchor_binary_refuses_the_key_and_writes_no_ledger() {
+    let d = scratch("c-off-unix");
+    let (kf, _) = key(&d, "7a");
+    let node = d.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    write(&node, "platinum.key", &format!("{}\n", "5c".repeat(32)));
+    let outp = d.join("p.json");
+    let set = sample("sample-set.json");
+    let o = run(&[
+        "prereg",
+        "make",
+        "--stage",
+        "sample",
+        "--file",
+        set.to_str().unwrap(),
+        "--forecast",
+        sample("sample-forecast.json").to_str().unwrap(),
+        "--target",
+        set.to_str().unwrap(),
+        "--key",
+        kf.to_str().unwrap(),
+        "--out",
+        outp.to_str().unwrap(),
+        "--anchor-ledger",
+        node.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&o), 2, "refused: {}", err(&o));
+    assert!(!outp.exists(), "no pre-registration is written");
+    assert!(
+        !node.join("evidence-ledger").exists(),
+        "no ledger is written"
+    );
 }

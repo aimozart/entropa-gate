@@ -104,6 +104,8 @@ fn y2_forecast_limits() {
     assert!(forecast::parse(pad(1024 * 1024 + 1).as_bytes()).is_err());
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn y3_a_prereg_record_must_have_exactly_the_fields_of_the_schema() {
     let d = scratch("y3");
@@ -144,6 +146,8 @@ fn y3_a_prereg_record_must_have_exactly_the_fields_of_the_schema() {
         .contains("exactly the fields"));
 }
 
+// Unix only: runs a checked-in #! sample script, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn y4_the_printed_summary_counts_hits_and_misses_exactly() {
     let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sample");

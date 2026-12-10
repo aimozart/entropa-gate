@@ -33,6 +33,8 @@ fn expected_subject(prereg: &str) -> String {
     hex::encode(h.finalize().as_bytes())
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn a1_record_then_check_and_the_record_is_the_documented_hash_only_event() {
     let d = node("a1", "7a");
@@ -56,6 +58,8 @@ fn a1_record_then_check_and_the_record_is_the_documented_hash_only_event() {
     );
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn a2_check_is_false_for_other_text_other_ledgers_and_a_damaged_ledger() {
     let d = node("a2", "7a");
@@ -93,6 +97,7 @@ fn a2_check_is_false_for_other_text_other_ledgers_and_a_damaged_ledger() {
     );
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
 #[cfg(unix)]
 #[test]
 fn a3_a_wrong_key_does_not_verify_and_a_loose_key_or_missing_key_is_refused() {
@@ -113,6 +118,8 @@ fn a3_a_wrong_key_does_not_verify_and_a_loose_key_or_missing_key_is_refused() {
     assert!(record(&nokey, PREREG).is_err());
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn a4_a_second_anchor_of_the_same_record_is_refused_and_the_ledger_holds_only_hashes() {
     let d = node("a4", "7a");
@@ -140,6 +147,8 @@ fn a4_a_second_anchor_of_the_same_record_is_refused_and_the_ledger_holds_only_ha
 
 fn _unused(_: &Path) {}
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn a5_a_record_with_another_label_but_the_same_detail_is_not_an_anchor() {
     use entropa_ledger::{

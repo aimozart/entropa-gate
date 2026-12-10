@@ -26,6 +26,8 @@ fn opts(dir: &std::path::Path, guard: &str, out: &str) -> Options {
     }
 }
 
+// Unix only: runs a checked-in #! sample script, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m1_the_flawed_sample_guard_fails_honestly_and_the_forecast_is_missed() {
     let d = scratch("m1");
@@ -60,6 +62,8 @@ fn m1_the_flawed_sample_guard_fails_honestly_and_the_forecast_is_missed() {
     );
 }
 
+// Unix only: runs a checked-in #! sample script, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m2_the_fixed_sample_guard_passes_and_the_forecast_is_a_hit() {
     let d = scratch("m2");
