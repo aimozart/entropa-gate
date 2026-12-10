@@ -385,3 +385,39 @@ fn c9_status_names_a_stuck_outbox_entry_with_its_reason_and_exits_1() {
         (1, "pending=0 stuck=1\nstuck 00000001.json malformed")
     );
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c10_configure_again_is_refused_unless_replace_is_given() {
+    let n = node();
+    let args = |replace: bool| {
+        let mut a = vec![
+            "work",
+            "configure",
+            "--dir",
+            &n.dir,
+            "--issuer",
+            "",
+            "--audience",
+            AUD,
+            "--subject",
+            "bob=builder-agent",
+        ];
+        if replace {
+            a.push("--replace");
+        }
+        a.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let issuer = n.p("issuer.pub");
+    let run = |replace: bool| {
+        let mut a = args(replace);
+        a[5] = issuer.clone();
+        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+        gate(&refs, "")
+    };
+    assert_eq!(run(false).0, 1, "a second configure is refused");
+    let (code, out, _) = run(true);
+    assert_eq!((code, out.trim()), (0, "configured"));
+    assert!(Path::new(&n.dir).join("work-trust.json.prev-1").is_file());
+}
