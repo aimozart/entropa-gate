@@ -830,3 +830,50 @@ fn t20_the_same_event_by_the_same_writer_at_the_same_time_is_refused_as_a_duplic
     );
     assert!(records(&n).starts_with("OK records=1 "));
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t21_a_gap_in_the_outbox_numbers_is_tolerated_and_a_queued_event_is_never_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let b = bob(&n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    let w = n.dir.join("work");
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let first = record_work(&n.dir, &b, &req("green_commit"), NOW + 1);
+    let out = n.dir.join("outbox");
+    let only: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    assert_eq!(only.len(), 1);
+    // a gap: the one waiting event now carries a later number than the count of events gives
+    std::fs::rename(&only[0], out.join("00000003.json")).unwrap();
+    let before = std::fs::read(out.join("00000003.json")).unwrap();
+    let second = record_work(&n.dir, &b, &req("test_run"), NOW + 2);
+    let third = record_work(&n.dir, &b, &req("finding"), NOW + 3);
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(first, Err(WorkError::Queued));
+    assert_eq!(second, Err(WorkError::Queued), "a gap is tolerated");
+    assert_eq!(third, Err(WorkError::Queued), "a gap is tolerated");
+    assert_eq!(
+        std::fs::read(out.join("00000003.json")).unwrap(),
+        before,
+        "a waiting event is never written over"
+    );
+    assert_eq!(outbox_pending(&n.dir), 3);
+    assert_eq!(replay_outbox(&n.dir, NOW + 4), Ok(3));
+    let kinds: Vec<_> = read_work(&n.dir)
+        .unwrap()
+        .into_iter()
+        .map(|(_, m)| m.event.as_str().to_string())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["red_commit", "green_commit", "test_run", "finding"],
+        "the waiting events keep the order they were queued in"
+    );
+}
