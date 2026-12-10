@@ -53,7 +53,9 @@ for j in windows macos; do
   printf '%s\n' "$body" | grep -q "scripts/tests/ci-platforms.sh --check-skips $j " || bad "job $j does not check its skips against the list"
   printf '%s\n' "$body" | grep -q "hashFiles('Cargo.lock'" || bad "job $j has no cache keyed on Cargo.lock"
   for c in entropa-winsec entropa-core entropa-gate entropa-tokens; do
-    printf '%s\n' "$body" | grep -q -- "-p $c" || bad "job $j does not build and test $c"
+    printf '%s\n' "$body" | grep -E 'cargo build ' | grep -qE -- "-p $c( |$)" || bad "job $j does not build $c (its cargo build line)"
+    # on the test line the crate must come before the first "--" (after it, cargo passes words to the test binaries) and before any pipe
+    printf '%s\n' "$body" | grep -E 'cargo test ' | sed -e 's/ -- .*//' -e 's/|.*//' | grep -qE -- "-p $c( |$)" || bad "job $j does not test $c (its cargo test line, before -- and any pipe)"
   done
 done
 # ENTROPA_REQUIRE_TOOLS stays "1" in the main workflow: the relaxation is for these two jobs only
