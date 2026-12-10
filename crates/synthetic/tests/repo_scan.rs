@@ -410,3 +410,27 @@ fn t6_the_card_finder_and_the_allowlist_parser_work() {
     let a = parse_allowlist("exact 378282246310005 | published test number\nprefix 400000 path crates/egress | generated sets").unwrap();
     assert_eq!((a.exact.len(), a.prefixes.len()), (1, 1));
 }
+
+#[test]
+fn t7_a_windows_relative_path_is_keyed_with_forward_slashes_and_matches_the_allowlist() {
+    let a = parse_allowlist(
+        "prefix 400000 path crates/egress | generated sets for the egress evaluation",
+    )
+    .unwrap();
+    // built at run time so that no card-shaped literal sits in the repository
+    let (allowed_digits, other_digits) = (
+        format!("400000{}", "1234567899"),
+        format!("500000{}", "1234567899"),
+    );
+    let key = rel_key(r"crates\egress\eval_dev\set.json");
+    assert_eq!(key, "crates/egress/eval_dev/set.json");
+    assert!(card_allowed(&a, &allowed_digits, &key));
+    assert!(
+        !card_allowed(&a, &allowed_digits, &rel_key(r"crates\other\set.json")),
+        "a path outside the allowed prefix is still refused"
+    );
+    assert!(
+        !card_allowed(&a, &other_digits, &key),
+        "another digit prefix is refused"
+    );
+}
