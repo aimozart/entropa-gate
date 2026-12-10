@@ -14,6 +14,7 @@ pub mod node;
 pub mod opts;
 #[cfg(feature = "plant")]
 pub mod plant;
+pub mod work;
 
 /// A short, input-free error.
 #[derive(Debug, Clone, PartialEq, Eq)]
