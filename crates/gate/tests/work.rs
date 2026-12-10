@@ -1,7 +1,6 @@
 //! Work records on the node: a writer's token decides which event types it may record; the event has closed codes, ids, hashes and
 //! counts only; the ledger verifies offline from a copy, a changed byte fails, and a later copy must extend the one verified before.
 //! Approvals given on a keyless human's word are recorded only for publish, merge and deploy. Test keys only; no network.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_approvals::{
     check, encode as encode_approval, sign as sign_approval, ActionClass, Actor, AttestationPolicy,
@@ -129,6 +128,8 @@ fn records(n: &Node) -> String {
     verify_work(&n.dir).unwrap()
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t1_the_building_token_cannot_write_the_reviewing_types_and_nothing_is_written() {
     let n = node();
@@ -148,6 +149,8 @@ fn t1_the_building_token_cannot_write_the_reviewing_types_and_nothing_is_written
     assert!(records(&n).starts_with("OK records=0 "), "{}", records(&n));
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t2_the_reviewing_token_cannot_write_the_building_types_and_nothing_is_written() {
     let n = node();
@@ -161,6 +164,8 @@ fn t2_the_reviewing_token_cannot_write_the_building_types_and_nothing_is_written
     assert!(records(&n).starts_with("OK records=0 "));
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t3_expired_other_audience_unknown_issuer_revoked_and_unknown_subject_tokens_are_refused() {
     let n = node();
@@ -196,6 +201,8 @@ fn t3_expired_other_audience_unknown_issuer_revoked_and_unknown_subject_tokens_a
     assert!(records(&n).starts_with("OK records=0 "));
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t4_malformed_events_are_refused_bad_event() {
     let n = node();
@@ -244,6 +251,8 @@ fn t4_malformed_events_are_refused_bad_event() {
     assert!(records(&n).starts_with("OK records=0 "));
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t5_an_event_type_outside_the_closed_list_is_refused_and_the_list_is_exactly_nine() {
     let n = node();
@@ -263,6 +272,8 @@ fn t5_an_event_type_outside_the_closed_list_is_refused_and_the_list_is_exactly_n
     assert_eq!(got.len(), 9);
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t6_a_red_then_a_green_commit_verify_and_the_ledger_holds_no_token_or_name() {
     let n = node();
@@ -326,6 +337,8 @@ fn exported() -> (Node, PathBuf) {
     (n, out)
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t7_tamper_a_byte_in_a_record_or_a_checkpoint_a_dropped_or_swapped_record_each_fail() {
     let (n, out) = exported();
@@ -383,6 +396,8 @@ fn t7_tamper_a_byte_in_a_record_or_a_checkpoint_a_dropped_or_swapped_record_each
     );
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t8_the_export_holds_no_private_key() {
     let (n, out) = exported();
@@ -471,6 +486,8 @@ fn attested(n: &Node, a: &Appr, rid: &str, ts: u64) -> Result<u64, WorkError> {
     record_approval(&n.dir, &signed(&a.alice, &e), ts)
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t9_an_attested_approval_for_publish_is_recorded_as_attested_and_opens_nothing() {
     let n = node();
@@ -502,6 +519,8 @@ fn t9_an_attested_approval_for_publish_is_recorded_as_attested_and_opens_nothing
     ));
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t14_an_attested_approval_for_delete_spend_or_credentials_is_refused_and_not_written() {
     let n = node();
@@ -525,6 +544,8 @@ fn t14_an_attested_approval_for_delete_spend_or_credentials_is_refused_and_not_w
     );
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t9b_after_the_human_has_a_key_and_the_grant_is_removed_a_new_attestation_is_refused() {
     let n = node();
@@ -546,6 +567,8 @@ fn t9b_after_the_human_has_a_key_and_the_grant_is_removed_a_new_attestation_is_r
     );
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t10_an_approval_signed_by_the_humans_own_key_is_recorded_and_a_changed_byte_is_refused() {
     let n = node();
@@ -581,6 +604,8 @@ fn t10_an_approval_signed_by_the_humans_own_key_is_recorded_and_a_changed_byte_i
     ));
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t11_when_the_ledger_cannot_be_written_the_event_waits_in_the_outbox_and_is_appended_once() {
     use std::os::unix::fs::PermissionsExt;
@@ -605,6 +630,8 @@ fn t11_when_the_ledger_cannot_be_written_the_event_waits_in_the_outbox_and_is_ap
     );
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t12_a_time_more_than_five_minutes_ahead_is_refused_and_a_past_time_is_kept() {
     let n = node();
@@ -624,6 +651,8 @@ fn t12_a_time_more_than_five_minutes_ahead_is_refused_and_a_past_time_is_kept() 
     assert_eq!(w[0].1.severity, Some(Severity::High));
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t13_the_work_module_has_no_network_code() {
     let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/work.rs")).unwrap();
@@ -641,6 +670,8 @@ fn t13_the_work_module_has_no_network_code() {
     }
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t15_each_record_shows_which_subject_wrote_it_and_as_which_handle() {
     let n = node();
@@ -677,6 +708,8 @@ fn t15_each_record_shows_which_subject_wrote_it_and_as_which_handle() {
     );
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn t16_a_later_copy_must_extend_the_root_verified_before() {
     let n = node();
