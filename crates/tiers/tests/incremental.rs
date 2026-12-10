@@ -351,8 +351,10 @@ fn i12_the_writer_lock_is_waited_for_and_given_up_on_at_the_timeout() {
     let d = dir("i12");
     let kid = key_id(&seed_probe("i12"));
     let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
         .create(true)
-        .append(true)
+        .truncate(false)
         .open(d.join("evidence-ledger/.append.lock"))
         .unwrap();
     held.lock().unwrap();
