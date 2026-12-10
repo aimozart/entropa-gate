@@ -14,6 +14,7 @@ scripts/tests/no-unsafe-outside-winsec.sh
 scripts/tests/winsec-publishable.sh
 scripts/tests/ci-platforms.sh
 scripts/tests/keys-unix-tests.sh
+scripts/tests/visible-skips.sh
 scripts/tests/container-limits.sh
 scripts/tests/container-caps.sh
 scripts/tests/mutants-speed.sh
