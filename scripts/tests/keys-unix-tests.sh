@@ -10,6 +10,9 @@
 # In crates/check/tests the key file platinum.key, release's load_key, the "--key" flag and a pre-registration make(...) count (each loads a key file), and the same off-Unix
 # refusal test is required once, in crates/check/tests/cli.rs: the anchor binary run off Unix with --anchor-ledger is refused and
 # writes no ledger.
+# In crates/mockview/tests a call of the platinum export (export_evidence) counts: it loads the node's key file. (A key file only
+# written into a directory to prove it never reaches the output, or the bare words "platinum.key" in a list of banned strings, do
+# not count: nothing loads them.)
 # A file that is #![cfg(unix)] or #![cfg(feature = ...)] as a whole is skipped only if listed in WHOLE_FILE with its reason.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -20,8 +23,9 @@ MARK = re.compile(r'"init"|\bkeys::init\(|\bplatinum::init\(|platinum\.key')
 RMARK = re.compile(r'"keygen"')
 PMARK = re.compile(r'"init"|(?<![.\w])init\(|\bplatinum::init\(|(platinum|decisions|evidence)\.key')
 FN = re.compile(r"^(\s*)(pub(\([^)]*\))?\s+)?fn\s+(\w+)")
+MMARK = re.compile(r'\bexport_evidence\(')
 CMARK = re.compile(r'platinum\.key|\bload_key\(|"--key"|(?<![.\w])make\(')
-files = subprocess.run(["git", "ls-files", "crates/gate/tests/*.rs", "crates/platinum/tests/*.rs", "crates/release/tests/*.rs", "crates/check/tests/*.rs"], capture_output=True, text=True).stdout.split()
+files = subprocess.run(["git", "ls-files", "crates/gate/tests/*.rs", "crates/platinum/tests/*.rs", "crates/release/tests/*.rs", "crates/check/tests/*.rs", "crates/mockview/tests/*.rs"], capture_output=True, text=True).stdout.split()
 bad = []
 for f in files:
     if f in WHOLE_FILE:
@@ -37,7 +41,7 @@ for f in files:
             fns[cur][1].append(l)
     body = {n: "\n".join(b) for n, (s, b) in fns.items()}
     plat = f.startswith("crates/platinum/") or f.startswith("crates/release/") or f.startswith("crates/check/")
-    mark = RMARK if f.startswith("crates/release/") else CMARK if f.startswith("crates/check/") else PMARK if plat else MARK
+    mark = RMARK if f.startswith("crates/release/") else MMARK if f.startswith("crates/mockview/") else CMARK if f.startswith("crates/check/") else PMARK if plat else MARK
     keyed = {n for n, b in body.items() if mark.search(re.sub(r"//.*", "", b))}
     changed = True
     while changed:
