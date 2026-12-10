@@ -52,6 +52,19 @@ impl PinSource for entropa_egress::policy::Policy {
     }
 }
 
+/// The closed advice code for a detector error: the supervised runtime's own codes are kept, any other code is plain `error`.
+fn error_code(code: &str) -> &'static str {
+    match code {
+        "busy" => "error_busy",
+        "crash" => "error_crash",
+        "bad_frame" => "error_bad_frame",
+        "memory" => "error_memory",
+        "too_large" => "error_too_large",
+        "spawn" => "error_spawn",
+        _ => "error",
+    }
+}
+
 /// What is committed in the record about the detector: no text, no model output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Advice {
@@ -59,7 +72,8 @@ pub struct Advice {
     pub id: String,
     /// The first 16 hex of the pinned model hash.
     pub sha256_16: String,
-    /// `scored`, `timeout`, `error`, or a skip code: `error_no_pin` (the tier's signed policy pins no detector), `error_pin_mismatch` (it pins
+    /// `scored`, `timeout`, `error`, a closed error code of the supervised runtime (`error_busy`, `error_crash`, `error_bad_frame`,
+    /// `error_memory`, `error_too_large`, `error_spawn`), or a skip code: `error_no_pin` (the tier's signed policy pins no detector), `error_pin_mismatch` (it pins
     /// another model).
     pub outcome: &'static str,
     /// The score, for `scored` only.
@@ -102,7 +116,7 @@ impl Advice {
             } if score_milli <= 1000 => ("scored", Some(score_milli), Some(latency_ms)),
             DetectorOutcome::Scored { latency_ms, .. } => ("error", None, Some(latency_ms)),
             DetectorOutcome::Timeout { latency_ms } => ("timeout", None, Some(latency_ms)),
-            DetectorOutcome::Error(_) => ("error", None, None),
+            DetectorOutcome::Error(code) => (error_code(code), None, None),
         };
         Advice {
             id: pin.id.clone(),

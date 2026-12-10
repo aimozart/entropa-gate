@@ -314,7 +314,8 @@ impl Drop for Supervisor {
 }
 
 /// The supervised child as the gate's advisory detector: it holds the model file (already checked against its pin) and the supervisor.
-/// The gate asks it only on tiers whose signed policy pins this model (`Gate::decide_advised`). RED: interface only.
+/// The gate asks it only on tiers whose signed policy pins this model (`Gate::decide_advised`); a model file that does not match its pin is
+/// refused here, before any child exists.
 #[derive(Debug)]
 pub struct SupervisedDetector {
     sup: Supervisor,
@@ -323,12 +324,22 @@ pub struct SupervisedDetector {
 impl SupervisedDetector {
     /// Load the model file under its pin and make the supervisor.
     pub fn new(
-        cfg: Config,
+        mut cfg: Config,
         model_path: &Path,
         pin: &DetectorPin,
     ) -> Result<SupervisedDetector, &'static str> {
-        let _ = (model_path, pin);
-        Err("unsupported")
+        use entropa_tiers::detector::LoadError;
+        let model = ModelFile::load(model_path, pin).map_err(|e| match e {
+            LoadError::Missing => "model_missing",
+            LoadError::WrongHash => "model_wrong_hash",
+            LoadError::Unreadable => "model_unreadable",
+        })?;
+        // the child is told where the checked file is; it must check the hash again on what it maps (the fake child does not)
+        cfg.args.push(model_path.to_string_lossy().into_owned());
+        Ok(SupervisedDetector {
+            sup: Supervisor::new(cfg)?,
+            model,
+        })
     }
     /// The model file, for `decide_advised`.
     pub fn model(&self) -> &ModelFile {
