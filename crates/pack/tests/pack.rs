@@ -220,6 +220,7 @@ fn p5_a_path_that_leaves_the_pack_or_is_not_plain_is_refused() {
             } else {
                 d.join(target)
             };
+            #[cfg(unix)]
             std::os::unix::fs::symlink(&tgt, d.join("models/enc1.bin")).unwrap();
             assert_eq!(
                 code(verify(&d, &pubkey())),
@@ -231,6 +232,7 @@ fn p5_a_path_that_leaves_the_pack_or_is_not_plain_is_refused() {
         let d = good(&t.path().join("dirlink"));
         let real = t.path().join("realmodels");
         std::fs::rename(d.join("models"), &real).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&real, d.join("models")).unwrap();
         assert_eq!(code(verify(&d, &pubkey())), "path_escape");
     }
