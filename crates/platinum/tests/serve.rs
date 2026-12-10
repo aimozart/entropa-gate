@@ -9,14 +9,17 @@ use std::time::Duration;
 const REQ: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"How many claims were denied by payer?","output":"SELECT payer_id FROM platinum_denials_by_payer LIMIT 10","run_id":"run-http-1","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
 
 struct Server {
-    child: Child,
+    // the server process; None for a stand-in listener that runs in a thread of this test (no process to stop)
+    child: Option<Child>,
     port: u16,
     dir: PathBuf,
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(c) = self.child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
@@ -82,7 +85,11 @@ fn start_on(name: &str, stale_lock: bool, port: u16) -> Result<Server, String> {
                 .output()
                 .unwrap();
             if key.trim() == String::from_utf8_lossy(&o.stdout).trim() && !key.trim().is_empty() {
-                return Ok(Server { child, port, dir });
+                return Ok(Server {
+                    child: Some(child),
+                    port,
+                    dir,
+                });
             }
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -282,7 +289,7 @@ fn early_refusing_server() -> Server {
         }
     });
     Server {
-        child: Command::new("sleep").arg("30").spawn().unwrap(),
+        child: None,
         port,
         dir: PathBuf::from("unused"),
     }
