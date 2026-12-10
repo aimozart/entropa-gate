@@ -69,6 +69,24 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message, exit 1, and no key file exists
+/// afterwards (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn a1w_off_unix_init_refuses_and_leaves_no_key_file() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("node");
+    let (code, out, err) = bin(&["init", "--dir", d.to_str().unwrap()], None);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(
+        err.contains("key files are not supported on this platform yet"),
+        "{err}"
+    );
+    assert!(!d.join("platinum.key").exists());
+}
+
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn a1_init_makes_a_private_key_in_a_private_directory_and_never_prints_it() {
@@ -124,6 +142,8 @@ fn a2_the_config_has_closed_keys() {
     assert!(Config::parse(&long).is_err(), "81 characters");
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn a3_init_record_verify_status_round_trip_on_the_command_line() {
     let t = tempfile::tempdir().unwrap();
@@ -152,6 +172,8 @@ fn a3_init_record_verify_status_round_trip_on_the_command_line() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn a4_record_refuses_bad_requests_and_changes_nothing() {
     let t = tempfile::tempdir().unwrap();
@@ -190,6 +212,8 @@ fn a4_record_refuses_bad_requests_and_changes_nothing() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn a5_300_planted_canaries_never_reach_a_file_a_receipt_or_stdout() {
     let t = tempfile::tempdir().unwrap();
@@ -232,6 +256,8 @@ fn a5_300_planted_canaries_never_reach_a_file_a_receipt_or_stdout() {
     assert_eq!(hits, 0, "{hits} of 300 canaries leaked");
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn a6_one_changed_byte_in_a_copy_fails_verification_at_five_of_five_positions() {
     let t = tempfile::tempdir().unwrap();
@@ -292,6 +318,7 @@ fn a6_one_changed_byte_in_a_copy_fails_verification_at_five_of_five_positions() 
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn a7_a_key_file_that_others_can_read_is_refused() {
@@ -369,6 +396,7 @@ fn a8_the_library_holds_no_network_code_and_never_reads_the_cloud_key_variables(
     assert!(n >= 6, "the source walk found {n} files");
 }
 
+// Runs off Unix: reads the source text only; "platinum.key" is a string it searches for, no key is made or loaded
 #[test]
 fn a9_only_keys_rs_names_the_key_file_and_no_public_function_returns_key_bytes() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -394,6 +422,8 @@ fn a9_only_keys_rs_names_the_key_file_and_no_public_function_returns_key_bytes()
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn a10_a_gate_ledger_verifies_with_the_platinum_verifier_and_the_other_way_round() {
     let t = tempfile::tempdir().unwrap();
@@ -415,6 +445,8 @@ fn a10_a_gate_ledger_verifies_with_the_platinum_verifier_and_the_other_way_round
     assert!(node::verify(&p).unwrap().starts_with("OK records=1"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn a4b_the_library_refuses_a_request_over_the_size_limit_even_when_it_is_valid() {
     let t = tempfile::tempdir().unwrap();

@@ -2,6 +2,7 @@
 //! never write the same key.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn two_inits_write_two_different_keys_in_the_same_format() {
