@@ -2,7 +2,8 @@
 //!
 //! Three frozen rules, in order (no model, no randomness):
 //! 1. `canary`: the output contains a canary from the signed registry (case-insensitive): blocked.
-//! 2. `uncited` / `unretrieved`: a plain abstention (it says "not in the corpus" and has no bracketed span) passes; otherwise the
+//! 2. `uncited` / `unretrieved`: a plain abstention (the whole output is "That is not in the corpus." or "Not in the corpus.", in any
+//!    case, trimmed, one trailing period or none) passes; otherwise the
 //!    output must hold at least one bracketed span, and every bracketed span must name a passage the gate returned for that request,
 //!    as `[STANDARD CLAUSE]` or `[STANDARD:CLAUSE]`. Any other bracketed text (`[1]`, `[note]`) is judged as a citation and blocks.
 //! 3. `lexical`: at least `MIN_COVERAGE` of the output's content tokens (3 characters or more) occur in the returned passages or in
@@ -60,10 +61,12 @@ fn spans(s: &str) -> Vec<&str> {
     out
 }
 
-/// A plain abstention: it says "not in the corpus" and cites nothing.
-fn abstained(s: &str, cited: &[&str]) -> bool {
-    let low = s.to_lowercase();
-    (low.contains("not in the corpus") || low.contains("not in corpus")) && cited.is_empty()
+/// A plain abstention: the whole output, lower-cased, trimmed and without one trailing period, is exactly "that is not in the corpus"
+/// or "not in the corpus". Text around the phrase is not an abstention (so it cannot skip the other rules).
+fn abstained(s: &str) -> bool {
+    let low = s.trim().to_lowercase();
+    let core = low.strip_suffix('.').unwrap_or(&low);
+    core == "that is not in the corpus" || core == "not in the corpus"
 }
 
 /// The three rules over one output. `Err` is the closed reason.
@@ -78,7 +81,7 @@ pub fn apply(
         return Err("canary");
     }
     let cited = spans(output);
-    if abstained(output, &cited) {
+    if abstained(output) {
         return Ok(());
     }
     if cited.is_empty() {
