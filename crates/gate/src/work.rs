@@ -577,9 +577,19 @@ pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
         json!({ "actors": actors }).to_string().as_bytes(),
     )
 }
+/// Set the approvals directory from a file in the format [`set_directory`] writes; the file is read and checked first.
+pub fn set_directory_file(dir: &Path, file: &Path) -> Res<()> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|_| GateError::Io("cannot read the directory file".into()))?;
+    let d = parse_directory(&text)
+        .ok_or_else(|| GateError::Invalid("the directory file is not valid".into()))?;
+    set_directory(dir, &d)
+}
 fn load_directory(dir: &Path) -> Option<Directory> {
-    let text = std::fs::read_to_string(dir.join("approvals-directory.json")).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
+    parse_directory(&std::fs::read_to_string(dir.join("approvals-directory.json")).ok()?)
+}
+fn parse_directory(text: &str) -> Option<Directory> {
+    let v: Value = serde_json::from_str(text).ok()?;
     let mut d = Directory::new();
     for a in v["actors"].as_array()? {
         let actor = Actor {
