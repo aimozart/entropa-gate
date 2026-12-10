@@ -6,6 +6,7 @@ use entropa_core::merkle;
 use entropa_core::Probe;
 use entropa_gate::{cli, node};
 use entropa_witness::anchor_file::decode_anchor;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -20,7 +21,9 @@ fn fresh(root: &Path, name: &str, seed_byte: u8) -> PathBuf {
     std::fs::create_dir_all(d.join("ledger")).unwrap();
     let k = d.join("platinum.key");
     std::fs::write(&k, format!("{}\n", format!("{seed_byte:02x}").repeat(32))).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
     d
 }
@@ -76,11 +79,13 @@ fn write_lines(p: &Path, l: &[String]) {
 fn copy_ledger(from: &Path, to: &Path) {
     std::fs::create_dir_all(to.join("ledger")).unwrap();
     std::fs::copy(from.join("platinum.key"), to.join("platinum.key")).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(
         to.join("platinum.key"),
         std::fs::Permissions::from_mode(0o600),
     )
     .unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
     for f in ["records.log", "checkpoints.log"] {
         std::fs::copy(from.join("ledger").join(f), to.join("ledger").join(f)).unwrap();

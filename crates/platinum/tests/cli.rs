@@ -93,6 +93,7 @@ fn walk(p: &std::path::Path) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(unix)]
 #[test]
 fn c3_the_key_file_is_private_and_a_loose_one_is_refused() {
     use std::os::unix::fs::PermissionsExt;

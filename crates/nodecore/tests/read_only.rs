@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_core::Probe;
 use entropa_ledger::{FileStore, LedgerStore};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -32,6 +33,7 @@ fn ledger(tag: &str, n: u32) -> (PathBuf, String) {
 fn make_read_only(dir: &Path) {
     for e in walk(dir) {
         let m = if e.is_dir() { 0o555 } else { 0o444 };
+        #[cfg(unix)]
         std::fs::set_permissions(&e, std::fs::Permissions::from_mode(m)).unwrap();
     }
 }

@@ -2,7 +2,6 @@
 //! reads the key file is `load`, which hands back a signer object (it can sign; it cannot be turned back into the seed by this crate).
 use crate::{GateError, Res};
 use entropa_core::Probe;
-use std::io::Read;
 use std::path::Path;
 
 fn io<T>(m: &str) -> Res<T> {
@@ -11,33 +10,56 @@ fn io<T>(m: &str) -> Res<T> {
 
 /// Create the data directory (0700), the key file (0600) and the ledger store. Refuses to run twice.
 pub fn init(dir: &Path) -> Res<()> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let key = dir.join("platinum.key");
     if key.exists() {
         return io("already initialised");
     }
+    private_dir(dir)?;
+    let mut seed = [0u8; 32];
+    getrandom::getrandom(&mut seed).map_err(|_| GateError::Io("no random source".into()))?;
+    let mut f = new_private_file(&key)?;
+    std::io::Write::write_all(&mut f, format!("{}\n", hex::encode(seed)).as_bytes())
+        .map_err(|_| GateError::Io("cannot write the key file".into()))?;
+    std::fs::create_dir_all(dir.join("ledger"))
+        .map_err(|_| GateError::Io("cannot create the store".into()))?;
+    Ok(())
+}
+
+/// Unix: create the data directory with mode 0700.
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> Res<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .map_err(|_| GateError::Io("cannot create the directory".into()))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-        .map_err(|_| GateError::Io("cannot make the directory private".into()))?;
-    let mut seed = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut seed))
-        .map_err(|_| GateError::Io("no random source".into()))?;
-    let mut f = std::fs::OpenOptions::new()
+        .map_err(|_| GateError::Io("cannot make the directory private".into()))
+}
+
+/// Other platforms: no owner-only access check yet, so no key directory or key file is created (fail closed).
+#[cfg(not(unix))]
+fn private_dir(_dir: &Path) -> Res<()> {
+    io("key files are not supported on this platform yet (no owner-only access check)")
+}
+
+/// Unix: create a new key file with mode 0600 (refuses an existing file).
+#[cfg(unix)]
+fn new_private_file(path: &Path) -> Res<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&key)
-        .map_err(|_| GateError::Io("cannot create the key file".into()))?;
-    std::io::Write::write_all(&mut f, format!("{}\n", hex::encode(seed)).as_bytes())
-        .map_err(|_| GateError::Io("cannot write the key file".into()))?;
-    std::fs::create_dir_all(dir.join("ledger"))
-        .map_err(|_| GateError::Io("cannot create the store".into()))?;
-    Ok(())
+        .open(path)
+        .map_err(|_| GateError::Io("cannot create the key file".into()))
+}
+
+/// Other platforms: no key file is created (fail closed).
+#[cfg(not(unix))]
+fn new_private_file(_path: &Path) -> Res<std::fs::File> {
+    io("key files are not supported on this platform yet (no owner-only access check)")
 }
 
 /// Unix: a key file is private when neither group nor others may read or write it (mode & 0o077 == 0).

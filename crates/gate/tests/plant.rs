@@ -2,6 +2,7 @@
 #![cfg(feature = "plant")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_gate::{cli, node, plant::plant};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,9 @@ fn ledger(root: &Path, seed: u8, n: u32) -> PathBuf {
     std::fs::create_dir_all(d.join("ledger")).unwrap();
     let k = d.join("platinum.key");
     std::fs::write(&k, format!("{}\n", format!("{seed:02x}").repeat(32))).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
     for i in 1..=n {
         node::record(&d, &req(i)).unwrap();

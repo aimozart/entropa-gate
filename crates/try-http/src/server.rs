@@ -12,7 +12,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::convert::Infallible;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -266,8 +266,7 @@ fn line(text: &str) {
 /// Run the server until the process is stopped. Errors are start-up errors (no request text is ever in them).
 pub async fn run(s: Settings) -> Result<(), String> {
     let mut salt = vec![0u8; 32];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut salt))
+    getrandom::getrandom(&mut salt)
         .map_err(|_| "cannot read random bytes for the salt".to_string())?;
     HeaderValue::from_str(&s.allow_origin)
         .map_err(|_| "--allow-origin is not a valid header value".to_string())?;

@@ -7,6 +7,7 @@ use entropa_check::sealed::{run, Options};
 use entropa_check::set::{parse, Case};
 use entropa_check::target::{run_case, Reason, Verdict};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
@@ -190,6 +191,7 @@ fn t6_a_process_the_target_leaves_running_is_stopped() {
     assert!(!alive, "the child the target left running was stopped");
 }
 
+#[cfg(unix)]
 #[test]
 fn t7_a_file_still_open_for_writing_is_retried_until_it_can_run() {
     let d = scratch("t7");

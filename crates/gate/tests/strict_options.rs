@@ -2,6 +2,7 @@
 //! A mistyped `--require-anchors` must never turn into a pass. Fixed test seed; synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_gate::{cli, node};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +11,9 @@ fn ledger(root: &Path) -> PathBuf {
     std::fs::create_dir_all(d.join("ledger")).unwrap();
     let k = d.join("platinum.key");
     std::fs::write(&k, format!("{}\n", "07".repeat(32))).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
     node::record(&d, r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"o","run_id":"r1","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":1,"output_tokens":4,"cost_micro_usd":9,"ts":1700000001}"#).unwrap();
     d

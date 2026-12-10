@@ -4,6 +4,7 @@
 use entropa_standards::seal;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -62,6 +63,7 @@ fn world() -> World {
     std::fs::create_dir(&node).unwrap();
     let fake = t.path().join("fake-platinum.sh");
     std::fs::write(&fake, "#!/bin/sh\n# stands in for entropa-platinum: log-evidence NODE_DIR reads one record on stdin\ncat >> \"$2/records.log\"\necho >> \"$2/records.log\"\n").unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     World {
         _t: t,
@@ -376,6 +378,7 @@ fn m8_if_the_record_cannot_be_written_the_server_returns_no_answer() {
     let w = world();
     let broken = w._t.path().join("broken.sh");
     std::fs::write(&broken, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut s = spawn_with(&w, &broken, &w.node, &[]);
     s.init();

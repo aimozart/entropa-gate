@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -134,6 +135,7 @@ fn fake(mode: &str) -> (tempfile::TempDir, String) {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("fake-try");
     std::fs::write(&p, FAKE.replace("@MODE@", mode)).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     let t = format!("binary:{}", p.display());
     (d, t)
@@ -623,6 +625,7 @@ fn s7_a_server_that_is_not_alive_at_the_end_leaks_or_prints_anything_but_status_
     assert_eq!(rep(&o)["reasons"]["no_start_line"], 1, "{}", rep(&o));
 }
 
+#[cfg(unix)]
 #[test]
 fn s8_a_target_that_cannot_be_started_is_a_runner_error_per_scenario_not_a_crash() {
     let d = tempfile::tempdir().unwrap();

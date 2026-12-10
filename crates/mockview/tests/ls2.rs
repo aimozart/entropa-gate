@@ -317,10 +317,12 @@ fn l5_records_equal_the_independent_platinum_export() {
     // the platinum export reads the node key file: write the SAME synthetic test key (generated here from a repeated byte) into this scratch directory only
     let kf = d.join("platinum.key");
     std::fs::write(&kf, format!("{}\n", format!("{SEED_BYTE:02x}").repeat(32))).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::PermissionsExt::set_mode(
         &mut std::fs::metadata(&kf).unwrap().permissions(),
         0o600,
     );
+    #[cfg(unix)]
     std::fs::set_permissions(&kf, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let out = scratch("l5-out");
     generate(
