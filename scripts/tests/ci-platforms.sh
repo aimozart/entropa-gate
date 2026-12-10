@@ -109,6 +109,39 @@ for b in bad: print(b)
 PY
 )"
 [ -z "$ui" ] || while IFS= read -r l; do bad "$l"; done <<< "$ui"
+# release's SBOM tests read `cargo metadata --offline` for the whole workspace on Linux's target list, so the group that tests
+# entropa-release first downloads every locked package (cargo fetch --locked, which a group's own build does not do): ONLY that
+# group, before its test step, with the reason in a comment line directly above the step
+fetch="$(python3 - "$W" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+raw = open(sys.argv[1]).read().split("\n")
+bad = []
+for j in ("windows", "macos"):
+    job = d["jobs"][j]
+    rel = [g for g in job["strategy"]["matrix"]["include"] if "entropa-release" in g["packages"].split()]
+    if len(rel) != 1:
+        bad.append(f"job {j}: entropa-release is not in exactly one group"); continue
+    name = rel[0]["name"]
+    steps = job["steps"]
+    f = [(i, s) for i, s in enumerate(steps) if "cargo fetch" in str(s.get("run", ""))]
+    if len(f) != 1:
+        bad.append(f"job {j}: no single cargo fetch step for the {name} group (release's SBOM tests need every locked package)"); continue
+    i, s = f[0]
+    if str(s.get("if", "")).replace(" ", "") != f"matrix.name=='{name}'":
+        bad.append(f"job {j}: the cargo fetch step does not run only for the {name} group (if: matrix.name == '{name}')")
+    if "cargo fetch --locked" not in str(s["run"]):
+        bad.append(f"job {j}: the fetch step is not cargo fetch --locked")
+    test = [k for k, t in enumerate(steps) if "cargo test" in str(t.get("run", ""))]
+    if not test or i > test[0]:
+        bad.append(f"job {j}: the cargo fetch step is not before the test step")
+    n = [k for k, l in enumerate(raw) if "name:" in l and str(s.get("name")) in l]
+    if not n or not any(raw[k - 1].strip().startswith("#") and "reason" in raw[k - 1] for k in n):
+        bad.append(f"job {j}: the cargo fetch step has no '# reason: ...' line directly above it")
+for b in bad: print(b)
+PY
+)"
+[ -z "$fetch" ] || while IFS= read -r l; do bad "$l"; done <<< "$fetch"
 grep -qE '^\s*#.*[Nn]ode.*(18|minimum)' "$W" || bad "the platforms workflow does not state the minimum Node version in a comment"
 # the heavy suites run at the same reduced sizes as the main workflow's pull-request run (its top-level caps), never larger
 top_env() { awk '/^env:[[:space:]]*$/ {on=1; next} on && /^[^[:space:]]/ {exit} on {print}' "$1"; }
