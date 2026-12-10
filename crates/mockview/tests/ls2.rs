@@ -311,6 +311,8 @@ fn l4_no_private_string_no_email_no_banned_word_and_the_allowed_fields_only() {
     }
 }
 
+// Unix only: the platinum export loads the node's key file, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn l5_records_equal_the_independent_platinum_export() {
     let (d, pk) = mock("l5", 12);
