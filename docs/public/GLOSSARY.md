@@ -4,6 +4,8 @@
 - **Checkpoint**: the size of the log and the Merkle root at that size, signed by the log's key.
 - **Closed vocabulary**: a fixed list of allowed words for kinds, labels, decisions and reasons; anything else is refused.
 - **Consistency proof**: evidence that a later checkpoint extends an earlier one without changing it.
+- **Dev number**: a figure measured on a development set written by the same people who wrote the code; it shows that a mechanism works as designed, but it is not a price or a result (only a held-out round is).
+- **Engine setting (egress)**: a per-tier field of the signed egress policy: `detector` (the default, the heuristic scanner) or `allow_then_detector` (the word-list gate in front of the scanner).
 - **Held-out set**: test cases written by someone other than the person who built the code and kept sealed until one run.
 - **Set spent**: a held-out set that has been run once and is never run again, so it cannot be tuned against.
 - **Set flaw**: a mistake in a test set (not in the code under test), listed with the results and not counted against the code.
@@ -11,8 +13,11 @@
 - **ML-DSA-65**: a post-quantum digital signature scheme (a NIST standard); used for checkpoints, tokens and release manifests.
 - **Mock data, real signed records**: the label on the explorer pages; the traffic is generated, the code that decided, signed and stored it is the real code.
 - **Mutation testing**: changing the code on purpose (for example flipping a comparison) to see whether the tests notice.
+- **not_allowlisted**: the closed reason code of a request that the word-list gate refused; the record holds the code only, never the text.
+- **Registered names**: names an operator lists in the signed egress policy; on a gate tier the word-list gate accepts each exactly as written and as a whole word only, alone or with a possessive 's.
 - **Receipt**: an inclusion proof that one record is in the log at a given checkpoint.
 - **SBOM**: a software bill of materials, the list of packages a build is made from.
 - **Tier (T0 to T3)**: how much a caller may send to a model and what it may do; higher tiers need stronger tokens.
 - **Token**: a signed statement of what a caller may do (tier, actions, corpus, limits, expiry).
 - **Witness**: an independent party that signs the checkpoints it has seen, so a log cannot show two different histories.
+- **Word-list gate**: an egress check that accepts free text only if every word is in a pinned vocabulary (the base word list, British spellings derived by rule, a short list of work words, a closed contraction table and any registered names) and simple shape rules hold (plain punctuation, a digit budget, ASCII only); anything else is refused whole.
