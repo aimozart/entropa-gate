@@ -16,8 +16,8 @@ check_list() {
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     case "$line" in ''|'#'*) continue ;; esac
-    os=$(printf '%s' "$line" | cut -f1); t=$(printf '%s' "$line" | cut -f2); r=$(printf '%s' "$line" | cut -f3-)
-    case "$os" in windows|macos) ;; *) bad "$L line $n: the platform must be windows or macos" ;; esac
+    lo=$(printf '%s' "$line" | cut -f1); t=$(printf '%s' "$line" | cut -f2); r=$(printf '%s' "$line" | cut -f3-)
+    case "$lo" in windows|macos) ;; *) bad "$L line $n: the platform must be windows or macos" ;; esac
     [ -n "$t" ] && [ "$t" != "$line" ] || bad "$L line $n: no test name (fields are tab-separated)"
     [ -n "$r" ] && [ "$r" != "$t" ] || bad "$L line $n: no reason"
   done < "$L"
