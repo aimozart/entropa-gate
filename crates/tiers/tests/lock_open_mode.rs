@@ -54,11 +54,7 @@ fn l3_the_writer_lock_file_is_opened_for_reading_and_writing_and_is_the_only_fil
             continue;
         }
         let text = std::fs::read_to_string(f).unwrap();
-        let rel = f
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = entropa_core::paths::rel_slash(f, &root).unwrap();
         let calls: usize = ["try_lock()", "try_lock_shared()", ".lock_shared()"]
             .iter()
             .map(|w| text.matches(w).count())

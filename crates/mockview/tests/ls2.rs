@@ -70,7 +70,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
                 walk(base, &p, out);
             } else {
                 out.push((
-                    p.strip_prefix(base).unwrap().to_string_lossy().into_owned(),
+                    entropa_core::paths::rel_slash(&p, base).unwrap(),
                     std::fs::read(&p).unwrap(),
                 ));
             }

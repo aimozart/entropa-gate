@@ -1,6 +1,9 @@
 //! R1 task 4: static proof that the server has no network egress, spawns nothing but the record sink, and has no write path. These read the
 //! manifest, the lockfile and the sources; they do not run the server.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// the shared path normaliser of entropa-core, included as source so this crate gains no dependency
+#[path = "../../core/src/paths.rs"]
+mod paths;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -19,13 +22,21 @@ fn sources() -> BTreeMap<String, String> {
                 walk(&p, base, out);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 out.insert(
-                    p.strip_prefix(base).unwrap().to_string_lossy().to_string(),
+                    paths::rel_slash(&p, base).unwrap(),
                     std::fs::read_to_string(&p).unwrap(),
                 );
             }
         }
     }
     walk(&root().join("src"), &root(), &mut out);
+    // the scan saw the files it is about, keyed as the checks name them
+    for f in ["src/main.rs", "src/records.rs", "src/tools.rs"] {
+        assert!(
+            out.contains_key(f),
+            "the source scan did not see {f}: {:?}",
+            out.keys()
+        );
+    }
     out
 }
 
