@@ -625,6 +625,10 @@ impl Policy {
     pub fn detector_pin(&self, tier: Tier) -> Option<&DetectorPin> {
         self.pins.get(&tier)
     }
+    /// The pinned detector pack of a tier (the sha256 of its signed manifest), if the signed policy names one.
+    pub fn detector_pack(&self, _tier: Tier) -> Option<&str> {
+        None
+    }
     /// The detector configuration.
     pub fn detect_cfg(&self) -> &DetectCfg {
         &self.cfg

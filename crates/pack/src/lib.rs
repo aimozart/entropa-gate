@@ -532,6 +532,15 @@ pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, Pac
     out
 }
 
+/// Find the installed pack whose manifest hashes to `pinned_manifest_sha256` (the policy's pack pin) and verify it again.
+pub fn find_installed(
+    _data: &Path,
+    _pinned_manifest_sha256: &str,
+    _key_hex: &str,
+) -> Result<Pack, PackError> {
+    Err(PackError::NotInstalled)
+}
+
 /// Load an installed pack for use: verify the installed copy again and check its manifest sha256 against the policy's pin.
 pub fn load_installed(
     data: &Path,

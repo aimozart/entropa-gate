@@ -402,6 +402,15 @@ impl SupervisedDetector {
     ) -> Result<SupervisedDetector, &'static str> {
         SupervisedDetector::make(cfg, model_path, pin, Some(program_sha256))
     }
+    /// The detector of a verified pack: its first stage's model, which must be the model the policy pins, and its child program,
+    /// pinned to the program hash of the signed manifest.
+    pub fn from_pack(
+        _cfg: Config,
+        _pack: &entropa_pack::Pack,
+        _pin: &DetectorPin,
+    ) -> Result<SupervisedDetector, &'static str> {
+        Err("stub")
+    }
     fn make(
         mut cfg: Config,
         model_path: &Path,
