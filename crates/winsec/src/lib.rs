@@ -114,15 +114,17 @@ pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
 /// The length in bytes of a SID with `sub_authority_count` sub-authorities: an 8-byte header and 4 bytes per sub-authority.
 pub fn sid_len_from_header(sub_authority_count: u8) -> u32 {
-    let _ = sub_authority_count;
-    0
+    8 + 4 * u32::from(sub_authority_count)
 }
 
 /// Whether an access entry of `ace_size` bytes holds the whole SID that starts `sid_offset` bytes into it and is `sid_len` bytes
 /// long. A zero length, an end past the entry, or an overflow is false.
 pub fn ace_holds_sid(ace_size: u16, sid_offset: usize, sid_len: u32) -> bool {
-    let _ = (ace_size, sid_offset, sid_len);
-    true
+    sid_len != 0
+        && usize::try_from(sid_len)
+            .ok()
+            .and_then(|l| sid_offset.checked_add(l))
+            .is_some_and(|end| end <= usize::from(ace_size))
 }
 
 /// A Win32 error code to a closed error.
@@ -139,7 +141,7 @@ pub fn error_of(code: u32) -> ReadError {
 pub fn sid_kind_from_lookup(result: Result<u32, u32>) -> Result<SidKind, ReadError> {
     match result {
         Ok(u) => Ok(sid_kind_of(u)),
-        Err(1332) => Ok(SidKind::Unknown(0)),
+        Err(ERROR_NONE_MAPPED) => Ok(SidKind::Unknown(0)),
         Err(c) => Err(error_of(c)),
     }
 }

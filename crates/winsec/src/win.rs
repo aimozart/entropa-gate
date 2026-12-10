@@ -2,22 +2,29 @@
 //! is released by a guard on every path (`LocalFree` for descriptors and strings, `CloseHandle` for the token), so an early return
 //! cannot leak it. Errors carry a closed kind or a Win32 code, never a path.
 use crate::{
-    entry_kind_of, error_of, inherited_of, sid_kind_from_lookup, Entry, FileAcl, ReadError,
-    SidInfo, SidKind,
+    ace_holds_sid, entry_kind_of, error_of, inherited_of, sid_kind_from_lookup,
+    sid_len_from_header, Entry, FileAcl, ReadError, SidInfo, SidKind,
 };
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_NONE_MAPPED,
+    ERROR_SUCCESS, HANDLE,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetAce, GetTokenInformation, IsValidSid, LookupAccountSidW, TokenUser, ACCESS_ALLOWED_ACE,
-    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    PSID, TOKEN_QUERY, TOKEN_USER,
+    GetAce, GetLengthSid, GetTokenInformation, IsValidSid, LookupAccountSidW, TokenUser,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+// the plain-Rust names in lib.rs must be the system's own values
+const _: () = assert!(crate::ERROR_NONE_MAPPED == ERROR_NONE_MAPPED);
+const _: () = assert!(crate::ERROR_INSUFFICIENT_BUFFER == ERROR_INSUFFICIENT_BUFFER);
 
 /// Most entries read from one list; a longer list is refused as malformed (a key file's list has a handful).
 const MAX_ENTRIES: u32 = 1024;
@@ -111,8 +118,8 @@ unsafe fn sid_info(sid: PSID) -> Result<SidInfo, ReadError> {
         sid_kind_from_lookup(Ok(use_ as u32))?
     } else {
         let e = last_error();
-        if e != 122 {
-            // 122 = ERROR_INSUFFICIENT_BUFFER, the expected answer to the size request; 1332 (no account) maps to an unknown kind
+        if e != ERROR_INSUFFICIENT_BUFFER {
+            // ERROR_INSUFFICIENT_BUFFER is the expected answer to the size request; ERROR_NONE_MAPPED (no account) maps to an unknown kind
             sid_kind_from_lookup(Err(e))?
         } else {
             if name_len == 0 || dom_len == 0 || name_len > MAX_NAME || dom_len > MAX_NAME {
@@ -209,9 +216,33 @@ pub fn read_file_acl(path: &Path) -> Result<FileAcl, ReadError> {
                 // SAFETY: allow and deny entries share the ACCESS_ALLOWED_ACE layout (header, mask, SID start), and the entry's own
                 // size was checked to cover that struct; the mask is a plain read inside it.
                 let mask = unsafe { (*a).Mask };
-                // SAFETY: the SID starts at the SidStart field inside the same entry, which lies within the ACL held by `_sd`;
-                // `sid_info` checks it with IsValidSid before reading it.
-                let sid = unsafe { sid_info(std::ptr::addr_of!((*a).SidStart) as PSID) }?;
+                let off = std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
+                // the entry must hold the SID's fixed 8-byte header before its sub-authority count is read
+                if !ace_holds_sid(header.AceSize, off, 8) {
+                    return Err(ReadError::Malformed);
+                }
+                let sid_ptr = (ace as *const u8).wrapping_add(off);
+                // SAFETY: the entry holds at least `off + 8` bytes (checked just above), so byte `off + 1` (the SID's sub-authority
+                // count) lies inside the entry, inside the ACL held by `_sd`.
+                let sub = unsafe { *sid_ptr.add(1) };
+                let need = sid_len_from_header(sub);
+                // the whole SID, as its header gives its length, must lie inside the entry before anything walks it
+                if !ace_holds_sid(header.AceSize, off, need) {
+                    return Err(ReadError::Malformed);
+                }
+                let psid = sid_ptr as PSID;
+                // SAFETY: the `need` bytes from `psid` lie inside the entry (checked above), and IsValidSid reads no more than the
+                // header says; it only reads.
+                if unsafe { IsValidSid(psid) } == 0 {
+                    return Err(ReadError::Malformed);
+                }
+                // SAFETY: `psid` is a valid SID (just checked) lying inside the entry; GetLengthSid only reads its header.
+                if unsafe { GetLengthSid(psid) } != need {
+                    return Err(ReadError::Malformed);
+                }
+                // SAFETY: `psid` is a valid SID of `need` bytes, all inside the entry within the ACL held by `_sd`, which outlives
+                // this call.
+                let sid = unsafe { sid_info(psid) }?;
                 (mask, sid)
             }
             // an entry type the rule does not know: its SID is not read (its layout differs), and the rule refuses it anyway
