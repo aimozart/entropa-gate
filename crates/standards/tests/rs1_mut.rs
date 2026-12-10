@@ -51,13 +51,15 @@ fn m3_signals_density_and_repetition_are_exact() {
 }
 
 fn file(body: &Value) -> (std::path::PathBuf, String) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let d = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "rs1m-{}-{}",
+        "rs1m-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     ));
     std::fs::create_dir_all(&d).unwrap();
     let p = d.join("h.json");

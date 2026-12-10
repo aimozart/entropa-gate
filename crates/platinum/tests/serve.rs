@@ -45,11 +45,15 @@ fn free_port() -> u16 {
 
 /// Start a server on `port`. Err if it never answered on that port.
 fn start_on(name: &str, stale_lock: bool, port: u16) -> Result<Server, String> {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("srv-{name}-{}-{nanos}", std::process::id()));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "srv-{name}-{}-{nanos}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     assert!(Command::new(exe())
         .args(["init", dir.to_str().unwrap()])
         .status()

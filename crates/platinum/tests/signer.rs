@@ -6,11 +6,15 @@ use entropa_platinum::{init, log_evidence_with, log_with, verify_evidence_with, 
 use std::path::PathBuf;
 
 fn dir(name: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("sg-{name}-{}-{nanos}", std::process::id()))
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "sg-{name}-{}-{nanos}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ))
 }
 
 fn remote() -> Probe {

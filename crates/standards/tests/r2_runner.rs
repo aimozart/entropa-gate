@@ -8,13 +8,15 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 fn tmp(name: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "r2-{name}-{}-{}",
+        "r2-{name}-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     ));
     std::fs::create_dir_all(&d).unwrap();
     d
