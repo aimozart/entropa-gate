@@ -80,9 +80,13 @@ impl IncrementalLedger {
     fn lock(&self) -> Result<std::fs::File, String> {
         let d = self.ledger_dir();
         std::fs::create_dir_all(&d).map_err(|e| io("create dir", e))?;
+        // read and write access: Windows can lock only a handle opened for reading or writing (never append-only); nothing reads,
+        // writes or truncates this file, it only carries the lock
         let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
             .create(true)
-            .append(true)
+            .truncate(false)
             .open(d.join(".append.lock"))
             .map_err(|e| io("lock file", e))?;
         wait_for_lock(|| f.try_lock(), self.lock_timeout)?;
@@ -250,7 +254,8 @@ impl IncrementalLedger {
     }
 }
 
-/// Take the writer lock with `try_lock`, retrying every 2 ms until `timeout`; then refuse.
+/// Take the writer lock with `try_lock`. Only "would block" (another writer holds it) is waited for, retrying every 2 ms until
+/// `timeout`, then refused; any other error is returned at once with its own message (it is not contention).
 fn wait_for_lock(
     mut try_lock: impl FnMut() -> Result<(), std::fs::TryLockError>,
     timeout: Duration,
@@ -259,8 +264,15 @@ fn wait_for_lock(
     loop {
         match try_lock() {
             Ok(()) => return Ok(()),
-            Err(_) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(2)),
-            Err(_) => return Err("the ledger is locked by another writer".into()),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(2))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err("the ledger is locked by another writer".into())
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("cannot take the ledger lock ({:?})", e.kind()))
+            }
         }
     }
 }
