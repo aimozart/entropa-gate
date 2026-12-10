@@ -35,6 +35,8 @@ in_dev bash -ec '
 set -x
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+# the m10 test of entropa-standards drives the real release node binary; without it m10 would skip
+cargo build --release --locked -p entropa-platinum
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked

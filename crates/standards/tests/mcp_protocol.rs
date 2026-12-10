@@ -425,7 +425,7 @@ fn m9_the_server_works_with_no_network_at_all() {
             "answered"
         );
     } else {
-        eprintln!("m9: unshare --net is not permitted here; the no-network behaviour is covered by the static checks only");
+        eprintln!("SKIPPED m9_the_server_works_with_no_network_at_all: unshare --net is not permitted here, so this check was not run (the no-network behaviour is covered by the static checks only)");
     }
 }
 
@@ -434,7 +434,11 @@ fn m10_with_the_real_node_binary_every_retrieval_gives_a_record_that_verifies_of
     let platinum =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/entropa-platinum");
     if !platinum.exists() {
-        eprintln!("m10: entropa-platinum is not built here (./run-cargo.sh build --release -p entropa-platinum); skipped");
+        assert!(
+            std::env::var("ENTROPA_REQUIRE_TOOLS").as_deref() != Ok("1"),
+            "m10: the release entropa-platinum is required (ENTROPA_REQUIRE_TOOLS=1) but was not built (cargo build --release -p entropa-platinum)"
+        );
+        eprintln!("SKIPPED m10_with_the_real_node_binary_every_retrieval_gives_a_record_that_verifies_offline: the release entropa-platinum is not built here (cargo build --release -p entropa-platinum), so this check was not run");
         return;
     }
     let w = world();
