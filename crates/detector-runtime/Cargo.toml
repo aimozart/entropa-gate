@@ -11,11 +11,11 @@ description = "A supervised child process behind the advisory detector slot: one
 entropa-tiers = { path = "../tiers" }
 entropa-tokens = { path = "../tokens" }
 entropa-egress = { path = "../egress" }
+sha2 = "0.10"
+hex = { workspace = true }
 
 [dev-dependencies]
 entropa-core = { path = "../core" }
-sha2 = "0.10"
-hex = { workspace = true }
 
 [lints]
 workspace = true

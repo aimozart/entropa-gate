@@ -73,8 +73,19 @@ struct Worker {
     from_child: Receiver<Reply>,
 }
 impl Worker {
-    fn spawn(cfg: &Config) -> Option<Worker> {
-        let mut child = Command::new(&cfg.program)
+    fn spawn(cfg: &Config, program_sha256: Option<&str>) -> Result<Worker, &'static str> {
+        // pinned: open the program, hash the bytes read through that open file, and execute that same open file by its descriptor
+        // (/proc/self/fd/N), so a path or link swapped after the check does not change what runs; without /proc the start fails
+        // (spawn) and never falls back to the path
+        let held = match program_sha256 {
+            Some(pin) => Some(open_pinned(&cfg.program, pin)?),
+            None => None,
+        };
+        let program: PathBuf = match &held {
+            Some(f) => fd_path(f)?,
+            None => cfg.program.clone(),
+        };
+        let mut child = Command::new(&program)
             .args(&cfg.args)
             .env_clear()
             .current_dir(&cfg.work_dir)
@@ -82,11 +93,12 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .ok()?;
+            .map_err(|_| "spawn")?;
+        drop(held);
         let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
-            return None;
+            return Err("spawn");
         };
         let (to_child, requests) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
@@ -108,7 +120,7 @@ impl Worker {
                 return;
             }
         });
-        Some(Worker {
+        Ok(Worker {
             child,
             to_child,
             from_child,
@@ -119,6 +131,34 @@ impl Worker {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Open the program and check the sha256 of the bytes read through that open file: `program_unreadable` when it cannot be opened or
+/// read as a regular file, `program_mismatch` when the bytes do not hash to the pin.
+fn open_pinned(path: &Path, pin: &str) -> Result<std::fs::File, &'static str> {
+    use sha2::{Digest, Sha256};
+    let mut f = std::fs::File::open(path).map_err(|_| "program_unreadable")?;
+    if !f.metadata().map_err(|_| "program_unreadable")?.is_file() {
+        return Err("program_unreadable");
+    }
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).map_err(|_| "program_unreadable")?;
+    if hex::encode(h.finalize()) != pin {
+        return Err("program_mismatch");
+    }
+    Ok(f)
+}
+
+/// The path that names an open file through its descriptor, in the process that uses it (Unix).
+#[cfg(unix)]
+fn fd_path(f: &std::fs::File) -> Result<PathBuf, &'static str> {
+    use std::os::unix::io::AsRawFd;
+    Ok(PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd())))
+}
+/// Other platforms: no descriptor path, so a pinned program is not started.
+#[cfg(not(unix))]
+fn fd_path(_f: &std::fs::File) -> Result<PathBuf, &'static str> {
+    Err("unsupported")
 }
 
 /// Read one frame; never reads more than the cap allows.
@@ -176,6 +216,7 @@ fn millis(d: Duration) -> u32 {
 /// The supervisor: one worker, started on first use and after every kill.
 pub struct Supervisor {
     cfg: Config,
+    program_sha256: Option<String>,
     slot: Mutex<Option<Worker>>,
 }
 impl std::fmt::Debug for Supervisor {
@@ -186,20 +227,32 @@ impl std::fmt::Debug for Supervisor {
     }
 }
 impl Supervisor {
-    /// Make a supervisor. Off Linux it refuses (`unsupported`): the memory cap could not be enforced there.
+    /// TEST ONLY: a supervisor whose child program is NOT pinned. Not for product wiring: a product path must use [`Supervisor::pinned`].
+    /// Off Linux it refuses (`unsupported`): the memory cap could not be enforced there.
     pub fn new(cfg: Config) -> Result<Supervisor, &'static str> {
+        Supervisor::make(cfg, None)
+    }
+    /// A supervisor whose child program must hash to `program_sha256` (64 lower-case hex) before every start; the child runs from the
+    /// open file that was hashed. A malformed pin is refused (`bad_pin`). Off Linux it refuses (`unsupported`).
+    pub fn pinned(cfg: Config, program_sha256: &str) -> Result<Supervisor, &'static str> {
+        let ok = program_sha256.len() == 64
+            && program_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !ok {
+            return Err("bad_pin");
+        }
+        Supervisor::make(cfg, Some(program_sha256.to_string()))
+    }
+    fn make(cfg: Config, program_sha256: Option<String>) -> Result<Supervisor, &'static str> {
         if !cfg!(target_os = "linux") {
             return Err("unsupported");
         }
         Ok(Supervisor {
             cfg,
+            program_sha256,
             slot: Mutex::new(None),
         })
-    }
-    /// RED: interface only, no check yet.
-    pub fn pinned(cfg: Config, program_sha256: &str) -> Result<Supervisor, &'static str> {
-        let _ = program_sha256;
-        Supervisor::new(cfg)
     }
     /// The live worker's process id, if one is running and idle.
     pub fn worker_pid(&self) -> Option<u32> {
@@ -220,7 +273,10 @@ impl Supervisor {
             return DetectorOutcome::Error("too_large");
         };
         if slot.is_none() {
-            *slot = Worker::spawn(&self.cfg);
+            match Worker::spawn(&self.cfg, self.program_sha256.as_deref()) {
+                Ok(w) => *slot = Some(w),
+                Err(code) => return DetectorOutcome::Error(code),
+            }
         }
         let Some(w) = slot.as_ref() else {
             return DetectorOutcome::Error("spawn");
@@ -327,11 +383,30 @@ pub struct SupervisedDetector {
     model: ModelFile,
 }
 impl SupervisedDetector {
-    /// Load the model file under its pin and make the supervisor.
+    /// TEST ONLY: the child program is NOT pinned. Not for product wiring: a product path must use [`SupervisedDetector::pinned`].
+    /// Loads the model file under its pin and makes the supervisor.
     pub fn new(
+        cfg: Config,
+        model_path: &Path,
+        pin: &DetectorPin,
+    ) -> Result<SupervisedDetector, &'static str> {
+        SupervisedDetector::make(cfg, model_path, pin, None)
+    }
+    /// Load the model file under its pin and make a supervisor whose child program must hash to `program_sha256` before every start
+    /// (see [`Supervisor::pinned`]). The pin lives in the caller's configuration: the signed policy's detector pin does not carry it yet.
+    pub fn pinned(
+        cfg: Config,
+        model_path: &Path,
+        pin: &DetectorPin,
+        program_sha256: &str,
+    ) -> Result<SupervisedDetector, &'static str> {
+        SupervisedDetector::make(cfg, model_path, pin, Some(program_sha256))
+    }
+    fn make(
         mut cfg: Config,
         model_path: &Path,
         pin: &DetectorPin,
+        program_sha256: Option<&str>,
     ) -> Result<SupervisedDetector, &'static str> {
         use entropa_tiers::detector::LoadError;
         let model = ModelFile::load(model_path, pin).map_err(|e| match e {
@@ -341,10 +416,11 @@ impl SupervisedDetector {
         })?;
         // the child is told where the checked file is; it must check the hash again on what it maps (the fake child does not)
         cfg.args.push(model_path.to_string_lossy().into_owned());
-        Ok(SupervisedDetector {
-            sup: Supervisor::new(cfg)?,
-            model,
-        })
+        let sup = match program_sha256 {
+            Some(p) => Supervisor::pinned(cfg, p)?,
+            None => Supervisor::make(cfg, None)?,
+        };
+        Ok(SupervisedDetector { sup, model })
     }
     /// The model file, for `decide_advised`.
     pub fn model(&self) -> &ModelFile {

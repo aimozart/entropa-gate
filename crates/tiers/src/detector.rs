@@ -61,6 +61,8 @@ fn error_code(code: &str) -> &'static str {
         "memory" => "error_memory",
         "too_large" => "error_too_large",
         "spawn" => "error_spawn",
+        "program_mismatch" => "error_program_mismatch",
+        "program_unreadable" => "error_program_unreadable",
         _ => "error",
     }
 }
@@ -73,7 +75,7 @@ pub struct Advice {
     /// The first 16 hex of the pinned model hash.
     pub sha256_16: String,
     /// `scored`, `timeout`, `error`, a closed error code of the supervised runtime (`error_busy`, `error_crash`, `error_bad_frame`,
-    /// `error_memory`, `error_too_large`, `error_spawn`), or a skip code: `error_no_pin` (the tier's signed policy pins no detector), `error_pin_mismatch` (it pins
+    /// `error_memory`, `error_too_large`, `error_spawn`, `error_program_mismatch`, `error_program_unreadable`), or a skip code: `error_no_pin` (the tier's signed policy pins no detector), `error_pin_mismatch` (it pins
     /// another model).
     pub outcome: &'static str,
     /// The score, for `scored` only.
