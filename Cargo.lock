@@ -1350,6 +1350,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "entropa-pack"
+version = "0.2.0"
+dependencies = [
+ "entropa-core",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "entropa-platinum"
 version = "0.2.0"
 dependencies = [
