@@ -438,7 +438,7 @@ fn new_file(p: &Path, bytes: &[u8], mode: u32) -> Result<(), PackError> {
     f.write_all(bytes).map_err(|_| PackError::Io)
 }
 
-/// Verify `src`, then install it under `data/packs/<name>/<version>/`. `Ok(false)` when the same pack was already installed. Another
+/// Verify `src`, then install it under `data/packs/<name>/<version>/` (none of those directories may be a link: `path_escape`). `Ok(false)` when the same pack was already installed. Another
 /// pack under the same name and version is `version_conflict`: nothing is overwritten. Off Unix it refuses (`unsupported`): the
 /// installed files could not be made private.
 pub fn install(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), PackError> {
@@ -451,6 +451,7 @@ fn install_unix(_src: &Path, _key_hex: &str, _data: &Path) -> Result<(Pack, bool
 #[cfg(unix)]
 fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), PackError> {
     let p = verify(src, key_hex)?;
+    no_linked_dirs(data, &p.name, &p.version)?;
     let parent = data.join("packs").join(&p.name);
     let dest = parent.join(&p.version);
     if std::fs::symlink_metadata(&dest).is_ok() {
@@ -506,6 +507,28 @@ fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), 
     Ok((installed, true))
 }
 
+/// The node's pack directories `data/packs`, `data/packs/<name>` and `data/packs/<name>/<version>`: each one that exists must be a
+/// real directory, never a link (a link would let files outside the node's private directory be loaded as installed). One that does
+/// not exist yet is fine; the walk stops there.
+fn no_linked_dirs(data: &Path, name: &str, version: &str) -> Result<(), PackError> {
+    let mut at = data.join("packs");
+    for next in [Some(name), Some(version), None] {
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+                return Err(PackError::PathEscape)
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(PackError::Io),
+        }
+        match next {
+            Some(n) => at.push(n),
+            None => break,
+        }
+    }
+    Ok(())
+}
+
 /// Every installed pack (sorted by name and version): name, version, and the result of a fresh verify of the installed copy.
 /// Entries whose names start with '.' (an install that did not finish) are skipped.
 pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, PackError>)> {
@@ -513,7 +536,8 @@ pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, Pac
     let mut out = Vec::new();
     for n in names(&packs) {
         for v in names(&packs.join(&n)) {
-            let r = verify(&packs.join(&n).join(&v), key_hex);
+            let r = no_linked_dirs(data, &n, &v)
+                .and_then(|()| verify(&packs.join(&n).join(&v), key_hex));
             out.push((n.clone(), v, r));
         }
     }
@@ -573,6 +597,7 @@ pub fn load_installed(
     if !good_name(name) || !good_version(version) {
         return Err(PackError::PathEscape);
     }
+    no_linked_dirs(data, name, version)?;
     let dir = data.join("packs").join(name).join(version);
     if std::fs::symlink_metadata(&dir).is_err() {
         return Err(PackError::NotInstalled);
