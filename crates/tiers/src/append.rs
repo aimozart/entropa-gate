@@ -85,16 +85,7 @@ impl IncrementalLedger {
             .append(true)
             .open(d.join(".append.lock"))
             .map_err(|e| io("lock file", e))?;
-        let start = Instant::now();
-        loop {
-            match f.try_lock() {
-                Ok(()) => break,
-                Err(_) if start.elapsed() < self.lock_timeout => {
-                    std::thread::sleep(Duration::from_millis(2))
-                }
-                Err(_) => return Err("the ledger is locked by another writer".into()),
-            }
-        }
+        wait_for_lock(|| f.try_lock(), self.lock_timeout)?;
         // a FileStore `.lock` means a verifier or the node has the store open: wait a little, then refuse
         let start = Instant::now();
         while d.join(".lock").exists() {
@@ -256,5 +247,78 @@ impl IncrementalLedger {
     /// True when the ledger holds no record.
     pub fn is_empty(&self) -> Result<bool, String> {
         self.len().map(|n| n == 0)
+    }
+}
+
+/// Take the writer lock with `try_lock`, retrying every 2 ms until `timeout`; then refuse.
+fn wait_for_lock(
+    mut try_lock: impl FnMut() -> Result<(), std::fs::TryLockError>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        match try_lock() {
+            Ok(()) => return Ok(()),
+            Err(_) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(2)),
+            Err(_) => return Err("the ledger is locked by another writer".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod lock_wait_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::wait_for_lock;
+    use std::fs::TryLockError;
+    use std::time::{Duration, Instant};
+
+    /// L1: an error that is not "would block" (for example access denied) is not contention: it is returned at once, with its own
+    /// message, and never as "locked by another writer".
+    #[test]
+    fn l1_a_lock_error_that_is_not_contention_is_returned_at_once() {
+        let t = Instant::now();
+        let e = wait_for_lock(
+            || {
+                Err(TryLockError::Error(std::io::Error::from(
+                    std::io::ErrorKind::PermissionDenied,
+                )))
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(
+            t.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(e.starts_with("cannot take the ledger lock"), "{e}");
+        assert!(!e.contains("another writer"), "{e}");
+    }
+
+    /// L2: a lock held by another writer is waited for until the timeout, then refused with the same message as before.
+    #[test]
+    fn l2_a_held_lock_is_waited_for_until_the_timeout_then_refused() {
+        let t = Instant::now();
+        let e = wait_for_lock(|| Err(TryLockError::WouldBlock), Duration::from_millis(200))
+            .unwrap_err();
+        assert!(
+            t.elapsed() >= Duration::from_millis(200),
+            "{:?}",
+            t.elapsed()
+        );
+        assert_eq!(e, "the ledger is locked by another writer");
+        let mut n = 0;
+        wait_for_lock(
+            || {
+                n += 1;
+                if n < 5 {
+                    Err(TryLockError::WouldBlock)
+                } else {
+                    Ok(())
+                }
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
     }
 }
