@@ -467,3 +467,61 @@ fn p13_a_link_at_packs_the_pack_name_or_the_version_is_never_followed() {
         );
     }
 }
+
+// Unix only: install is Unix only (it makes the installed files private)
+#[cfg(unix)]
+#[test]
+fn p14_a_source_that_changes_during_install_never_leaves_a_wrong_copy_under_the_version_name() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let t = tempfile::tempdir().unwrap();
+    let src = good(&t.path().join("src"));
+    let model = src.join("models/enc1.bin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, m2, tmp_dir) = (stop.clone(), model.clone(), t.path().to_path_buf());
+    // another writer swaps the model file between the good bytes and other bytes, each swap a whole-file rename
+    let flipper = std::thread::spawn(move || {
+        let mut i = 0u64;
+        while !s2.load(Ordering::Relaxed) {
+            let tmp = tmp_dir.join(format!("swap-{i}"));
+            std::fs::write(
+                &tmp,
+                if i.is_multiple_of(2) {
+                    &b"other model bytes"[..]
+                } else {
+                    MODEL
+                },
+            )
+            .unwrap();
+            std::fs::rename(&tmp, &m2).unwrap();
+            i += 1;
+        }
+    });
+    let mut wrong = vec![];
+    for attempt in 0..300 {
+        let data = t.path().join(format!("data-{attempt}"));
+        let r = install(&src, &pubkey(), &data);
+        let dest = data.join("packs/e1-demo/1.0.0");
+        match r {
+            Ok((p, true)) => {
+                if verify(&dest, &pubkey()).map(|q| q.manifest_sha256) != Ok(p.manifest_sha256) {
+                    wrong.push(format!(
+                        "{attempt}: installed, but the copy does not verify"
+                    ));
+                }
+            }
+            Ok((_, false)) => wrong.push(format!("{attempt}: already installed in a fresh node")),
+            Err(e) => {
+                if std::fs::symlink_metadata(&dest).is_ok() {
+                    wrong.push(format!(
+                        "{attempt}: refused {} but left a copy under the version name",
+                        e.as_str()
+                    ));
+                }
+            }
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    flipper.join().unwrap();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
