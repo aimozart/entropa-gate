@@ -8,9 +8,9 @@ use entropa_approvals::{
 };
 use entropa_core::Probe;
 use entropa_gate::work::{
-    approvals_state, configure, export_work, outbox_pending, read_approvals, read_work,
-    record_approval, record_work, replay_outbox, set_directory, set_revocations, verify_extends,
-    verify_work, WorkError, EVENT_TYPES,
+    approvals_state, configure, export_work, outbox_pending, outbox_status, read_approvals,
+    read_work, record_approval, record_work, replay_outbox, set_directory, set_revocations,
+    verify_extends, verify_work, WorkError, EVENT_TYPES,
 };
 use entropa_ledger::{Handle, Severity, WorkCode};
 use entropa_tokens::{empty_revocations, issue_a, issue_revocations, Claims, Reason, Tier};
@@ -890,4 +890,27 @@ fn t22_a_green_commit_with_a_failed_test_is_refused_and_nothing_is_written() {
     );
     assert_eq!(refused(record_work(&n.dir, &b, &e, NOW + 1)), "bad_event");
     assert!(records(&n).starts_with("OK records=1 "));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t23_an_outbox_entry_that_can_never_be_appended_is_set_aside_and_named_and_later_events_are_recorded(
+) {
+    let n = node();
+    let b = bob(&n);
+    let out = n.dir.join("outbox");
+    std::fs::create_dir_all(out.join("done")).unwrap();
+    std::fs::write(out.join("00000001.json"), b"{not json").unwrap();
+    let r = record_work(&n.dir, &b, &req("red_commit"), NOW);
+    assert!(r.is_ok(), "a later event is recorded: {r:?}");
+    assert!(records(&n).starts_with("OK records=1 "));
+    let st = outbox_status(&n.dir);
+    assert_eq!(st.pending, 0);
+    assert_eq!(st.stuck, vec![("00000001.json".to_string(), "malformed")]);
+    assert_eq!(
+        std::fs::read(out.join("stuck/00000001.json")).unwrap(),
+        b"{not json",
+        "the entry is kept, never deleted"
+    );
 }

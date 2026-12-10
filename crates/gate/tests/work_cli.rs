@@ -365,3 +365,23 @@ fn c8_the_record_command_never_prints_the_token() {
         }
     }
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c9_status_names_a_stuck_outbox_entry_with_its_reason_and_exits_1() {
+    let n = node();
+    let status = || gate(&["work", "status", "--dir", &n.dir], "");
+    let (code, out, _) = status();
+    assert_eq!((code, out.trim()), (0, "pending=0 stuck=0"));
+    let ob = Path::new(&n.dir).join("outbox");
+    std::fs::create_dir_all(ob.join("done")).unwrap();
+    std::fs::write(ob.join("00000001.json"), b"{not json").unwrap();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &bob, &red(C1)).0, 0, "a later event is recorded");
+    let (code, out, _) = status();
+    assert_eq!(
+        (code, out.trim()),
+        (1, "pending=0 stuck=1\nstuck 00000001.json malformed")
+    );
+}
