@@ -19,6 +19,7 @@ env:
   AT3_CASES: "2000"
   EG1_CASES: "2000"
   H13_CASES: "2000"
+  H1_CASES: "2000"
   # the heavy suites at the main workflow's pull-request sizes (they print "reduced counts: ... not a result"); full sizes stay in
   # ci.yml's nightly job on Linux
   AT_BATTERY_PER_CLASS: "30"
@@ -49,6 +50,8 @@ jobs:
             packages: "-p entropa-check"
           - name: mockview-release
             packages: "-p entropa-mockview -p entropa-release"
+          - name: detector-runtime
+            packages: "-p entropa-detector-runtime"
           - name: small-crates
             packages: "-p entropa-approvals -p entropa-bundle-verify -p entropa-contact -p entropa-council -p entropa-explorer -p entropa-kms -p entropa-mcp -p entropa-policy -p entropa-synthetic -p entropa-witness -p entropa-witnessd"
     # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, small-crates ~25 s, api ~5 s.
@@ -117,6 +120,8 @@ jobs:
             packages: "-p entropa-check"
           - name: mockview-release
             packages: "-p entropa-mockview -p entropa-release"
+          - name: detector-runtime
+            packages: "-p entropa-detector-runtime"
           - name: small-crates
             packages: "-p entropa-approvals -p entropa-bundle-verify -p entropa-contact -p entropa-council -p entropa-explorer -p entropa-kms -p entropa-mcp -p entropa-policy -p entropa-synthetic -p entropa-witness -p entropa-witnessd"
     # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, small-crates ~25 s, api ~5 s.
