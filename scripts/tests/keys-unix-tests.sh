@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Windows prep: key files are refused on every platform other than Unix (no owner-only access check there yet), so a test that makes
-# or loads a key cannot pass off Unix. Every test in crates/gate/tests and crates/platinum/tests that does (an `init` call on the command line or in the
+# or loads a key cannot pass off Unix. Every test in crates/gate/tests, crates/platinum/tests and crates/release/tests that does (an `init` call on the command line or in the
 # library, or any use of the key file `platinum.key`, directly or through a helper in the same file) must say so:
 #   either  #[cfg(unix)]  with a  // Unix only: <reason>  line directly above it,
 #   or      // Runs off Unix: <reason>  directly above #[test] (for example a usage error that is refused before any key is touched).
 # In crates/platinum/tests a direct init(...) call and the key files decisions.key and evidence.key count too, and every test file
 # there with a Unix-only key test also has a #[cfg(not(unix))] test that runs off Unix and checks that init refuses and leaves no key.
+# In crates/release/tests a "keygen" call counts, and the same off-Unix refusal test is required per file (keygen refuses there).
 # A file that is #![cfg(unix)] or #![cfg(feature = ...)] as a whole is skipped only if listed in WHOLE_FILE with its reason.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -13,9 +14,10 @@ out="$(python3 - <<'PY'
 import re, subprocess
 WHOLE_FILE = {"crates/gate/tests/plant.rs": "built only with the plant feature, which the platform jobs do not enable"}
 MARK = re.compile(r'"init"|\bkeys::init\(|\bplatinum::init\(|platinum\.key')
+RMARK = re.compile(r'"keygen"')
 PMARK = re.compile(r'"init"|(?<![.\w])init\(|\bplatinum::init\(|(platinum|decisions|evidence)\.key')
 FN = re.compile(r"^(\s*)(pub(\([^)]*\))?\s+)?fn\s+(\w+)")
-files = subprocess.run(["git", "ls-files", "crates/gate/tests/*.rs", "crates/platinum/tests/*.rs"], capture_output=True, text=True).stdout.split()
+files = subprocess.run(["git", "ls-files", "crates/gate/tests/*.rs", "crates/platinum/tests/*.rs", "crates/release/tests/*.rs"], capture_output=True, text=True).stdout.split()
 bad = []
 for f in files:
     if f in WHOLE_FILE:
@@ -30,8 +32,9 @@ for f in files:
         if cur:
             fns[cur][1].append(l)
     body = {n: "\n".join(b) for n, (s, b) in fns.items()}
-    plat = f.startswith("crates/platinum/")
-    keyed = {n for n, b in body.items() if (PMARK if plat else MARK).search(re.sub(r"//.*", "", b))}
+    plat = f.startswith("crates/platinum/") or f.startswith("crates/release/")
+    mark = RMARK if f.startswith("crates/release/") else PMARK if plat else MARK
+    keyed = {n for n, b in body.items() if mark.search(re.sub(r"//.*", "", b))}
     changed = True
     while changed:
         changed = False
@@ -52,11 +55,11 @@ for f in files:
         refuses = any("#[cfg(not(unix))]" in "\n".join(lines[max(0, s0 - 6):s0]) and "#[test]" in "\n".join(lines[max(0, s0 - 6):s0])
                       and re.search(r"refuse", b) and re.search(r"exists\(\)", b) for n, (s0, _) in fns.items() for b in [body[n]])
         if not refuses:
-            bad.append(f"{f}: has Unix-only key tests but no #[cfg(not(unix))] test checking that init refuses and leaves no key")
+            bad.append(f"{f}: has Unix-only key tests but no #[cfg(not(unix))] test checking that init or keygen refuses and leaves no key")
 for b in bad: print(b)
 PY
 )"
-if [ -z "$out" ]; then echo "ok   every gate and platinum test that makes or loads a key is marked Unix only (or runs off Unix, with its reason)"; exit 0; fi
+if [ -z "$out" ]; then echo "ok   every gate, platinum and release test that makes or loads a key is marked Unix only (or runs off Unix, with its reason)"; exit 0; fi
 echo "$out" | sed 's/^/FAIL makes or loads a key but is not marked: /'
 echo "FAIL $(echo "$out" | wc -l) tests"
 exit 1
