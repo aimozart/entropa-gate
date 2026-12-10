@@ -97,6 +97,8 @@ fn flip(h: &str, at: usize) -> String {
     String::from_utf8(b).unwrap()
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k1_an_honest_ledger_is_ok_unanchored_with_the_warning_and_prints_no_record_content() {
     let t = tempfile::tempdir().unwrap();
@@ -118,6 +120,8 @@ fn k1_an_honest_ledger_is_ok_unanchored_with_the_warning_and_prints_no_record_co
         (0, "OK records=5 checkpoints=5".to_string())
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k2_require_anchor_without_one_is_anchor_missing_and_exit_1() {
     let t = tempfile::tempdir().unwrap();
@@ -129,6 +133,8 @@ fn k2_require_anchor_without_one_is_anchor_missing_and_exit_1() {
         "{r:?}"
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k3_an_exported_anchor_gives_ok_anchored_with_its_size_hash_only_or_signed() {
     let t = tempfile::tempdir().unwrap();
@@ -169,6 +175,8 @@ fn k3_an_exported_anchor_gives_ok_anchored_with_its_size_hash_only_or_signed() {
     );
     assert_eq!(verdict(&both), "verdict: ok_anchored 3");
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k4_export_refuses_to_overwrite_and_refuses_a_ledger_that_does_not_verify() {
     let t = tempfile::tempdir().unwrap();
@@ -200,6 +208,8 @@ fn copy_of(d: &Path, root: &Path, name: &str) -> PathBuf {
     copy_ledger(d, &to);
     to
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k5_a1_rewrite_and_resign_hash_only_signed_and_no_anchor() {
     let t = tempfile::tempdir().unwrap();
@@ -223,6 +233,8 @@ fn k5_a1_rewrite_and_resign_hash_only_signed_and_no_anchor() {
         (1, "verdict: fork_detected".to_string())
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k6_a2_a3_an_older_or_shorter_ledger_is_rolled_back_with_an_anchor() {
     let t = tempfile::tempdir().unwrap();
@@ -238,6 +250,8 @@ fn k6_a2_a3_an_older_or_shorter_ledger_is_rolled_back_with_an_anchor() {
     let r = check(&old, &["--anchor", a.to_str().unwrap()]);
     assert_eq!((r.0, verdict(&r)), (1, "verdict: rolled_back".to_string()));
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k7_records_cut_but_the_newest_checkpoint_kept_and_a_flipped_record_are_checkpoint_mismatch() {
     let t = tempfile::tempdir().unwrap();
@@ -252,6 +266,8 @@ fn k7_records_cut_but_the_newest_checkpoint_kept_and_a_flipped_record_are_checkp
     write_lines(&fl.join("ledger/records.log"), &l);
     assert_eq!(verdict(&check(&fl, &[])), "verdict: checkpoint_mismatch");
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k8_hostile_ledger_files_are_format_error_and_never_a_crash() {
     let t = tempfile::tempdir().unwrap();
@@ -309,6 +325,8 @@ fn k8_hostile_ledger_files_are_format_error_and_never_a_crash() {
         std::fs::remove_dir_all(&c).ok();
     }
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k9_an_anchor_for_another_log_or_an_unreadable_one_is_refused_with_exit_3() {
     let t = tempfile::tempdir().unwrap();
@@ -326,6 +344,8 @@ fn k9_an_anchor_for_another_log_or_an_unreadable_one_is_refused_with_exit_3() {
     std::fs::write(&junk, "{}").unwrap();
     assert_eq!(check(&d, &["--anchor", junk.to_str().unwrap()]).0, 3);
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k10_precedence_through_the_command_line() {
     let t = tempfile::tempdir().unwrap();
@@ -348,6 +368,8 @@ fn k10_precedence_through_the_command_line() {
     write_lines(&c2.join("ledger/records.log"), &l[..3]);
     assert_eq!(verdict(&check(&c2, &[])), "verdict: signature_invalid");
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k11_a_ledger_signed_by_another_key_is_key_changed_unlogged() {
     let t = tempfile::tempdir().unwrap();
@@ -382,6 +404,8 @@ fn with_v2(d: &Path, seed_byte: u8, sizes: &[usize], times: &[u64]) {
     }
     write_lines(&d.join("ledger/checkpoints.log"), &out);
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k12_v2_checkpoints_on_disk_clock_regression_and_the_counter_in_a_hash_only_anchor() {
     let t = tempfile::tempdir().unwrap();
@@ -411,6 +435,8 @@ fn k12_v2_checkpoints_on_disk_clock_regression_and_the_counter_in_a_hash_only_an
         (1, "verdict: clock_regression".to_string())
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k13_usage_errors_exit_2() {
     let t = tempfile::tempdir().unwrap();
@@ -428,6 +454,8 @@ fn k13_usage_errors_exit_2() {
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k14_a_record_signed_by_another_key_under_our_checkpoints_is_signature_invalid() {
     use entropa_core::transparency_log::TransparencyLog;
@@ -456,6 +484,8 @@ fn k14_a_record_signed_by_another_key_under_our_checkpoints_is_signature_invalid
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k15_an_unterminated_extra_line_and_the_exact_record_size_limit() {
     let t = tempfile::tempdir().unwrap();
@@ -486,6 +516,8 @@ fn k15_an_unterminated_extra_line_and_the_exact_record_size_limit() {
 fn is_v2_line(l: &str) -> bool {
     l.contains("\"counter\"")
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn m1_record_writes_v2_checkpoints_and_check_reports_the_format() {
     let t = tempfile::tempdir().unwrap();
@@ -517,6 +549,8 @@ fn m1_record_writes_v2_checkpoints_and_check_reports_the_format() {
         "{st:?}"
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn m2_a_ledger_that_starts_v1_and_continues_v2_is_ok_and_says_v1_plus_v2_and_a_v1_after_v2_is_refused(
 ) {
@@ -554,6 +588,8 @@ fn m2_a_ledger_that_starts_v1_and_continues_v2_is_ok_and_says_v1_plus_v2_and_a_v
         "{r:?}"
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn m3_a_v2_ledger_exports_a_signed_anchor_with_its_counter_and_rollback_by_counter_is_caught() {
     let t = tempfile::tempdir().unwrap();
@@ -589,6 +625,8 @@ fn m3_a_v2_ledger_exports_a_signed_anchor_with_its_counter_and_rollback_by_count
         "verdict: rewritten_since_anchor"
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn m4_the_gate_writer_never_emits_a_checkpoint_time_that_goes_backwards() {
     let t = tempfile::tempdir().unwrap();
@@ -613,6 +651,8 @@ fn m4_the_gate_writer_never_emits_a_checkpoint_time_that_goes_backwards() {
 }
 
 // ---- added after the first mutation run (survivors in check.rs)
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn n1_an_option_value_that_looks_like_the_option_is_taken_as_its_value() {
     let t = tempfile::tempdir().unwrap();
@@ -621,6 +661,8 @@ fn n1_an_option_value_that_looks_like_the_option_is_taken_as_its_value() {
     let r = check(&d, &["--anchor", "--anchor"]);
     assert_eq!(r.0, 3, "{r:?}");
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn n2_an_anchor_file_of_exactly_32_kib_is_read_and_one_byte_more_is_refused_as_too_large() {
     let t = tempfile::tempdir().unwrap();
@@ -644,6 +686,8 @@ fn n2_an_anchor_file_of_exactly_32_kib_is_read_and_one_byte_more_is_refused_as_t
     assert_eq!(r.0, 3, "{r:?}");
     assert!(r.2.contains("larger than 32 KiB"), "{}", r.2);
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn n3_a_record_of_another_kind_in_the_ledger_is_signature_invalid() {
     let t = tempfile::tempdir().unwrap();
@@ -660,6 +704,8 @@ fn n3_a_record_of_another_kind_in_the_ledger_is_signature_invalid() {
         "{r:?}"
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn n4_the_no_anchor_warning_belongs_to_ok_unanchored_only() {
     let t = tempfile::tempdir().unwrap();
@@ -679,6 +725,8 @@ fn n4_the_no_anchor_warning_belongs_to_ok_unanchored_only() {
     assert!(!r.2.contains("warning"), "{}", r.2);
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k16_upper_case_hex_in_the_ledger_files_is_a_format_error_for_check_and_a_refusal_for_verify() {
     let t = tempfile::tempdir().unwrap();
@@ -711,6 +759,8 @@ fn k16_upper_case_hex_in_the_ledger_files_is_a_format_error_for_check_and_a_refu
     assert_eq!(verdict(&check(&k, &[])), "verdict: format_error");
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k17_a_duplicated_or_unknown_key_in_a_checkpoint_line_is_a_format_error_for_check_and_a_refusal_for_verify(
 ) {

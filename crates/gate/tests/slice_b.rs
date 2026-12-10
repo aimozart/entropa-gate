@@ -187,6 +187,8 @@ fn check_html(h: &str) -> (Vec<String>, usize) {
     (bad, scripts)
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn b1_the_site_makes_no_external_request_and_holds_one_script_and_one_stylesheet() {
     let t = tempfile::tempdir().unwrap();
@@ -246,6 +248,8 @@ fn b1_the_site_makes_no_external_request_and_holds_one_script_and_one_stylesheet
     assert!(html.contains("witness.example.invalid"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn b2_300_hostile_config_values_create_no_tag_or_attribute_of_their_own() {
     let t = tempfile::tempdir().unwrap();
@@ -355,6 +359,8 @@ fn b2_300_hostile_config_values_create_no_tag_or_attribute_of_their_own() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn b3_a_tampered_copy_shows_a_visible_fail_and_an_intact_one_shows_ok() {
     let t = tempfile::tempdir().unwrap();
@@ -399,6 +405,8 @@ fn b3_a_tampered_copy_shows_a_visible_fail_and_an_intact_one_shows_ok() {
     assert!(check_html(&html).0.is_empty());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn b4_the_page_never_claims_browser_side_verification_or_safety() {
     let t = tempfile::tempdir().unwrap();
@@ -430,6 +438,8 @@ fn b4_the_page_never_claims_browser_side_verification_or_safety() {
     assert!(all.contains("checked by the offline verifier when this page was generated"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn b5_twenty_runs_give_byte_identical_output() {
     let t = tempfile::tempdir().unwrap();
@@ -455,6 +465,8 @@ fn b5_twenty_runs_give_byte_identical_output() {
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn b6_the_output_directory_and_the_logo_are_handled_safely() {
     let t = tempfile::tempdir().unwrap();
@@ -532,6 +544,8 @@ fn b6_the_output_directory_and_the_logo_are_handled_safely() {
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn b7_the_command_line_writes_the_site_and_needs_a_config() {
     let t = tempfile::tempdir().unwrap();

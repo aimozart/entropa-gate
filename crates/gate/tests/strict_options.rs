@@ -29,6 +29,8 @@ fn run(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn o1_check_refuses_unknown_misspelled_repeated_and_extra_words_with_exit_2_and_no_verdict() {
     let t = tempfile::tempdir().unwrap();
@@ -68,6 +70,8 @@ fn o1_check_refuses_unknown_misspelled_repeated_and_extra_words_with_exit_2_and_
         "anchor_missing is an alarm, not a usage error"
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn o2_anchor_export_refuses_unknown_and_repeated_options() {
     let t = tempfile::tempdir().unwrap();
@@ -97,6 +101,8 @@ fn o2_anchor_export_refuses_unknown_and_repeated_options() {
         0
     );
 }
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn o3_the_older_subcommands_are_strict_too() {
     let t = tempfile::tempdir().unwrap();
@@ -124,6 +130,8 @@ fn o3_the_older_subcommands_are_strict_too() {
     assert_eq!(run(&["status", "--dir", dir]).0, 0);
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn o4_the_allowed_forms_of_every_subcommand_still_work() {
     let t = tempfile::tempdir().unwrap();

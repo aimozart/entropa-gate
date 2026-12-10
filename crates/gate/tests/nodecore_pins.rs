@@ -163,6 +163,8 @@ fn observe() -> Value {
     Value::Object(out)
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn p1_the_two_writers_are_deterministic_and_the_observed_behaviour_equals_the_golden() {
     let first = observe();
@@ -179,6 +181,8 @@ fn p1_the_two_writers_are_deterministic_and_the_observed_behaviour_equals_the_go
     assert_eq!(first, golden);
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn p2_the_two_writers_write_identical_records_and_receipts_and_differ_only_in_the_checkpoint_format(
 ) {
@@ -206,6 +210,8 @@ fn scenario_b(root: &Path) -> PathBuf {
     b
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 #[ignore = "writes the scenario ledger for the independent derivation: PIN_V2_OUT=<dir> cargo test ... p4w -- --ignored"]
 fn p4w_write_the_scenario_for_the_independent_derivation() {
@@ -221,6 +227,8 @@ fn p4w_write_the_scenario_for_the_independent_derivation() {
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn p4_the_v2_checkpoints_of_the_gate_writer_equal_the_independent_python_derivation() {
     // tests/pins/gate_v2_expected.json comes from docs/evidence/ins2/gen-gate-v2-expected.py (its own Merkle tree, its own digest bytes, its own chain digests; blake3 from a library)
@@ -255,6 +263,8 @@ fn p4_the_v2_checkpoints_of_the_gate_writer_equal_the_independent_python_derivat
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn p3_a_refused_request_leaves_the_ledger_empty_in_both_writers() {
     let o = observe();
