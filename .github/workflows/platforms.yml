@@ -1,6 +1,6 @@
 # Windows and macOS: a slice (entropa-winsec, entropa-core, entropa-gate, entropa-tokens, entropa-tiers, entropa-egress, entropa-ledger,
-# entropa-nodecore, entropa-platinum, entropa-standards, entropa-try, entropa-try-http, entropa-api), to prove what builds and passes off
-# Linux, in six groups per platform so each job fits its time limit. Only the api group uses the network beyond cargo (its admin UI build).
+# entropa-nodecore, entropa-platinum, entropa-standards, entropa-try, entropa-try-http, entropa-api, and eleven small crates in one group),
+# to prove what builds and passes off Linux, in seven groups per platform so each job fits its time limit. Only the api group uses the network beyond cargo (its admin UI build).
 # Separate from ci.yml on purpose: ci.yml runs every check inside the Linux dev image; these runners call cargo directly.
 # ENTROPA_REQUIRE_TOOLS is "0" here only: a test whose external tool is missing prints "SKIPPED <test>: ..." instead of failing,
 # and the last step fails the job on any skip that is not in scripts/ci/platform-skips.txt for that platform, with its reason.
@@ -45,7 +45,9 @@ jobs:
             packages: "-p entropa-standards -p entropa-try -p entropa-try-http"
           - name: api
             packages: "-p entropa-api"
-    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, api ~5 s.
+          - name: small-crates
+            packages: "-p entropa-approvals -p entropa-bundle-verify -p entropa-contact -p entropa-council -p entropa-explorer -p entropa-kms -p entropa-mcp -p entropa-policy -p entropa-synthetic -p entropa-witness -p entropa-witnessd"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, small-crates ~25 s, api ~5 s.
     # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
     timeout-minutes: 90
     env:
@@ -107,7 +109,9 @@ jobs:
             packages: "-p entropa-standards -p entropa-try -p entropa-try-http"
           - name: api
             packages: "-p entropa-api"
-    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, api ~5 s.
+          - name: small-crates
+            packages: "-p entropa-approvals -p entropa-bundle-verify -p entropa-contact -p entropa-council -p entropa-explorer -p entropa-kms -p entropa-mcp -p entropa-policy -p entropa-synthetic -p entropa-witness -p entropa-witnessd"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, small-crates ~25 s, api ~5 s.
     # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
     timeout-minutes: 90
     env:
