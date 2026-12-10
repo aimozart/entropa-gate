@@ -1,7 +1,7 @@
 //! NODECORE (a stage record (not published)): the ONE network-free implementation of "validate a request, sign it, append it with a signed checkpoint" and "re-read a ledger and check
 //! every signature". The request parser is strict: a duplicated key is refused in every schema (decision D1, the reviewer 2026-11-16). No network, no KMS, no clock except the default `ts`.
 use entropa_core::anchor::{sign_v2, AnyCheckpoint};
-use entropa_core::merkle::Hash;
+use entropa_core::merkle::{leaf_hash, root as merkle_root, Hash};
 use entropa_core::transparency_log::{decode_record, encode_record, sign_checkpoint};
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_ledger::{
@@ -425,35 +425,34 @@ pub fn append_v2(
 ) -> Result<Receipt, NodeError> {
     #[cfg(feature = "faults")]
     arm_faults();
+    let record = event_record(signer, fields)?;
+    let mut r = append_record_v2(dir, sub, signer, &record, fields.ts)?;
+    r.subject_hash = fields.subject_hash.clone();
+    Ok(r)
+}
+
+/// The signed event as an encoded record, labelled with its kind.
+fn event_record(signer: &dyn CheckpointSigner, fields: &EventFields) -> Result<Vec<u8>, NodeError> {
     let label = fields.kind.as_str();
     let payload = encode_event(
         &sign_event(&Dyn(signer), fields).map_err(|e| NodeError::Io(format!("{e:?}")))?,
     )
     .map_err(|e| NodeError::Io(format!("{e:?}")))?;
-    let record = encode_record(&payload, Some(label))
-        .map_err(|_| NodeError::Invalid("record too large".into()))?;
-    append_record(
-        &dir.join(sub),
-        &record,
-        &fields.subject_hash,
-        |w, root, size| {
-            let (counter, prev, last_time) = match w.last_checkpoint() {
-                Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
-                Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
-                None => (1, [0u8; 32], 0),
-            };
-            sign_v2(
-                &Dyn(signer),
-                counter,
-                &prev,
-                &root,
-                size,
-                fields.ts.max(last_time),
-            )
-            .map(AnyCheckpoint::V2)
-            .map_err(|e| NodeError::Io(e.to_string()))
-        },
-    )
+    encode_record(&payload, Some(label)).map_err(|_| NodeError::Invalid("record too large".into()))
+}
+
+/// [`append_v2`] into a store the caller has already opened for writing, so it holds the writer lock: a caller can check the
+/// records and append, and read the receipt, under one hold of the lock. (A warm writer kept for this ledger sees the files
+/// changed at its next append and opens them in full again.)
+pub fn append_v2_to(
+    store: &mut FileStore,
+    signer: &dyn CheckpointSigner,
+    fields: &EventFields,
+) -> Result<Receipt, NodeError> {
+    let record = event_record(signer, fields)?;
+    let mut r = append_record_v2_to(store, signer, &record, fields.ts)?;
+    r.subject_hash = fields.subject_hash.clone();
+    Ok(r)
 }
 
 /// Append one already encoded record to the ledger `dir/sub` with a signed v2 checkpoint (see [`append_v2`]); the receipt's subject
@@ -474,6 +473,53 @@ pub fn append_record_v2(
         sign_v2(&Dyn(signer), counter, &prev, &root, size, ts.max(last_time))
             .map(AnyCheckpoint::V2)
             .map_err(|e| NodeError::Io(e.to_string()))
+    })
+}
+
+/// [`append_record_v2`] into a store the caller has already opened for writing (it holds the writer lock). A record left without its
+/// checkpoint by an earlier crash is set aside first.
+pub fn append_record_v2_to(
+    store: &mut FileStore,
+    signer: &dyn CheckpointSigner,
+    record: &[u8],
+    ts: u64,
+) -> Result<Receipt, NodeError> {
+    let set_aside = set_aside_uncovered(store)?;
+    let mut leaves = Vec::with_capacity(store.len() + 1);
+    for i in 0..store.len() {
+        leaves.push(leaf_hash(&store.record(i).ok_or_else(|| {
+            NodeError::Io("store changed while reading".into())
+        })?));
+    }
+    leaves.push(leaf_hash(record));
+    let root = merkle_root(&leaves).ok_or_else(|| NodeError::Io("empty tree".into()))?;
+    let (counter, prev, last_time) = match store.any_checkpoints().last() {
+        Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
+        Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
+        None => (1, [0u8; 32], 0),
+    };
+    let cp = sign_v2(
+        &Dyn(signer),
+        counter,
+        &prev,
+        &root,
+        leaves.len(),
+        ts.max(last_time),
+    )
+    .map_err(|e| NodeError::Io(e.to_string()))?;
+    let index = store
+        .append(record)
+        .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
+    store
+        .put_checkpoint_v2(&cp)
+        .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
+    Ok(Receipt {
+        index: index as u64,
+        subject_hash: String::new(),
+        size: cp.size as u64,
+        root: hex::encode(cp.root),
+        repairs: store.repairs().to_vec(),
+        set_aside,
     })
 }
 

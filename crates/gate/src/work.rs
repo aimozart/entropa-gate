@@ -19,7 +19,9 @@ use entropa_core::transparency_log::{decode_record, TransparencyLog};
 use entropa_ledger::{
     decode_event, work_fields, FileStore, Handle, Kind, LedgerStore, Severity, WorkCode, WorkMeta,
 };
-use entropa_nodecore::{append_record_v2, append_v2, verify_ledger, NodeError, StoreStage};
+use entropa_nodecore::{
+    append_record_v2, append_v2_to, verify_ledger, NodeError, Receipt, StoreStage,
+};
 use entropa_tokens::{verify_a, Policy, Trust};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -318,23 +320,20 @@ pub fn record_work(
         queue(dir, &pending)?;
         return Err(WorkError::Queued);
     }
+    // the receipt is the one the append made under the writer lock, never a later re-read
     match append_pending(dir, &pending) {
-        Ok(true) => {}
-        Ok(false) => return Err(WorkError::Refused("duplicate_event")),
+        Ok(Some(r)) => Ok(WorkReceipt {
+            index: r.index,
+            size: r.size,
+            root: r.root,
+        }),
+        Ok(None) => Err(WorkError::Refused("duplicate_event")),
         Err(WorkError::Queued) => {
             queue(dir, &pending)?;
-            return Err(WorkError::Queued);
+            Err(WorkError::Queued)
         }
-        Err(e) => return Err(e),
+        Err(e) => Err(e),
     }
-    let store = FileStore::open_read_only(&dir.join(WORK)).map_err(|_| WorkError::Queued)?;
-    let size = store.len();
-    let root = ledger_root(&store, size).ok_or(WorkError::Queued)?;
-    Ok(WorkReceipt {
-        index: size as u64 - 1,
-        size: size as u64,
-        root,
-    })
 }
 
 fn work_json(m: &WorkMeta) -> Value {
@@ -426,14 +425,8 @@ fn event_key(handle: Handle, ts: u64, meta: &WorkMeta) -> String {
     format!("{}|{ts}|{}", handle.as_str(), work_json(meta))
 }
 
-/// Whether the work ledger already holds this event (same writer handle, time and work block). A ledger that cannot be read
-/// gives `Queued`, as a failed append does.
-fn already_recorded(dir: &Path, key: &str) -> Result<bool, WorkError> {
-    let sub = dir.join(WORK);
-    if !sub.is_dir() {
-        return Ok(false);
-    }
-    let store = FileStore::open_read_only(&sub).map_err(|_| WorkError::Queued)?;
+/// Whether the open work store already holds this event (same writer handle, time and work block).
+fn already_recorded(store: &FileStore, key: &str) -> Result<bool, WorkError> {
     let undecodable = || WorkError::Io("the work ledger does not decode".into());
     for i in 0..store.len() {
         let rec = store.record(i).ok_or_else(undecodable)?;
@@ -448,9 +441,11 @@ fn already_recorded(dir: &Path, key: &str) -> Result<bool, WorkError> {
     Ok(false)
 }
 
-/// Append one checked pending event (work block, handle, time) to the work ledger, unless the ledger already holds it: `Ok(true)`
-/// appended, `Ok(false)` already there (nothing written). A store that cannot be opened or written gives `Queued`.
-fn append_pending(dir: &Path, v: &Value) -> Result<bool, WorkError> {
+/// Append one checked pending event (work block, handle, time) to the work ledger, unless the ledger already holds it: `Some`
+/// receipt when appended, `None` when it was already there (nothing written). The check, the append and the receipt happen under
+/// one hold of the writer lock, so two writers never append one event twice and a receipt always names its own record. A store
+/// that cannot be opened (another writer holds it) or written gives `Queued`.
+fn append_pending(dir: &Path, v: &Value) -> Result<Option<Receipt>, WorkError> {
     let malformed = || WorkError::Io("an outbox entry is malformed".into());
     let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
     let key_id = entropa_approvals::key_id(&probe.pubkey_hex());
@@ -460,12 +455,14 @@ fn append_pending(dir: &Path, v: &Value) -> Result<bool, WorkError> {
         .and_then(Handle::parse)
         .ok_or_else(malformed)?;
     let ts = v["ts"].as_u64().ok_or_else(malformed)?;
-    if already_recorded(dir, &event_key(handle, ts, &meta))? {
-        return Ok(false);
-    }
+    let key = event_key(handle, ts, &meta);
     let fields = work_fields(meta, handle, &key_id, ts).map_err(|_| malformed())?;
-    match append_v2(dir, WORK, &probe, &fields) {
-        Ok(_) => Ok(true),
+    let mut store = FileStore::open(&dir.join(WORK)).map_err(|_| WorkError::Queued)?;
+    if already_recorded(&store, &key)? {
+        return Ok(None);
+    }
+    match append_v2_to(&mut store, &probe, &fields) {
+        Ok(r) => Ok(Some(r)),
         Err(NodeError::Store(StoreStage::Open | StoreStage::Append, _)) => Err(WorkError::Queued),
         Err(e) => Err(WorkError::Io(e.to_string())),
     }
@@ -520,8 +517,12 @@ pub fn outbox_pending(dir: &Path) -> usize {
 pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
     let mut n = 0;
     for p in pending_files(dir) {
-        let text = std::fs::read_to_string(&p)
-            .map_err(|_| WorkError::Io("cannot read the outbox".into()))?;
+        let text = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            // another writer replayed it meanwhile
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(WorkError::Io("cannot read the outbox".into())),
+        };
         let v = match serde_json::from_str::<Value>(&text) {
             Ok(v) if well_formed(&v) => v,
             _ => {
@@ -536,12 +537,16 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
                 continue;
             }
         };
-        let appended = append_pending(dir, &v)?;
+        let appended = append_pending(dir, &v)?.is_some();
         let to = dir
             .join("outbox/done")
             .join(p.file_name().unwrap_or_default());
-        std::fs::rename(&p, &to)
-            .map_err(|_| WorkError::Io("cannot move an outbox entry to done".into()))?;
+        match std::fs::rename(&p, &to) {
+            Ok(()) => {}
+            // another writer moved it after it was appended once (the check above is under the writer lock)
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(WorkError::Io("cannot move an outbox entry to done".into())),
+        }
         n += usize::from(appended);
     }
     Ok(n)
