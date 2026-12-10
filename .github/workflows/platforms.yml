@@ -95,6 +95,11 @@ jobs:
       - name: fetch every locked package (mockview-release group only)
         if: matrix.name == 'mockview-release'
         run: cargo fetch --locked
+      # standards' m10 drives the real release node binary and would otherwise skip
+      # reason: only this group tests entropa-standards; a release build of entropa-platinum lets m10 run here
+      - name: build the release entropa-platinum (standards-try group only)
+        if: matrix.name == 'standards-try'
+        run: cargo build --release --locked -p entropa-platinum
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
@@ -167,6 +172,11 @@ jobs:
       - name: fetch every locked package (mockview-release group only)
         if: matrix.name == 'mockview-release'
         run: cargo fetch --locked
+      # standards' m10 drives the real release node binary and would otherwise skip
+      # reason: only this group tests entropa-standards; a release build of entropa-platinum lets m10 run here
+      - name: build the release entropa-platinum (standards-try group only)
+        if: matrix.name == 'standards-try'
+        run: cargo build --release --locked -p entropa-platinum
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
