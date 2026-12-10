@@ -295,6 +295,18 @@ pub fn append_v2(
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
 ) -> Result<Receipt, NodeError> {
+    let mut store = FileStore::open(&dir.join(sub))
+        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    append_v2_to(&mut store, signer, fields)
+}
+
+/// [`append_v2`] into a store the caller has already opened for writing, so it holds the writer lock: a caller can check the
+/// records and append, and read the receipt, under one hold of the lock.
+pub fn append_v2_to(
+    store: &mut FileStore,
+    signer: &dyn CheckpointSigner,
+    fields: &EventFields,
+) -> Result<Receipt, NodeError> {
     let label = fields.kind.as_str();
     let payload = encode_event(
         &sign_event(&Dyn(signer), fields).map_err(|e| NodeError::Io(format!("{e:?}")))?,
@@ -302,7 +314,7 @@ pub fn append_v2(
     .map_err(|e| NodeError::Io(format!("{e:?}")))?;
     let record = encode_record(&payload, Some(label))
         .map_err(|_| NodeError::Invalid("record too large".into()))?;
-    let mut r = append_record_v2(dir, sub, signer, &record, fields.ts)?;
+    let mut r = append_record_v2_to(store, signer, &record, fields.ts)?;
     r.subject_hash = fields.subject_hash.clone();
     Ok(r)
 }
@@ -318,6 +330,16 @@ pub fn append_record_v2(
 ) -> Result<Receipt, NodeError> {
     let mut store = FileStore::open(&dir.join(sub))
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    append_record_v2_to(&mut store, signer, record, ts)
+}
+
+/// [`append_record_v2`] into a store the caller has already opened for writing (it holds the writer lock).
+pub fn append_record_v2_to(
+    store: &mut FileStore,
+    signer: &dyn CheckpointSigner,
+    record: &[u8],
+    ts: u64,
+) -> Result<Receipt, NodeError> {
     let mut leaves = Vec::with_capacity(store.len() + 1);
     for i in 0..store.len() {
         leaves.push(leaf_hash(&store.record(i).ok_or_else(|| {
