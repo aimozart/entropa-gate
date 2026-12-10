@@ -1,0 +1,22 @@
+[package]
+name = "entropa-detector-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "A supervised child process behind the advisory detector slot: one worker, a hard deadline with kill, memory and reply-size caps enforced by the supervisor, closed outcome codes. Linux only for now; elsewhere it refuses to start."
+
+[dependencies]
+entropa-tiers = { path = "../tiers" }
+entropa-tokens = { path = "../tokens" }
+
+[lints]
+workspace = true
+
+# a FAKE detector child for the tests (no model); never a product binary
+[[bin]]
+name = "entropa-fake-detector"
+path = "src/bin/fake-detector.rs"
+test = false
+doc = false

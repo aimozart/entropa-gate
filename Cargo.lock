@@ -1221,6 +1221,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "entropa-detector-runtime"
+version = "0.2.0"
+dependencies = [
+ "entropa-tiers",
+ "entropa-tokens",
+]
+
+[[package]]
 name = "entropa-egress"
 version = "0.2.0"
 dependencies = [
