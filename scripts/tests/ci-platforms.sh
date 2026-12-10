@@ -52,12 +52,27 @@ for j in windows macos; do
   printf '%s\n' "$body" | grep -q -- '--nocapture' || bad "job $j does not print test output (--nocapture), so skips would be hidden"
   printf '%s\n' "$body" | grep -q "scripts/tests/ci-platforms.sh --check-skips $j " || bad "job $j does not check its skips against the list"
   printf '%s\n' "$body" | grep -q "hashFiles('Cargo.lock'" || bad "job $j has no cache keyed on Cargo.lock"
+  # the job is split into groups by a matrix (fail-fast off, so one group never cancels another); each group names its crates in
+  # matrix "packages", the build and test lines use exactly those, and every slice crate is in exactly one group
+  printf '%s\n' "$body" | grep -qE '^\s+fail-fast: false' || bad "job $j is not a matrix with fail-fast: false"
+  printf '%s\n' "$body" | grep -E 'cargo build ' | grep -qF '${{ matrix.packages }}' || bad "job $j: its cargo build line does not build \${{ matrix.packages }}"
+  printf '%s\n' "$body" | grep -E 'cargo test ' | sed -e 's/ -- .*//' -e 's/|.*//' | grep -qF '${{ matrix.packages }}' || bad "job $j: its cargo test line does not test \${{ matrix.packages }} (before -- and any pipe)"
+  pk="$(printf '%s\n' "$body" | sed -nE 's/^\s+packages: *"?([^"]*)"?\s*$/\1/p')"
   for c in entropa-winsec entropa-core entropa-gate entropa-tokens entropa-tiers entropa-egress; do
-    printf '%s\n' "$body" | grep -E 'cargo build ' | grep -qE -- "-p $c( |$)" || bad "job $j does not build $c (its cargo build line)"
-    # on the test line the crate must come before the first "--" (after it, cargo passes words to the test binaries) and before any pipe
-    printf '%s\n' "$body" | grep -E 'cargo test ' | sed -e 's/ -- .*//' -e 's/|.*//' | grep -qE -- "-p $c( |$)" || bad "job $j does not test $c (its cargo test line, before -- and any pipe)"
+    n="$(printf '%s\n' "$pk" | grep -oE -- "-p $c( |$)" | wc -l)"
+    [ "$n" = 1 ] || bad "job $j: $c is in $n matrix groups (must be exactly 1)"
   done
+  # a time limit, with its reason on the line above
+  printf '%s\n' "$body" | grep -B1 -E '^\s+timeout-minutes: [0-9]+' | head -1 | grep -qE '^\s*#.*reason' || bad "job $j: timeout-minutes has no '# reason: ...' line above it"
 done
+# the heavy suites run at the same reduced sizes as the main workflow's pull-request run (its top-level caps), never larger
+top_env() { awk '/^env:[[:space:]]*$/ {on=1; next} on && /^[^[:space:]]/ {exit} on {print}' "$1"; }
+while IFS= read -r line; do
+  v="$(printf '%s' "$line" | sed -nE 's/^\s+([A-Z0-9_]+): *"?([0-9]+)"?\s*$/\1/p')"; [ -n "$v" ] || continue
+  [ "$v" = ENTROPA_REQUIRE_TOOLS ] && continue # these jobs set it to "0" on purpose (checked above)
+  val="$(printf '%s' "$line" | sed -nE 's/^\s+[A-Z0-9_]+: *"?([0-9]+)"?\s*$/\1/p')"
+  top_env "$W" | grep -qE "^\s+$v: *\"?$val\"?\s*$" || bad "the platforms workflow does not cap $v at $val as ci.yml does"
+done < <(top_env .github/workflows/ci.yml)
 # ENTROPA_REQUIRE_TOOLS stays "1" in the main workflow: the relaxation is for these two jobs only
 grep -q 'ENTROPA_REQUIRE_TOOLS: "1"' .github/workflows/ci.yml || bad "ci.yml no longer requires the tools"
 grep -n 'ENTROPA_REQUIRE_TOOLS' "$W" | grep -v '"0"' | grep -q . && bad "the platforms workflow sets ENTROPA_REQUIRE_TOOLS to something other than \"0\""
