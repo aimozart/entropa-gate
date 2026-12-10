@@ -39,6 +39,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 # the m10 test of entropa-standards drives the real release node binary; without it m10 would skip
 cargo build --release --locked -p entropa-platinum
 cargo test --workspace --locked
+# h13_props measures heap growth only with one test thread (the reading is process-wide), so its heap budget is asserted here
+cargo test --locked -p entropa-standards --test h13_props -- --test-threads=1
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
