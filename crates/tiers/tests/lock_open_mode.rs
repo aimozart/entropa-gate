@@ -59,10 +59,14 @@ fn l3_the_writer_lock_file_is_opened_for_reading_and_writing_and_is_the_only_fil
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if ["try_lock()", "try_lock_shared()", ".lock_shared()"]
+        let calls: usize = ["try_lock()", "try_lock_shared()", ".lock_shared()"]
             .iter()
-            .any(|w| text.contains(w))
-            && !rel.ends_with("tests/lock_open_mode.rs")
+            .map(|w| text.matches(w).count())
+            .sum();
+        // the one exception, pinned by count: the detector runner holds exactly 2 try_lock calls, on a Mutex (in memory, not a
+        // file lock); a third call there, or a call in any other file, still counts as a file lock
+        let allowed = if rel == "detector-runtime/src/lib.rs" { 2 } else { 0 };
+        if calls > allowed && !rel.ends_with("tests/lock_open_mode.rs")
         {
             lockers.push(rel.clone());
         }
