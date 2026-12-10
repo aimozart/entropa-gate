@@ -142,6 +142,39 @@ for b in bad: print(b)
 PY
 )"
 [ -z "$fetch" ] || while IFS= read -r l; do bad "$l"; done <<< "$fetch"
+# standards' m10 drives the real release node binary (target/release/entropa-platinum) and skips without it: the group that tests
+# entropa-standards builds it (cargo build --release --locked -p entropa-platinum) before its test step, ONLY that group, with
+# the reason in a comment line directly above the step, so m10 runs there instead of skipping
+relb="$(python3 - "$W" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+raw = open(sys.argv[1]).read().split("\n")
+bad = []
+for j in ("windows", "macos"):
+    job = d["jobs"][j]
+    g = [g for g in job["strategy"]["matrix"]["include"] if "entropa-standards" in g["packages"].split()]
+    if len(g) != 1:
+        bad.append(f"job {j}: entropa-standards is not in exactly one group"); continue
+    name = g[0]["name"]
+    steps = job["steps"]
+    f = [(i, s) for i, s in enumerate(steps) if "cargo build --release" in str(s.get("run", ""))]
+    if len(f) != 1:
+        bad.append(f"job {j}: no single release build step for the {name} group (standards' m10 needs the release entropa-platinum)"); continue
+    i, s = f[0]
+    if str(s.get("if", "")).replace(" ", "") != f"matrix.name=='{name}'":
+        bad.append(f"job {j}: the release build step does not run only for the {name} group (if: matrix.name == '{name}')")
+    if str(s["run"]).split() != ["cargo", "build", "--release", "--locked", "-p", "entropa-platinum"]:
+        bad.append(f"job {j}: the release build step is not exactly cargo build --release --locked -p entropa-platinum")
+    test = [k for k, t in enumerate(steps) if "cargo test" in str(t.get("run", ""))]
+    if not test or i > test[0]:
+        bad.append(f"job {j}: the release build step is not before the test step")
+    n = [k for k, l in enumerate(raw) if "name:" in l and str(s.get("name")) in l]
+    if not n or not any(raw[k - 1].strip().startswith("#") and "reason" in raw[k - 1] for k in n):
+        bad.append(f"job {j}: the release build step has no '# reason: ...' line directly above it")
+for b in bad: print(b)
+PY
+)"
+[ -z "$relb" ] || while IFS= read -r l; do bad "$l"; done <<< "$relb"
 grep -qE '^\s*#.*[Nn]ode.*(18|minimum)' "$W" || bad "the platforms workflow does not state the minimum Node version in a comment"
 # the heavy suites run at the same reduced sizes as the main workflow's pull-request run (its top-level caps), never larger
 top_env() { awk '/^env:[[:space:]]*$/ {on=1; next} on && /^[^[:space:]]/ {exit} on {print}' "$1"; }
