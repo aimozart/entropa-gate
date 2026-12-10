@@ -84,34 +84,52 @@ pub enum ReadError {
 
 /// SID_NAME_USE value to a closed kind.
 pub fn sid_kind_of(sid_name_use: u32) -> SidKind {
-    let _ = sid_name_use;
-    SidKind::Unknown(0)
+    match sid_name_use {
+        1 => SidKind::User,
+        2 => SidKind::Group,
+        4 => SidKind::Alias,
+        5 => SidKind::WellKnownGroup,
+        v => SidKind::Unknown(v),
+    }
 }
 
 /// Entry header type byte to a closed kind.
 pub fn entry_kind_of(ace_type: u8) -> EntryKind {
-    let _ = ace_type;
-    EntryKind::Other(0)
+    match ace_type {
+        0 => EntryKind::Allow,
+        1 => EntryKind::Deny,
+        t => EntryKind::Other(t),
+    }
 }
 
 /// The INHERITED_ACE bit of an entry header's flags byte.
 pub fn inherited_of(ace_flags: u8) -> bool {
-    let _ = ace_flags;
-    false
+    ace_flags & 0x10 != 0
 }
 
 /// A Win32 error code to a closed error.
 pub fn error_of(code: u32) -> ReadError {
-    let _ = code;
-    ReadError::Unsupported
+    match code {
+        2 | 3 => ReadError::NotFound,
+        5 => ReadError::AccessDenied,
+        c => ReadError::Other(c),
+    }
 }
 
 /// The outcome of looking up a SID's account: its type, or the error code. A SID that no account maps to
 /// (ERROR_NONE_MAPPED, 1332) is a SID of unknown kind, not a failure; any other error is a failure.
 pub fn sid_kind_from_lookup(result: Result<u32, u32>) -> Result<SidKind, ReadError> {
-    let _ = result;
-    Err(ReadError::Unsupported)
+    match result {
+        Ok(u) => Ok(sid_kind_of(u)),
+        Err(1332) => Ok(SidKind::Unknown(0)),
+        Err(c) => Err(error_of(c)),
+    }
 }
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::{current_user, read_file_acl};
 
 /// Read a file's owner and access list. Not Windows: always `Unsupported`.
 #[cfg(not(windows))]

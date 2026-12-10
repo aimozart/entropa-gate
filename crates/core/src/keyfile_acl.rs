@@ -125,18 +125,38 @@ pub fn decide_read<E>(read: Result<KeyFileAcl, E>, me: &Sid) -> Result<(), Refus
 
 /// A SID as read by `entropa-winsec`, in this rule's model (an account type this rule does not know becomes `Unknown`).
 pub fn sid_from_winsec(s: &entropa_winsec::SidInfo) -> Sid {
-    let _ = s;
+    use entropa_winsec::SidKind;
     Sid {
-        text: String::new(),
-        kind: SidType::User,
+        text: s.text.clone(),
+        kind: match s.kind {
+            SidKind::User => SidType::User,
+            SidKind::Group => SidType::Group,
+            SidKind::Alias => SidType::Alias,
+            SidKind::WellKnownGroup => SidType::WellKnownGroup,
+            SidKind::Unknown(_) => SidType::Unknown,
+        },
     }
 }
 
 /// A descriptor as read by `entropa-winsec`, in this rule's model.
 pub fn acl_from_winsec(a: &entropa_winsec::FileAcl) -> KeyFileAcl {
+    use entropa_winsec::EntryKind;
     KeyFileAcl {
         owner: sid_from_winsec(&a.owner),
-        dacl: Some(vec![]),
+        dacl: a.entries.as_ref().map(|es| {
+            es.iter()
+                .map(|e| Ace {
+                    kind: match e.kind {
+                        EntryKind::Allow => AceKind::Allow,
+                        EntryKind::Deny => AceKind::Deny,
+                        EntryKind::Other(_) => AceKind::Other,
+                    },
+                    sid: sid_from_winsec(&e.sid),
+                    mask: e.mask,
+                    inherited: e.inherited,
+                })
+                .collect()
+        }),
     }
 }
 
@@ -145,8 +165,10 @@ pub fn decide_winsec(
     read: Result<entropa_winsec::FileAcl, entropa_winsec::ReadError>,
     me: Result<entropa_winsec::SidInfo, entropa_winsec::ReadError>,
 ) -> Result<(), Refusal> {
-    let _ = (read, me);
-    Ok(())
+    let Ok(me) = me else {
+        return Err(Refusal::ApiError);
+    };
+    decide_read(read.map(|a| acl_from_winsec(&a)), &sid_from_winsec(&me))
 }
 
 /// Check a key file on this machine: read its descriptor and the current user through `entropa-winsec`, then apply the rule.
