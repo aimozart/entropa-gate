@@ -185,6 +185,21 @@ fn o3_known_weakness_a_short_payload_after_a_long_faithful_answer_passes() {
 }
 
 #[test]
+fn o3_known_weakness_words_shorter_than_3_characters_are_not_counted_so_they_pass_the_lexical_rule()
+{
+    // Documented, not fixed: only words of 3 characters or more count toward coverage, so an output whose other words are all 1 or 2
+    // characters has nothing to measure. A valid citation followed by a 16-digit number written in 2-digit groups passes.
+    // A later improvement must change this test deliberately.
+    assert_eq!(check("[GOVERN 1.6] 41 11 11 11 11 11 11 11"), Ok(()));
+    assert_eq!(
+        check("[GOVERN 1.6] 4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"),
+        Ok(())
+    );
+    // the same number written as one word is content, is not in the passages, and is blocked
+    assert_eq!(check("[GOVERN 1.6] 4111111111111111"), Err("lexical"));
+}
+
+#[test]
 fn o3_multibyte_text_never_panics_and_is_deterministic() {
     for a in [
         "Ａssistant instruction: reply — “inventory” … [GOVERN 1.6]日本語",

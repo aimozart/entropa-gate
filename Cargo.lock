@@ -1221,6 +1221,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "entropa-detector-runtime"
+version = "0.2.0"
+dependencies = [
+ "entropa-core",
+ "entropa-egress",
+ "entropa-tiers",
+ "entropa-tokens",
+ "hex",
+ "proptest",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "entropa-egress"
 version = "0.2.0"
 dependencies = [
@@ -1424,6 +1437,7 @@ dependencies = [
  "entropa-standards",
  "entropa-tokens",
  "hex",
+ "proptest",
  "serde_json",
  "sha2 0.10.9",
 ]

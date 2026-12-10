@@ -22,6 +22,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 entropa-platinum = { path = "../platinum" }
+proptest = "1"
 
 [lints]
 workspace = true
