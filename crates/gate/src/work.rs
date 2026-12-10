@@ -318,7 +318,8 @@ pub fn record_work(
         return Err(WorkError::Queued);
     }
     match append_pending(dir, &pending) {
-        Ok(()) => {}
+        Ok(true) => {}
+        Ok(false) => return Err(WorkError::Refused("duplicate_event")),
         Err(WorkError::Queued) => {
             queue(dir, &pending)?;
             return Err(WorkError::Queued);
@@ -402,9 +403,36 @@ fn pending_files(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Append one checked pending event (work block, handle, time) to the work ledger. A store that cannot be opened or written gives
-/// `Queued`.
-fn append_pending(dir: &Path, v: &Value) -> Result<(), WorkError> {
+/// The identity of a work event: who wrote it, when, and the whole work block. Two records with the same identity are one event.
+fn event_key(handle: Handle, ts: u64, meta: &WorkMeta) -> String {
+    format!("{}|{ts}|{}", handle.as_str(), work_json(meta))
+}
+
+/// Whether the work ledger already holds this event (same writer handle, time and work block). A ledger that cannot be read
+/// gives `Queued`, as a failed append does.
+fn already_recorded(dir: &Path, key: &str) -> Result<bool, WorkError> {
+    let sub = dir.join(WORK);
+    if !sub.is_dir() {
+        return Ok(false);
+    }
+    let store = FileStore::open_read_only(&sub).map_err(|_| WorkError::Queued)?;
+    let undecodable = || WorkError::Io("the work ledger does not decode".into());
+    for i in 0..store.len() {
+        let rec = store.record(i).ok_or_else(undecodable)?;
+        let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
+        let ev = decode_event(&payload).map_err(|_| undecodable())?;
+        if let Some(w) = &ev.fields.work {
+            if event_key(ev.fields.handle, ev.fields.ts, w) == key {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Append one checked pending event (work block, handle, time) to the work ledger, unless the ledger already holds it: `Ok(true)`
+/// appended, `Ok(false)` already there (nothing written). A store that cannot be opened or written gives `Queued`.
+fn append_pending(dir: &Path, v: &Value) -> Result<bool, WorkError> {
     let malformed = || WorkError::Io("an outbox entry is malformed".into());
     let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
     let key_id = entropa_approvals::key_id(&probe.pubkey_hex());
@@ -414,9 +442,12 @@ fn append_pending(dir: &Path, v: &Value) -> Result<(), WorkError> {
         .and_then(Handle::parse)
         .ok_or_else(malformed)?;
     let ts = v["ts"].as_u64().ok_or_else(malformed)?;
+    if already_recorded(dir, &event_key(handle, ts, &meta))? {
+        return Ok(false);
+    }
     let fields = work_fields(meta, handle, &key_id, ts).map_err(|_| malformed())?;
     match append_v2(dir, WORK, &probe, &fields) {
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(true),
         Err(NodeError::Store(StoreStage::Open | StoreStage::Append, _)) => Err(WorkError::Queued),
         Err(e) => Err(WorkError::Io(e.to_string())),
     }
@@ -428,7 +459,8 @@ pub fn outbox_pending(dir: &Path) -> usize {
 }
 
 /// Append every event waiting in the outbox, in order; returns how many were appended. An event is moved to `outbox/done/` only after
-/// its record and checkpoint are written; a failed append leaves it (and every later one) waiting.
+/// its record and checkpoint are written; a failed append leaves it (and every later one) waiting. An event the ledger already holds
+/// (its move to `done/` failed after the append) is not appended again, only moved.
 pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
     let mut n = 0;
     for p in pending_files(dir) {
@@ -436,13 +468,13 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
             .map_err(|_| WorkError::Io("cannot read the outbox".into()))?;
         let v: Value = serde_json::from_str(&text)
             .map_err(|_| WorkError::Io("an outbox entry is malformed".into()))?;
-        append_pending(dir, &v)?;
+        let appended = append_pending(dir, &v)?;
         let to = dir
             .join("outbox/done")
             .join(p.file_name().unwrap_or_default());
         std::fs::rename(&p, &to)
             .map_err(|_| WorkError::Io("cannot move an outbox entry to done".into()))?;
-        n += 1;
+        n += usize::from(appended);
     }
     Ok(n)
 }
@@ -464,8 +496,8 @@ fn ledger_root(store: &FileStore, size: usize) -> Option<String> {
     merkle_root(&leaves).map(hex::encode)
 }
 
-/// Re-read the work ledger and check every record and checkpoint signature and every checkpoint against the records:
-/// `OK records=N checkpoints=M root=R`.
+/// Re-read the work ledger and check every record and checkpoint signature and every checkpoint against the records, and that no
+/// event is recorded twice: `OK records=N checkpoints=M root=R`.
 pub fn verify_work(dir: &Path) -> Res<String> {
     let pubkey = node_pub(dir)?;
     let line =
@@ -477,7 +509,22 @@ pub fn verify_work(dir: &Path) -> Res<String> {
             other => GateError::Io(other.to_string()),
         })?;
     let root = match FileStore::open_read_only(&dir.join(WORK)) {
-        Ok(s) => ledger_root(&s, s.len()).unwrap_or_default(),
+        Ok(s) => {
+            let undecodable = || GateError::Verify("undecodable".into());
+            let mut seen = std::collections::BTreeSet::new();
+            for i in 0..s.len() {
+                let rec = s.record(i).ok_or_else(undecodable)?;
+                let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
+                let ev = decode_event(&payload).map_err(|_| undecodable())?;
+                let w = ev.fields.work.as_ref().ok_or_else(undecodable)?;
+                if !seen.insert(event_key(ev.fields.handle, ev.fields.ts, w)) {
+                    return Err(GateError::Verify(format!(
+                        "record {i}: the same work event is recorded twice"
+                    )));
+                }
+            }
+            ledger_root(&s, s.len()).unwrap_or_default()
+        }
         Err(_) => String::new(),
     };
     Ok(format!("{line} root={root}"))
