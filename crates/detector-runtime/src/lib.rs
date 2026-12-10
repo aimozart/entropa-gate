@@ -196,6 +196,11 @@ impl Supervisor {
             slot: Mutex::new(None),
         })
     }
+    /// RED: interface only, no check yet.
+    pub fn pinned(cfg: Config, program_sha256: &str) -> Result<Supervisor, &'static str> {
+        let _ = program_sha256;
+        Supervisor::new(cfg)
+    }
     /// The live worker's process id, if one is running and idle.
     pub fn worker_pid(&self) -> Option<u32> {
         match self.slot.try_lock() {

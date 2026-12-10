@@ -27,6 +27,7 @@ scripts/tests/ci-triggers.sh
 scripts/tests/ci-deps-opt.sh
 scripts/tests/ci-knobs.sh
 scripts/tests/ci-split.sh
+scripts/tests/detector-pinned-only.sh
 in_dev bash -ec '
 set -x
 cargo fmt --all -- --check
