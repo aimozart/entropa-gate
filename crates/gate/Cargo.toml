@@ -19,6 +19,7 @@ entropa-nodecore = { path = "../nodecore" }
 entropa-approvals = { path = "../approvals" }
 entropa-witness = { path = "../witness" }
 entropa-tokens = { path = "../tokens" }
+entropa-pack = { path = "../pack" }
 hex = { workspace = true }
 serde_json = { workspace = true }
 toml = "1"
@@ -40,6 +41,7 @@ required-features = ["plant"]
 [dev-dependencies]
 entropa-gate = { path = ".", features = ["issue"] }
 entropa-platinum = { path = "../platinum" }
+sha2 = "0.10"
 tempfile = "3"
 
 [lints]
