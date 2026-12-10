@@ -219,6 +219,14 @@ fn stubs(d: &Path, tools: &[(&str, &str)]) -> PathBuf {
     }
     bin
 }
+/// A stand-in for POSIX `df`: it answers only `df -Pk /` (the portable form: GNU and BSD/macOS both have it) with the POSIX
+/// columns, `gb` GB available; any other arguments fail, as a df without that option would.
+fn df_posix(gb: u64) -> String {
+    format!(
+        "[ \"$*\" = \"-Pk /\" ] || exit 1; echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/x 999999999 0 {} 1% /'",
+        gb * 1024 * 1024
+    )
+}
 fn run_with_path(bin: &Path, args: &[&str]) -> Output {
     Command::new(exe())
         .args(args)
@@ -243,7 +251,7 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
                 ("cargo", LOGGER),
                 ("cargo-mutants", "exit 0"),
                 ("systemd-run", &format!("{LOGGER}; shift 7; \"$@\"")),
-                ("df", "echo Avail; echo 400G"),
+                ("df", &df_posix(400)),
             ],
         )
     };
@@ -273,7 +281,7 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
                 ("cargo", LOGGER),
                 ("cargo-mutants", "exit 0"),
                 ("systemd-run", LOGGER),
-                ("df", "echo Avail; echo 10G"),
+                ("df", &df_posix(10)),
             ],
         )
     };
@@ -295,7 +303,7 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
     let none = {
         let b = d.join("none");
         std::fs::create_dir_all(&b).unwrap();
-        stubs(&b, &[("cargo", LOGGER), ("df", "echo Avail; echo 400G")])
+        stubs(&b, &[("cargo", LOGGER), ("df", &df_posix(400))])
     };
     let o = run_with_path(&none, &["mutate", "--", "--jobs", "1"]);
     assert_eq!(code(&o), 2);
@@ -304,7 +312,7 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
     let notexec = {
         let b = d.join("notexec");
         std::fs::create_dir_all(&b).unwrap();
-        let st = stubs(&b, &[("cargo", LOGGER), ("df", "echo Avail; echo 400G")]);
+        let st = stubs(&b, &[("cargo", LOGGER), ("df", &df_posix(400))]);
         let f = st.join("cargo-mutants");
         std::fs::write(&f, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
@@ -321,10 +329,7 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
     let asdir = {
         let b = d.join("asdir");
         std::fs::create_dir_all(b.join("bin").join("cargo-mutants")).unwrap();
-        stubs(
-            &b.join("bin"),
-            &[("cargo", LOGGER), ("df", "echo Avail; echo 400G")],
-        )
+        stubs(&b.join("bin"), &[("cargo", LOGGER), ("df", &df_posix(400))])
     };
     assert_eq!(
         code(&run_with_path(&asdir, &["mutate", "--", "--jobs", "1"])),
@@ -339,7 +344,7 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
             &[
                 ("cargo", "exit 3"),
                 ("cargo-mutants", "exit 0"),
-                ("df", "echo Avail; echo 400G"),
+                ("df", &df_posix(400)),
             ],
         )
     };
@@ -359,7 +364,7 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
             &[
                 ("cargo", LOGGER),
                 ("cargo-mutants", "exit 0"),
-                ("df", "echo Avail; echo 400G"),
+                ("df", &df_posix(400)),
             ],
         )
     };
@@ -385,7 +390,7 @@ fn c6_fuzz_validates_its_arguments_and_wraps_cargo_fuzz() {
             ("cargo", LOGGER),
             ("cargo-fuzz", "exit 0"),
             ("systemd-run", &format!("{LOGGER}; shift 7; \"$@\"")),
-            ("df", "echo Avail; echo 400G"),
+            ("df", &df_posix(400)),
         ],
     );
     let o = Command::new(exe())
@@ -416,7 +421,7 @@ fn c6_fuzz_validates_its_arguments_and_wraps_cargo_fuzz() {
     }
     let none = stubs(
         &d.join("none"),
-        &[("cargo", LOGGER), ("df", "echo Avail; echo 400G")],
+        &[("cargo", LOGGER), ("df", &df_posix(400))],
     );
     let o = run_with_path(&none, &["fuzz", "parse_input", "30"]);
     assert_eq!(code(&o), 2);
@@ -503,4 +508,65 @@ fn c7_anchoring_end_to_end_make_records_and_sealed_reports_anchored_only_for_a_l
     let o = run_sealed(Some(&d.join("does-not-exist")), "rd.json");
     assert_eq!(code(&o), 2);
     assert!(!d.join("rd.json").exists());
+}
+
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
+#[test]
+fn c8_free_space_is_read_with_portable_df_and_a_low_disk_is_refused_with_its_number() {
+    let d = scratch("c8");
+    let log = d.join("log.txt");
+    let low = stubs(
+        &d.join("low"),
+        &[
+            ("cargo", LOGGER),
+            ("cargo-mutants", "exit 0"),
+            ("systemd-run", LOGGER),
+            ("df", &df_posix(10)),
+        ],
+    );
+    let o = Command::new(exe())
+        .args(["mutate", "--", "--jobs", "1"])
+        .env("PATH", &low)
+        .env("STUBLOG", &log)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2);
+    assert!(err(&o).contains("only 10 GB free"), "{}", err(&o));
+    assert!(!log.exists(), "nothing ran");
+}
+
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
+#[test]
+fn c9_free_space_that_cannot_be_read_is_refused() {
+    let d = scratch("c9");
+    let log = d.join("log.txt");
+    for (tag, body) in [
+        ("fails", "exit 1"),
+        ("empty", "true"),
+        (
+            "junk",
+            "echo 'Filesystem 1024-blocks Used Available'; echo '/dev/x lots'",
+        ),
+    ] {
+        let bin = stubs(
+            &d.join(tag),
+            &[
+                ("cargo", LOGGER),
+                ("cargo-mutants", "exit 0"),
+                ("systemd-run", LOGGER),
+                ("df", body),
+            ],
+        );
+        let o = Command::new(exe())
+            .args(["mutate", "--", "--jobs", "1"])
+            .env("PATH", &bin)
+            .env("STUBLOG", &log)
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), 2, "{tag}");
+        assert!(err(&o).contains("could not be read"), "{tag}: {}", err(&o));
+        assert!(!log.exists(), "{tag}: nothing ran");
+    }
 }
