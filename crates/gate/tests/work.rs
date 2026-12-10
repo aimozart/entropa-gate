@@ -733,3 +733,23 @@ fn t16_a_later_copy_must_extend_the_root_verified_before() {
     record_work(&other.dir, &ob, &req("red_commit"), NOW + 2).unwrap();
     assert!(verify_extends(&other.dir, r2.size, &r2.root).is_err());
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t17_an_approval_that_cannot_be_written_is_a_plain_error_and_never_queued_without_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let a = appr_dir(&n, None, true);
+    let rid = ask(&n, &a, ActionClass::Publish, NOW);
+    let ap = n.dir.join("approvals");
+    std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = attested(&n, &a, &rid, NOW + 1);
+    std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(outbox_pending(&n.dir), 0, "an approval is never put in the work outbox");
+    assert!(
+        matches!(r, Err(WorkError::Io(_))),
+        "nothing queued it, so it must not say Queued: {r:?}"
+    );
+    assert_eq!(read_approvals(&n.dir).unwrap().len(), 1, "nothing was written");
+}
