@@ -41,6 +41,7 @@ fn e1_golden_vectors_match_an_independent_implementation() {
             attested_by: parse("attested_by").and_then(|h| Handle::parse(&h)),
             pubkey_fingerprint: parse("pubkey_fingerprint"),
             evidence: None,
+            work: None,
         };
         let canon = event_canonical_bytes(&fields);
         if canon.is_empty() {
@@ -98,7 +99,8 @@ fn e3_the_vocabularies_are_closed_and_exactly_these() {
             "evidence.access",
             "evidence.change",
             "evidence.policy",
-            "council.step"
+            "council.step",
+            "work.event" // Test change (work records): the project's own work events
         ]
     );
     assert_eq!(

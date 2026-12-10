@@ -87,6 +87,44 @@ closed_enum!(
         EvidencePolicy => "evidence.policy",
         /// One step of a decision review council session (hashes and closed codes only).
         CouncilStep => "council.step",
+        /// A record of the project's own work: commits, test runs, merges, releases (ids and hashes only).
+        WorkEvent => "work.event",
+    }
+);
+
+closed_enum!(
+    /// What a work event records.
+    WorkCode {
+        /// A stage was accepted.
+        StageAccepted => "stage_accepted",
+        /// A pull request was opened.
+        PrOpened => "pr_opened",
+        /// A pull request was merged.
+        PrMerged => "pr_merged",
+        /// A site was released.
+        SiteReleased => "site_released",
+        /// A commit with failing tests that a later commit must make pass.
+        RedCommit => "red_commit",
+        /// A commit that makes the tests of a red commit pass.
+        GreenCommit => "green_commit",
+        /// A test run.
+        TestRun => "test_run",
+        /// A run on a sealed set.
+        SealedRun => "sealed_run",
+        /// A problem found.
+        Finding => "finding",
+    }
+);
+
+closed_enum!(
+    /// How serious a finding is.
+    Severity {
+        /// Low.
+        Low => "low",
+        /// Medium.
+        Medium => "medium",
+        /// High.
+        High => "high",
     }
 );
 

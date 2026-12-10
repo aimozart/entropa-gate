@@ -119,5 +119,6 @@ pub fn sample_fields(probe: &Probe) -> EventFields {
         attested_by: None,
         pubkey_fingerprint: None,
         evidence: None,
+        work: None,
     }
 }
