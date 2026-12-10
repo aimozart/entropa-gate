@@ -914,3 +914,49 @@ fn t23_an_outbox_entry_that_can_never_be_appended_is_set_aside_and_named_and_lat
         "the entry is kept, never deleted"
     );
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t24_with_two_writers_at_once_every_receipt_names_its_own_record_and_root() {
+    let n = node();
+    let b = bob(&n);
+    let dir = n.dir.clone();
+    let run = |side: u64| {
+        let (dir, b) = (dir.clone(), b.clone());
+        std::thread::spawn(move || {
+            let mut got = vec![];
+            for i in 0..40u64 {
+                let id = format!("f-{side}-{i}");
+                let e = format!(
+                    r#"{{"event":"finding","finding_id":"{id}","severity":"low","ts":{}}}"#,
+                    NOW - side * 1000 - i
+                );
+                if let Ok(r) = record_work(&dir, &b, &e, NOW) {
+                    got.push((id, r));
+                }
+            }
+            got
+        })
+    };
+    let (a, c) = (run(1), run(2));
+    let mut receipts = a.join().unwrap();
+    receipts.extend(c.join().unwrap());
+    let _ = replay_outbox(&n.dir, NOW);
+    let all = read_work(&n.dir).unwrap();
+    let mut wrong = vec![];
+    for (id, r) in &receipts {
+        let at = all.get(r.index as usize).and_then(|(_, m)| m.id.clone());
+        if at.as_deref() != Some(id.as_str()) {
+            wrong.push(format!("{id}: receipt index {} holds {at:?}", r.index));
+        }
+        if r.size != r.index + 1 || verify_extends(&n.dir, r.size, &r.root).is_err() {
+            wrong.push(format!(
+                "{id}: size {} root {} is not the ledger at that size",
+                r.size, r.root
+            ));
+        }
+    }
+    assert!(!receipts.is_empty());
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
