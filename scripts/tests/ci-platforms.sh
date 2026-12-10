@@ -62,6 +62,12 @@ for j in windows macos; do
     n="$(printf '%s\n' "$pk" | grep -oE -- "-p $c( |$)" | wc -l)"
     [ "$n" = 1 ] || bad "job $j: $c is in $n matrix groups (must be exactly 1)"
   done
+  # every crate of the workspace is in the list above, so a new crate cannot be left out of every group unnoticed
+  listed="$(sed -nE 's/^\s+for c in (entropa-winsec [^;]*); do$/\1/p' "$0" | head -1)"
+  for f in crates/*/Cargo.toml; do
+    c="$(sed -nE 's/^name = "([^"]+)"$/\1/p' "$f" | head -1)"
+    printf ' %s ' "$listed" | grep -qF " $c " || bad "job $j: the workspace crate $c is not in the slice list, so no group runs it"
+  done
   # a time limit, with its reason on the line above
   printf '%s\n' "$body" | grep -B1 -E '^\s+timeout-minutes: [0-9]+' | head -1 | grep -qE '^\s*#.*reason' || bad "job $j: timeout-minutes has no '# reason: ...' line above it"
 done
