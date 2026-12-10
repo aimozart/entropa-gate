@@ -1,7 +1,8 @@
 //! Work records: the project's own commits, test runs, merges and releases, recorded on the node as signed, hash-only events.
 //! A writer presents a signed capability token; the node checks it offline (issuer, audience, expiry, revocation) and records the event
 //! only when the token's actions include `record:<event>`. The event schema has closed codes, ids, hashes and counts, and no free-text
-//! field. Approvals (request, approve, deny) are recorded in a second ledger; an approval given on a keyless human's word is accepted
+//! field. A green commit with a failed test is refused; that the red commit a green commit names is in the ledger is not checked.
+//! Approvals (request, approve, deny) are recorded in a second ledger; an approval given on a keyless human's word is accepted
 //! only for the classes in [`ATTESTED_CLASSES`]. No network code.
 //!
 //! Files under the node directory: `work/` and `approvals/` (the two ledgers), `node.pub` (the node's public key), `work-trust.json`,
