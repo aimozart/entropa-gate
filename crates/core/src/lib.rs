@@ -11,6 +11,7 @@
 //! This crate is pure Rust with no network calls of its own.
 
 pub mod anchor;
+pub mod keyfile_acl;
 pub mod merkle;
 pub mod pqc;
 pub mod signer;

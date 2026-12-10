@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5af069069f25bf98319a02ca9a391e2474fa5b37ecd836921001512c20021312 # shrinks to owner = Sid { text: "S-1-5-21-1000000001-1000000002-1000000003-1001", kind: User }, aces = [Ace { kind: Allow, sid: Sid { text: "S-1-5-21-1000000001-1000000002-1000000003-1002", kind: User }, mask: 1, inherited: false }]
