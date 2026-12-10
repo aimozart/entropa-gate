@@ -471,6 +471,43 @@ fn append_pending(dir: &Path, v: &Value) -> Result<bool, WorkError> {
     }
 }
 
+/// What the outbox holds: the events waiting to be appended, and the entries set aside in `outbox/stuck/` because they can never be
+/// appended (file name, closed reason). Nothing set aside is deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxStatus {
+    /// Events waiting in the outbox.
+    pub pending: usize,
+    /// Entries set aside: file name and reason (`malformed`), sorted by name.
+    pub stuck: Vec<(String, &'static str)>,
+}
+
+/// The outbox's waiting events and the entries set aside (see [`OutboxStatus`]).
+pub fn outbox_status(dir: &Path) -> OutboxStatus {
+    let mut stuck: Vec<(String, &'static str)> = std::fs::read_dir(dir.join("outbox/stuck"))
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .filter_map(|e| e.file_name().into_string().ok())
+                .map(|n| (n, "malformed"))
+                .collect()
+        })
+        .unwrap_or_default();
+    stuck.sort();
+    OutboxStatus {
+        pending: pending_files(dir).len(),
+        stuck,
+    }
+}
+
+/// Whether a pending entry has every part an append needs, in the shape its event needs.
+fn well_formed(v: &Value) -> bool {
+    let Some(meta) = work_from_json(&v["work"]) else {
+        return false;
+    };
+    v["handle"].as_str().and_then(Handle::parse).is_some()
+        && v["ts"].as_u64().is_some()
+        && entropa_ledger::work_shape(&meta).is_ok()
+}
+
 /// The number of events waiting in the outbox.
 pub fn outbox_pending(dir: &Path) -> usize {
     pending_files(dir).len()
@@ -478,14 +515,27 @@ pub fn outbox_pending(dir: &Path) -> usize {
 
 /// Append every event waiting in the outbox, in order; returns how many were appended. An event is moved to `outbox/done/` only after
 /// its record and checkpoint are written; a failed append leaves it (and every later one) waiting. An event the ledger already holds
-/// (its move to `done/` failed after the append) is not appended again, only moved.
+/// (its move to `done/` failed after the append) is not appended again, only moved. An entry that can never be appended (not JSON,
+/// or not the shape of a work event) is moved to `outbox/stuck/`, named by [`outbox_status`], and the later events go on.
 pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
     let mut n = 0;
     for p in pending_files(dir) {
         let text = std::fs::read_to_string(&p)
             .map_err(|_| WorkError::Io("cannot read the outbox".into()))?;
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|_| WorkError::Io("an outbox entry is malformed".into()))?;
+        let v = match serde_json::from_str::<Value>(&text) {
+            Ok(v) if well_formed(&v) => v,
+            _ => {
+                let aside = dir.join("outbox/stuck");
+                std::fs::create_dir_all(&aside)
+                    .and_then(|()| {
+                        std::fs::rename(&p, aside.join(p.file_name().unwrap_or_default()))
+                    })
+                    .map_err(|_| {
+                        WorkError::Io("cannot set a malformed outbox entry aside".into())
+                    })?;
+                continue;
+            }
+        };
         let appended = append_pending(dir, &v)?;
         let to = dir
             .join("outbox/done")
