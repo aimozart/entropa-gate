@@ -68,9 +68,144 @@ pub struct WorkMeta {
     pub severity: Option<Severity>,
 }
 
+/// Whether a work field is required, allowed or absent for an event.
+#[derive(Clone, Copy)]
+enum Need {
+    Required,
+    Optional,
+    Absent,
+}
+fn need<T>(x: &Option<T>, n: Need) -> bool {
+    match n {
+        Need::Required => x.is_some(),
+        Need::Optional => true,
+        Need::Absent => x.is_none(),
+    }
+}
+/// `[a-z0-9._-]{1,64}`.
+pub(crate) fn work_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
 /// Check that a work record carries exactly the fields its event needs, each in its format.
-pub fn work_shape(_m: &WorkMeta) -> Result<(), LedgerError> {
-    Err(LedgerError::Invalid(crate::NOT_IMPLEMENTED.into()))
+pub fn work_shape(m: &WorkMeta) -> Result<(), LedgerError> {
+    use Need::{Absent as N, Optional as O, Required as R};
+    use WorkCode::*;
+    let bad = |f: &str| Err(invalid(&format!("work.{f}"), "not the shape of this event"));
+    if !work_name(&m.subject) {
+        return bad("subject");
+    }
+    if !lower_hex(&m.token_id, 32) {
+        return bad("token_id");
+    }
+    // id, commit, other_commit, sha256, other_sha256, pr, severity, number of counts
+    let (id, c, oc, s, os, pr, sev, n) = match m.event {
+        StageAccepted => (R, R, N, N, N, N, N, 0),
+        PrOpened | PrMerged => (N, R, N, N, N, R, N, 0),
+        SiteReleased => (N, R, N, R, N, N, N, 0),
+        RedCommit => (N, R, N, R, N, N, N, 2),
+        GreenCommit => (N, R, R, N, N, N, N, 2),
+        TestRun => (N, R, N, R, N, N, N, 3),
+        SealedRun => (N, R, N, R, R, N, N, 0),
+        Finding => (R, O, N, O, N, N, R, 0),
+    };
+    let present = [
+        ("id", need(&m.id, id)),
+        ("commit", need(&m.commit, c)),
+        ("other_commit", need(&m.other_commit, oc)),
+        ("sha256", need(&m.sha256, s)),
+        ("other_sha256", need(&m.other_sha256, os)),
+        ("pr", need(&m.pr, pr)),
+        ("severity", need(&m.severity, sev)),
+    ];
+    if let Some((f, _)) = present.iter().find(|(_, ok)| !ok) {
+        return bad(f);
+    }
+    if m.id.as_deref().is_some_and(|x| !work_name(x)) {
+        return bad("id");
+    }
+    for (f, v, len) in [
+        ("commit", &m.commit, 40),
+        ("other_commit", &m.other_commit, 40),
+        ("sha256", &m.sha256, 64),
+        ("other_sha256", &m.other_sha256, 64),
+    ] {
+        if v.as_deref().is_some_and(|x| !lower_hex(x, len)) {
+            return bad(f);
+        }
+    }
+    if m.pr.is_some_and(|p| p == 0 || p > MAX_SAFE_INT) {
+        return bad("pr");
+    }
+    if m.counts.len() != n || m.counts.iter().any(|&x| x > MAX_SAFE_INT) {
+        return bad("counts");
+    }
+    // a red commit has at least one failing test, and no more than it has tests
+    if m.event == RedCommit && (m.counts[0] == 0 || m.counts[0] > m.counts[1]) {
+        return bad("counts");
+    }
+    Ok(())
+}
+fn work_value(w: &WorkMeta) -> Value {
+    json!({"event": w.event.as_str(), "subject": w.subject, "token_id": w.token_id, "id": w.id, "commit": w.commit,
+        "other_commit": w.other_commit, "sha256": w.sha256, "other_sha256": w.other_sha256, "pr": w.pr,
+        "counts": w.counts, "severity": w.severity.map(Severity::as_str)})
+}
+/// Canonical bytes of the work block alone (the subject hash of a work event is taken over them).
+pub(crate) fn work_canonical(w: &WorkMeta) -> String {
+    canonical_json(&work_value(w))
+}
+const WORK_KEYS: [&str; 11] = [
+    "event",
+    "subject",
+    "token_id",
+    "id",
+    "commit",
+    "other_commit",
+    "sha256",
+    "other_sha256",
+    "pr",
+    "counts",
+    "severity",
+];
+fn decode_work(v: &Value) -> Result<WorkMeta, LedgerError> {
+    let w = exact(v, "work", &WORK_KEYS)?;
+    let opt_token = |k: &str| -> Result<Option<String>, LedgerError> {
+        match &w[k] {
+            Value::Null => Ok(None),
+            Value::String(s) if work_name(s) => Ok(Some(s.clone())),
+            _ => Err(invalid(&format!("work.{k}"), "must be a short name")),
+        }
+    };
+    let counts = w["counts"]
+        .as_array()
+        .ok_or_else(|| invalid("work.counts", "must be a list"))?
+        .iter()
+        .map(|x| int(x, "work.counts"))
+        .collect::<Result<Vec<u64>, _>>()?;
+    let m = WorkMeta {
+        event: closed(&w["event"], "work.event", WorkCode::parse)?,
+        subject: opt_token("subject")?.ok_or_else(|| invalid("work.subject", "required"))?,
+        token_id: hex_str(&w["token_id"], "work.token_id", 32)?,
+        id: opt_token("id")?,
+        commit: opt_hex(&w["commit"], "work.commit", 40)?,
+        other_commit: opt_hex(&w["other_commit"], "work.other_commit", 40)?,
+        sha256: opt_hex(&w["sha256"], "work.sha256", 64)?,
+        other_sha256: opt_hex(&w["other_sha256"], "work.other_sha256", 64)?,
+        pr: if w["pr"].is_null() {
+            None
+        } else {
+            Some(int(&w["pr"], "work.pr")?)
+        },
+        counts,
+        severity: closed_opt(&w["severity"], "work.severity", Severity::parse)?,
+    };
+    work_shape(&m)?;
+    Ok(m)
 }
 
 /// The signed fields of an event (everything except the signature). `synthetic` is always true.
@@ -166,6 +301,10 @@ fn fields_value(f: &EventFields) -> Value {
             "evidence".into(),
             json!({"control": e.control.as_str(), "total": e.total, "passed": e.passed, "flagged": e.flagged}),
         );
+    }
+    // Only work events carry the key, likewise.
+    if let (Some(w), Value::Object(m)) = (&f.work, &mut v) {
+        m.insert("work".into(), work_value(w));
     }
     v
 }
@@ -316,6 +455,7 @@ fn decode_fields(payload: &str) -> Result<Event, LedgerError> {
     let v: Value = entropa_witness::strict_json::from_str(payload)
         .map_err(|_| invalid("payload", "not valid JSON or a duplicated key"))?;
     let has_evidence = v.get("evidence").is_some();
+    let has_work = v.get("work").is_some();
     let mut keys = vec![
         "v",
         "type",
@@ -338,6 +478,9 @@ fn decode_fields(payload: &str) -> Result<Event, LedgerError> {
     ];
     if has_evidence {
         keys.push("evidence");
+    }
+    if has_work {
+        keys.push("work");
     }
     let m = exact(&v, "event", &keys)?;
     if m["v"].as_u64() != Some(1) {
@@ -402,8 +545,15 @@ fn decode_fields(payload: &str) -> Result<Event, LedgerError> {
         attested_by: closed_opt(&m["attested_by"], "attested_by", Handle::parse)?,
         pubkey_fingerprint: opt_hex(&m["pubkey_fingerprint"], "pubkey_fingerprint", 16)?,
         evidence,
-        work: None,
+        work: if has_work {
+            Some(decode_work(&m["work"])?)
+        } else {
+            None
+        },
     };
+    if (fields.kind == Kind::WorkEvent) != fields.work.is_some() {
+        return Err(invalid("work", "work belongs to work events only"));
+    }
     if fields.kind.is_evidence() != fields.evidence.is_some() {
         return Err(invalid(
             "evidence",
