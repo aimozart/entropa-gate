@@ -12,6 +12,7 @@ pub mod licence;
 pub mod licence_issue;
 pub mod node;
 pub mod opts;
+pub mod pack_cmd;
 #[cfg(feature = "plant")]
 pub mod plant;
 
