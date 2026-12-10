@@ -672,7 +672,7 @@ fn reject_code(r: RejectReason) -> &'static str {
 
 /// Record one signed approval event (request, approve, deny, consume), checked first: the event replays without rejection after the
 /// events already recorded, under the current directory, and an approval or denial on a keyless human's word is for a class in
-/// [`ATTESTED_CLASSES`].
+/// [`ATTESTED_CLASSES`]. A ledger that cannot be written gives `Io`: approvals are not queued.
 pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, WorkError> {
     const BAD: WorkError = WorkError::Refused("bad_event");
     if signed_event.len() > MAX_WORK_REQUEST {
@@ -716,8 +716,11 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
         .ok_or_else(|| WorkError::Io("the record was not built".into()))?
         .to_vec();
     let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    // approvals have no outbox: a store that cannot be written is a plain error and nothing is recorded (never `Queued`)
     let r = append_record_v2(dir, APPROVALS, &probe, &record, now).map_err(|e| match e {
-        NodeError::Store(StoreStage::Open | StoreStage::Append, _) => WorkError::Queued,
+        NodeError::Store(StoreStage::Open | StoreStage::Append, _) => {
+            WorkError::Io("the approvals ledger could not be written; nothing was recorded".into())
+        }
         other => WorkError::Io(other.to_string()),
     })?;
     Ok(r.index)
