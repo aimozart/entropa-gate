@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Some tests stand in for a program with a small script that starts with a #! line (#!/bin/sh, #!/usr/bin/env python3) and run it.
-# That is a Unix mechanism: Windows does not run a file by its #! line. So in the crates of the Windows and macOS slice (the list in
+# That is a Unix mechanism: Windows does not run a file by its #! line. A test that names a checked-in file of its crate that starts
+# with #! (a sample script, by its file name in a string) counts the same as one that writes a script. So in the crates of the Windows and macOS slice (the list in
 # scripts/tests/ci-platforms.sh), every test that writes such a script, directly or through a helper or a constant in the same file,
 # must say so: #[cfg(unix)] with a "// Unix only: <reason>" line directly above it, or "// Runs off Unix: <reason>" if it never runs it.
 # A helper in a shared test module (tests/common/...) that writes such a script counts for every test file of that crate that calls it.
@@ -41,11 +42,19 @@ def spread(body, keyed):
     return keyed
 for d in dirs:
     files = subprocess.run(["git", "ls-files", f"{d}/tests/*.rs", f"{d}/tests/**/*.rs"], capture_output=True, text=True).stdout.split()
+    scripts = set()
+    for t in subprocess.run(["git", "ls-files", d], capture_output=True, text=True).stdout.split():
+        if not t.endswith(".rs"):
+            try:
+                if open(t, "rb").read(2) == b"#!": scripts.add(os.path.basename(t))
+            except OSError: pass
+    named = re.compile('"(' + "|".join(re.escape(x) for x in sorted(scripts)) + ')"') if scripts else None
+    def fake(b): return "#!/" in b or (named is not None and named.search(b) is not None)
     shared = set()
     for f in files:
         if "/tests/common/" in f:
             _, _, body = parse(f)
-            shared |= spread(body, {k[1] for k, b in body.items() if "#!/" in b})
+            shared |= spread(body, {k[1] for k, b in body.items() if fake(b)})
     for f in files:
         lines = open(f).read().split("\n")
         items, cur = {}, None
@@ -55,7 +64,7 @@ for d in dirs:
             elif c: cur = ("const", c.group(3)); items[cur] = [i, []]
             if cur: items[cur][1].append(l)
         body = {k: re.sub(r"^\s*//.*$", "", "\n".join(b), flags=re.M) for k, (s, b) in items.items()}
-        keyed = spread(body, {k[1] for k, b in body.items() if "#!/" in b} | shared)
+        keyed = spread(body, {k[1] for k, b in body.items() if fake(b)} | shared)
         for (kind, n), (start, _) in items.items():
             if kind != "fn" or n not in keyed: continue
             attrs, k = [], start - 1
