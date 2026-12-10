@@ -45,6 +45,8 @@ jobs:
             packages: "-p entropa-standards -p entropa-try -p entropa-try-http"
           - name: api
             packages: "-p entropa-api"
+          - name: check
+            packages: "-p entropa-check"
           - name: small-crates
             packages: "-p entropa-approvals -p entropa-bundle-verify -p entropa-contact -p entropa-council -p entropa-explorer -p entropa-kms -p entropa-mcp -p entropa-policy -p entropa-synthetic -p entropa-witness -p entropa-witnessd"
     # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, small-crates ~25 s, api ~5 s.
@@ -109,6 +111,8 @@ jobs:
             packages: "-p entropa-standards -p entropa-try -p entropa-try-http"
           - name: api
             packages: "-p entropa-api"
+          - name: check
+            packages: "-p entropa-check"
           - name: small-crates
             packages: "-p entropa-approvals -p entropa-bundle-verify -p entropa-contact -p entropa-council -p entropa-explorer -p entropa-kms -p entropa-mcp -p entropa-policy -p entropa-synthetic -p entropa-witness -p entropa-witnessd"
     # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, small-crates ~25 s, api ~5 s.

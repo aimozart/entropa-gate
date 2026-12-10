@@ -228,6 +228,8 @@ fn run_with_path(bin: &Path, args: &[&str]) -> Output {
 }
 const LOGGER: &str = r#"echo "$0 $*" >> "$STUBLOG""#;
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
     let d = scratch("c5");
@@ -371,6 +373,8 @@ fn c5_mutate_wraps_cargo_mutants_with_the_cap_and_never_downloads() {
     assert!(err(&o).contains("no memory cap"), "{}", err(&o));
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn c6_fuzz_validates_its_arguments_and_wraps_cargo_fuzz() {
     let d = scratch("c6");

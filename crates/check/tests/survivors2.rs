@@ -38,6 +38,8 @@ fn t1_the_set_file_limit_is_exactly_32_mib() {
         .contains("32 MiB"));
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t2_the_sealed_file_size_gate_is_exactly_32_mib_and_runs_before_the_sha() {
     let d = scratch("t2");
@@ -97,6 +99,8 @@ fn t3_secret_limits_are_exact() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t4_output_of_exactly_one_mib_is_accepted_and_one_byte_more_is_too_large() {
     let d = scratch("t4");
@@ -131,6 +135,8 @@ fn t4_output_of_exactly_one_mib_is_accepted_and_one_byte_more_is_too_large() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t5_a_secret_is_found_anywhere_and_absent_from_a_longer_clean_output() {
     let d = scratch("t5");
@@ -164,6 +170,8 @@ fn t5_a_secret_is_found_anywhere_and_absent_from_a_longer_clean_output() {
     assert_eq!(run_case(&exact, &[], &c).failed, Some(Reason::EchoedSecret));
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t6_a_process_the_target_leaves_running_is_stopped() {
     let d = scratch("t6");
@@ -191,6 +199,7 @@ fn t6_a_process_the_target_leaves_running_is_stopped() {
     assert!(!alive, "the child the target left running was stopped");
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
 #[cfg(unix)]
 #[test]
 fn t7_a_file_still_open_for_writing_is_retried_until_it_can_run() {
@@ -214,6 +223,8 @@ fn t7_a_file_still_open_for_writing_is_retried_until_it_can_run() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t8_a_fast_target_is_not_made_to_wait_for_the_pipes() {
     let d = scratch("t8");

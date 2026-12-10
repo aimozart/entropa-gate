@@ -19,6 +19,8 @@ fn set_json() -> String {
         .to_string()
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn y1_every_bar_operator_is_judged_at_its_boundary() {
     let dir = scratch("y1");

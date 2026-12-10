@@ -66,6 +66,8 @@ fn refused(o: &Options, why: &str) {
     assert!(!o.out.exists(), "{why}: a refused run must write no report");
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn z1_the_report_has_counts_bounds_ids_and_the_closed_reasons() {
     let e = env("z1", GUARD);
@@ -98,6 +100,8 @@ fn z1_the_report_has_counts_bounds_ids_and_the_closed_reasons() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn z2_every_refusal_happens_before_anything_runs_and_writes_no_report() {
     let e = env("z2", GUARD);
@@ -149,6 +153,8 @@ fn z2_every_refusal_happens_before_anything_runs_and_writes_no_report() {
     refused(&o, "over 32 MiB");
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn z3_a_second_report_to_the_same_path_is_refused_and_the_first_is_untouched() {
     let e = env("z3", GUARD);
@@ -161,6 +167,8 @@ fn z3_a_second_report_to_the_same_path_is_refused_and_the_first_is_untouched() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn z4_two_runs_give_byte_identical_reports_and_no_report_byte_holds_input_output_secrets_or_paths()
 {
@@ -188,6 +196,8 @@ fn z4_two_runs_give_byte_identical_reports_and_no_report_byte_holds_input_output
     assert_eq!(v["reasons"]["echoed_secret"], 1);
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn z5_calibration_rows_compare_forecast_ranges_with_measured_values() {
     let e = env("z5", GUARD);
@@ -261,6 +271,8 @@ fn prereg_env(name: &str) -> (Env, PathBuf, Hashes, PathBuf, String, PathBuf) {
     (e, fc, h, rec, pk, runner)
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn z6_a_matching_preregistration_is_recorded_and_every_mismatch_is_refused() {
     let (e, fc, _h, rec, pk, runner) = prereg_env("z6");
@@ -313,6 +325,8 @@ fn z6_a_matching_preregistration_is_recorded_and_every_mismatch_is_refused() {
     refused(&o6, "no forecast with a prereg");
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn z7_a_refused_second_run_does_not_run_a_single_case() {
     // the target leaves one marker line per case it is run on: a refused run must leave no new line
@@ -348,6 +362,8 @@ fn z7_a_refused_second_run_does_not_run_a_single_case() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn z8_a_report_that_appears_during_the_run_is_never_overwritten() {
     // the target creates the report path while the run is in progress (a race the early existence check cannot see): the final write must refuse, not truncate
