@@ -746,10 +746,18 @@ fn t17_an_approval_that_cannot_be_written_is_a_plain_error_and_never_queued_with
     std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o500)).unwrap();
     let r = attested(&n, &a, &rid, NOW + 1);
     std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(outbox_pending(&n.dir), 0, "an approval is never put in the work outbox");
+    assert_eq!(
+        outbox_pending(&n.dir),
+        0,
+        "an approval is never put in the work outbox"
+    );
     assert!(
         matches!(r, Err(WorkError::Io(_))),
         "nothing queued it, so it must not say Queued: {r:?}"
     );
-    assert_eq!(read_approvals(&n.dir).unwrap().len(), 1, "nothing was written");
+    assert_eq!(
+        read_approvals(&n.dir).unwrap().len(),
+        1,
+        "nothing was written"
+    );
 }
