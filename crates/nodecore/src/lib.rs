@@ -456,6 +456,27 @@ pub fn append_v2(
     )
 }
 
+/// Append one already encoded record to the ledger `dir/sub` with a signed v2 checkpoint (see [`append_v2`]); the receipt's subject
+/// hash is empty.
+pub fn append_record_v2(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    record: &[u8],
+    ts: u64,
+) -> Result<Receipt, NodeError> {
+    append_record(&dir.join(sub), record, "", |w, root, size| {
+        let (counter, prev, last_time) = match w.last_checkpoint() {
+            Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
+            Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
+            None => (1, [0u8; 32], 0),
+        };
+        sign_v2(&Dyn(signer), counter, &prev, &root, size, ts.max(last_time))
+            .map(AnyCheckpoint::V2)
+            .map_err(|e| NodeError::Io(e.to_string()))
+    })
+}
+
 /// Re-read every record and checkpoint of `dir/sub` under `pubkey_hex`; `accept` says which event kinds the ledger may hold.
 pub fn verify_ledger(
     dir: &Path,
