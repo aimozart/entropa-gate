@@ -152,6 +152,8 @@ fn records(w: &World) -> Vec<Value> {
         .collect()
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m1_handshake_then_tools_list_gives_four_read_only_tools_in_the_fixed_order() {
     let w = world();
@@ -171,6 +173,8 @@ fn m1_handshake_then_tools_list_gives_four_read_only_tools_in_the_fixed_order() 
     assert!(records(&w).is_empty(), "listing tools is not a retrieval");
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m2_a_search_returns_cited_untrusted_passages_and_writes_exactly_one_record() {
     let w = world();
@@ -217,6 +221,8 @@ fn m2_a_search_returns_cited_untrusted_passages_and_writes_exactly_one_record() 
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m3_abstentions_invalid_arguments_and_unknown_tools_each_leave_one_record() {
     let w = world();
@@ -248,6 +254,8 @@ fn m3_abstentions_invalid_arguments_and_unknown_tools_each_leave_one_record() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m4_hostile_lines_do_not_kill_the_server_and_the_next_valid_request_is_answered() {
     let w = world();
@@ -276,6 +284,8 @@ fn m4_hostile_lines_do_not_kill_the_server_and_the_next_valid_request_is_answere
     assert!(status.success());
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m5_stdout_carries_only_json_rpc_and_stderr_never_carries_query_or_clause_text() {
     let w = world();
@@ -306,6 +316,8 @@ fn m5_stdout_carries_only_json_rpc_and_stderr_never_carries_query_or_clause_text
     }
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m6_closing_stdin_ends_the_process_promptly_with_status_zero() {
     let w = world();
@@ -316,6 +328,8 @@ fn m6_closing_stdin_ends_the_process_promptly_with_status_zero() {
     assert!(status.success() && t.elapsed().as_secs() < 5);
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m7_the_server_refuses_to_start_without_a_sink_a_sealed_corpus_or_an_intact_store() {
     let w = world();
@@ -373,6 +387,8 @@ fn m7_the_server_refuses_to_start_without_a_sink_a_sealed_corpus_or_an_intact_st
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m8_if_the_record_cannot_be_written_the_server_returns_no_answer() {
     let w = world();
@@ -391,6 +407,8 @@ fn m8_if_the_record_cannot_be_written_the_server_returns_no_answer() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m9_the_server_works_with_no_network_at_all() {
     // run it inside an empty network namespace when the system allows that; otherwise say so (a skipped check is not a proof)
@@ -429,6 +447,8 @@ fn m9_the_server_works_with_no_network_at_all() {
     }
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn m10_with_the_real_node_binary_every_retrieval_gives_a_record_that_verifies_offline() {
     let platinum =
