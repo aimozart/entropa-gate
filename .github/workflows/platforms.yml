@@ -1,4 +1,4 @@
-# Windows and macOS: a small slice first (entropa-winsec, entropa-core, entropa-gate), to prove what builds and passes off Linux.
+# Windows and macOS: a small slice first (entropa-winsec, entropa-core, entropa-gate, entropa-tokens), to prove what builds and passes off Linux.
 # Separate from ci.yml on purpose: ci.yml runs every check inside the Linux dev image; these runners call cargo directly.
 # ENTROPA_REQUIRE_TOOLS is "0" here only: a test whose external tool is missing prints "SKIPPED <test>: ..." instead of failing,
 # and the last step fails the job on any skip that is not in scripts/ci/platform-skips.txt for that platform, with its reason.
@@ -43,11 +43,11 @@ jobs:
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: build
-        run: cargo build --locked -p entropa-winsec -p entropa-core -p entropa-gate
+        run: cargo build --locked -p entropa-winsec -p entropa-core -p entropa-gate -p entropa-tokens
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
-          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log -p entropa-tokens
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips windows test.log
@@ -73,11 +73,11 @@ jobs:
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: build
-        run: cargo build --locked -p entropa-winsec -p entropa-core -p entropa-gate
+        run: cargo build --locked -p entropa-winsec -p entropa-core -p entropa-gate -p entropa-tokens
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
-          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log -p entropa-tokens
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips macos test.log
