@@ -11,10 +11,11 @@
 //! Not enforced by this slice (stated plainly): the child is not cut off from the network (no namespace or sandbox: that needs code this
 //! workspace forbids, or an outside tool); the memory cap is sampled every few milliseconds, so a spike between two samples can exceed it
 //! briefly; there is no CPU cap other than the deadline. Off Linux the memory cap cannot be read, so the supervisor refuses to start.
-use entropa_tiers::detector::{Detector, DetectorOutcome};
+use entropa_egress::policy::DetectorPin;
+use entropa_tiers::detector::{Detector, DetectorOutcome, ModelFile};
 use entropa_tokens::Tier;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Mutex, TryLockError};
@@ -309,5 +310,37 @@ impl Drop for Supervisor {
             Err(p) => p.into_inner(),
         };
         kill(slot);
+    }
+}
+
+/// The supervised child as the gate's advisory detector: it holds the model file (already checked against its pin) and the supervisor.
+/// The gate asks it only on tiers whose signed policy pins this model (`Gate::decide_advised`). RED: interface only.
+#[derive(Debug)]
+pub struct SupervisedDetector {
+    sup: Supervisor,
+    model: ModelFile,
+}
+impl SupervisedDetector {
+    /// Load the model file under its pin and make the supervisor.
+    pub fn new(
+        cfg: Config,
+        model_path: &Path,
+        pin: &DetectorPin,
+    ) -> Result<SupervisedDetector, &'static str> {
+        let _ = (model_path, pin);
+        Err("unsupported")
+    }
+    /// The model file, for `decide_advised`.
+    pub fn model(&self) -> &ModelFile {
+        &self.model
+    }
+    /// The live worker's process id, if one is running and idle.
+    pub fn worker_pid(&self) -> Option<u32> {
+        self.sup.worker_pid()
+    }
+}
+impl Detector for SupervisedDetector {
+    fn score(&self, tier: Tier, payload: &[u8], budget_ms: u32) -> DetectorOutcome {
+        self.sup.score(tier, payload, budget_ms)
     }
 }
