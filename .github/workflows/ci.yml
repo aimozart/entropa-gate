@@ -18,6 +18,7 @@ env:
   AT3_CASES: "2000"
   EG1_CASES: "2000"
   H13_CASES: "2000"
+  H1_CASES: "2000"
   ENTROPA_REQUIRE_TOOLS: "1"
   # The heavy suites run reduced on pull requests and on main (they print "reduced counts: ... not a result"); the scheduled job
   # full-tests sets these to "" (full size), so the full proof is moved to the nightly run, never dropped.
@@ -25,7 +26,7 @@ env:
   INCREMENTAL_BIG_APPENDS: "300"
   HARDENING_CASES: "20000"
   TRY_CONTRACT_CALLS: "2000"
-  IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES ENTROPA_REQUIRE_TOOLS AT_BATTERY_PER_CLASS INCREMENTAL_BIG_APPENDS HARDENING_CASES TRY_CONTRACT_CALLS"
+  IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES H1_CASES ENTROPA_REQUIRE_TOOLS AT_BATTERY_PER_CLASS INCREMENTAL_BIG_APPENDS HARDENING_CASES TRY_CONTRACT_CALLS"
 jobs:
   check:
     runs-on: ubuntu-24.04
