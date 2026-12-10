@@ -6,7 +6,7 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 W=.github/workflows/platforms.yml
-L=scripts/ci/platform-skips.txt
+L="${L:-scripts/ci/platform-skips.txt}"
 fails=0
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 
@@ -40,6 +40,14 @@ if [ "${1:-}" = "--check-skips" ]; then
   exit
 fi
 
+# the skip check itself: a skip listed for one platform only is refused for the other (a check that compared against the wrong
+# platform would pass silently)
+self_list="$(mktemp)"; self_log="$(mktemp)"
+printf 'macos\tselftest_only_on_macos\ta reason for the self test\n' > "$self_list"
+printf 'SKIPPED selftest_only_on_macos: x\n' > "$self_log"
+L="$self_list" bash "$0" --check-skips windows "$self_log" >/dev/null 2>&1 && bad "the skip check accepts on windows a skip listed only for macos"
+L="$self_list" bash "$0" --check-skips macos "$self_log" >/dev/null 2>&1 || bad "the skip check refuses on macos a skip listed for macos"
+rm -f "$self_list" "$self_log"
 [ -f "$W" ] || { bad "the workflow $W is missing"; check_list; echo "RESULT: $fails failed"; exit 1; }
 job() { # the body of one job: from "  NAME:" to the next two-space key
   awk -v j="  $1:" '$0 == j {on=1; next} on && /^  [A-Za-z0-9_-]+:/ {exit} on {print}' "$W"
