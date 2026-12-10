@@ -92,7 +92,21 @@ pub(crate) fn load(dir: &Path) -> Res<Probe> {
 #[cfg(test)]
 mod key_file_private_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::key_file_private;
+    use super::{key_file_private, key_load_refusal};
+
+    /// Every platform: off Unix a key load is refused as not supported (no word about group or others, which Windows does not have);
+    /// the Unix message is unchanged.
+    #[test]
+    fn a_key_load_off_unix_is_refused_as_not_supported_and_the_unix_message_is_unchanged() {
+        assert_eq!(
+            key_load_refusal(false),
+            "key files are not supported on this platform yet (no owner-only access check)"
+        );
+        assert_eq!(
+            key_load_refusal(true),
+            "the key file must not be readable by group or others (chmod 600)"
+        );
+    }
 
     /// Unix: owner-only (0600) is private; readable by group or others is not (the same 0o077 test as before).
     #[cfg(unix)]
