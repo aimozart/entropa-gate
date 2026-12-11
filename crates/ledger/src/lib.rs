@@ -33,7 +33,9 @@ pub use generator::{Generator, RunSummary};
 pub use keys::Keys;
 pub use plain::plain_english;
 pub use platinum::{platinum_fields, PlatinumDecision};
-pub use raw::{read_raw, read_raw_with, RawLedger, MAX_CHECKPOINT_LINE, MAX_RECORD_LINE};
+pub use raw::{
+    check_checkpoint_line, read_raw, read_raw_with, RawLedger, MAX_CHECKPOINT_LINE, MAX_RECORD_LINE,
+};
 pub use store::{FileStore, LedgerStore, MemoryStore};
 pub use vocab::{
     ControlCode, Decision, Handle, Kind, LabelCode, Provider, ReasonCode, RoleCode, Tenant,

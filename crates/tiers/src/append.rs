@@ -154,6 +154,7 @@ impl IncrementalLedger {
                 .map_err(|e| e.to_string())?;
             let line =
                 serde_json::to_string(&cp).map_err(|_| "checkpoint not encodable".to_string())?;
+            entropa_ledger::check_checkpoint_line(&line).map_err(|e| format!("{e:?}"))?;
             self.write_line("checkpoints.log", &line)?;
             cp_len = self.lens().1;
         }
@@ -220,6 +221,11 @@ impl IncrementalLedger {
         };
         let cp_line =
             serde_json::to_string(&cp).map_err(|_| "checkpoint not encodable".to_string())?;
+        // checked BEFORE the record is written: a checkpoint the reader would refuse leaves the files untouched
+        if let Err(e) = entropa_ledger::check_checkpoint_line(&cp_line) {
+            *guard = None;
+            return Err(format!("{e:?}"));
+        }
         if let Err(e) = self.write_line("records.log", &hex::encode(&record)) {
             *guard = None;
             return Err(e);
