@@ -46,14 +46,24 @@ fn signer() -> Box<dyn entropa_core::CheckpointSigner + Send + Sync> {
     let mount = entropa_core::env_text::env_text("WITNESS_KEY_MOUNT", raw_mount.as_deref())
         .and_then(entropa_witnessd::key_mount)
         .unwrap_or_else(|e| die(&e));
-    let meta = std::fs::metadata(&key_file).unwrap_or_else(|_| die("cannot read the witness key"));
-    match entropa_witnessd::key_file_allowed(key_file_private(&meta), cfg!(unix), mount) {
-        Ok(Some(line)) => eprintln!("{line}"),
-        Ok(None) => {}
-        Err(e) => die(&e),
+    // opened once: the rule is applied to the open file and the key is read from it (never checked by path and read again)
+    use entropa_core::key_read::{read_checked, KeyRead};
+    let mut decision = None;
+    let read = read_checked(std::path::Path::new(&key_file), |meta| {
+        let d = entropa_witnessd::key_file_allowed(key_file_private(meta), cfg!(unix), mount);
+        let ok = d.is_ok();
+        decision = Some(d);
+        ok
+    });
+    match decision {
+        Some(Ok(Some(line))) => eprintln!("{line}"),
+        Some(Err(e)) => die(&e),
+        Some(Ok(None)) | None => {}
     }
-    let seed =
-        std::fs::read_to_string(&key_file).unwrap_or_else(|_| die("cannot read the witness key"));
+    let seed = match read {
+        KeyRead::Text(t) => t,
+        _ => die("cannot read the witness key"),
+    };
     Box::new(
         Probe::from_signing_key_hex(seed.trim())
             .unwrap_or_else(|| die("the witness key is not valid")),
