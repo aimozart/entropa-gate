@@ -367,7 +367,9 @@ pub fn export_decisions(dir: &Path) -> Res<Value> {
 
 fn export_in(dir: &Path, sub: &str, ledger: Ledger, verified: String) -> Res<Value> {
     let pubkey = node_signer_for(dir, ledger)?.pubkey_hex();
-    if let Ok(urls) = std::env::var("WITNESS_URLS") {
+    // read as raw bytes: a value that is not text is refused, never taken as "no witnesses"
+    let raw_urls = std::env::var_os("WITNESS_URLS");
+    if let Some(urls) = entropa_core::env_text::env_text("WITNESS_URLS", raw_urls.as_deref())? {
         let list: Vec<String> = urls
             .split(',')
             .map(|u| u.trim().to_string())
