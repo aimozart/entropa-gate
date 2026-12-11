@@ -76,6 +76,20 @@ impl CheckpointSigner for Dyn<'_> {
     }
 }
 
+/// Crash tests only (the `faults` feature): `ENTROPA_FAULT=<point>@<n>` arms the ledger's fault point once per process.
+#[cfg(feature = "faults")]
+fn arm_faults() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        let armed = std::env::var("ENTROPA_FAULT").ok().and_then(|v| {
+            let (p, n) = v.split_once('@')?;
+            Some((p.to_string(), n.parse::<u32>().ok()?))
+        });
+        if let Some((p, n)) = armed {
+            entropa_ledger::faults::arm(&p, n);
+        }
+    });
+}
 fn invalid<T>(m: impl Into<String>) -> Result<T, NodeError> {
     Err(NodeError::Invalid(m.into()))
 }
@@ -246,6 +260,8 @@ pub fn append(
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
 ) -> Result<Receipt, NodeError> {
+    #[cfg(feature = "faults")]
+    arm_faults();
     let label = fields.kind.as_str();
     let payload = encode_event(
         &sign_event(&Dyn(signer), fields).map_err(|e| NodeError::Io(format!("{e:?}")))?,
@@ -277,9 +293,13 @@ pub fn append(
     let index = store
         .append(&record)
         .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
+    #[cfg(feature = "faults")]
+    entropa_ledger::faults::abort_at("after-record");
     store
         .put_checkpoint(&cp)
         .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
+    #[cfg(feature = "faults")]
+    entropa_ledger::faults::abort_at("after-checkpoint");
     Ok(Receipt {
         index: index as u64,
         subject_hash: fields.subject_hash.clone(),
@@ -298,6 +318,8 @@ pub fn append_v2(
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
 ) -> Result<Receipt, NodeError> {
+    #[cfg(feature = "faults")]
+    arm_faults();
     let label = fields.kind.as_str();
     let payload = encode_event(
         &sign_event(&Dyn(signer), fields).map_err(|e| NodeError::Io(format!("{e:?}")))?,

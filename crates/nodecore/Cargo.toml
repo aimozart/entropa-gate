@@ -18,5 +18,9 @@ serde_json = { workspace = true }
 [dev-dependencies]
 entropa-platinum = { path = "../platinum" }
 
+[features]
+# crash tests only (tests/crash.rs): turned on by hand with --features; refused in release builds
+faults = ["entropa-ledger/faults"]
+
 [lints]
 workspace = true
