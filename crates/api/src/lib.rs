@@ -22,6 +22,7 @@ mod html;
 pub mod ingest;
 pub mod partner_directory;
 pub mod persistence;
+pub mod probe_key;
 pub mod pubsub;
 pub mod pull_subscriber;
 pub mod secret;
