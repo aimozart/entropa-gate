@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SUPERSEDED: kept as the record of an earlier deployment; the witness no longer runs from this script. If it is ever used
+# again, its secret volume needs WITNESS_KEY_MOUNT=secret-volume in the container's env (the witness refuses a key file that
+# group or others can read otherwise).
 # Deploy the Entropa checkpoint witness to Azure Container Apps (consumption plan, scale to zero, one replica).
 # Everything is created from this file, so it is also the infrastructure-as-code record and the teardown map.
 #

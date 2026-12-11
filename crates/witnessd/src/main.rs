@@ -1,6 +1,8 @@
 //! `entropa-witnessd`: the witness service. Environment: `WITNESS_KEY_FILE` (hex seed of the witness key),
 //! `WITNESS_LOGS` or `WITNESS_LOGS_FILE` (JSON: `[{"pubkey_hex":"...","allow_first":true}]`), `WITNESS_STATE_DIR` (default `/data/witness`),
-//! `PORT` (default 8080), `BIND` (default 0.0.0.0). With the `aws` feature: `ENTROPA_KMS_KEY_ID` (sign with an AWS KMS ML-DSA-65
+//! `PORT` (default 8080), `BIND` (default 0.0.0.0). The key file must be owner-only (on Unix; off Unix key files are refused),
+//! unless `WITNESS_KEY_MOUNT=secret-volume` says it comes from a platform secret volume, whose mode is then not checked (logged
+//! at start); any other value of that variable is refused. With the `aws` feature: `ENTROPA_KMS_KEY_ID` (sign with an AWS KMS ML-DSA-65
 //! key instead of a key file) and `WITNESS_S3_BUCKET` (+ optional `WITNESS_S3_PREFIX`, `AWS_REGION`) for S3-backed state.
 use entropa_core::Probe;
 use entropa_witnessd::{app, FileStateStore, WitnessConfig};
