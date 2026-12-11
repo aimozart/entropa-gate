@@ -83,7 +83,9 @@ pub(crate) fn load(dir: &Path) -> Res<Probe> {
     let seed = match entropa_core::key_read::read_checked(&p, key_file_private) {
         KeyRead::Text(t) => t,
         KeyRead::Missing => return io("no key file (run init first)"),
-        KeyRead::NotPrivate => return io("the key file must not be readable by group or others (chmod 600)"),
+        KeyRead::NotPrivate => {
+            return io("the key file must not be readable by group or others (chmod 600)")
+        }
         KeyRead::NotAFile | KeyRead::Unreadable => return io("cannot read the key file"),
     };
     Probe::from_signing_key_hex(seed.trim())

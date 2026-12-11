@@ -545,7 +545,11 @@ pub mod cli {
         let t = match read_checked(path, key_file_private) {
             KeyRead::Text(t) => t,
             KeyRead::Missing => return Err("no key file".into()),
-            KeyRead::NotPrivate => return Err("the key file must not be readable by group or others (permission 0600)".into()),
+            KeyRead::NotPrivate => {
+                return Err(
+                    "the key file must not be readable by group or others (permission 0600)".into(),
+                )
+            }
             KeyRead::NotAFile | KeyRead::Unreadable => {
                 return Err("cannot read the key file".into())
             }

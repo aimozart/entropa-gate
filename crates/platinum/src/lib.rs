@@ -131,7 +131,9 @@ fn read_probe(path: &Path, external: bool) -> Res<Probe> {
     let seed = match read_checked(path, |m| external || key_file_private(m)) {
         KeyRead::Text(t) => t,
         KeyRead::Missing => return fail("no key file (run init first)"),
-        KeyRead::NotPrivate => return fail("the key file must not be readable by group or others (chmod 600)"),
+        KeyRead::NotPrivate => {
+            return fail("the key file must not be readable by group or others (chmod 600)")
+        }
         KeyRead::NotAFile | KeyRead::Unreadable => return fail("cannot read the key file"),
     };
     Probe::from_signing_key_hex(seed.trim())
