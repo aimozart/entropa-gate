@@ -132,3 +132,33 @@ fn off_unix_the_binary_refuses_a_key_file_even_as_a_secret_volume() {
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains(NOT_SUPPORTED));
 }
+
+// Unix only: writes a key file with Unix permission bits and builds a setting that is not text from raw bytes
+#[cfg(unix)]
+#[test]
+fn b5_a_mount_setting_that_is_not_text_refuses_like_any_other_value() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    let d = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("wkey-b5-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let k = d.join("seed");
+    std::fs::write(&k, "9a".repeat(32)).unwrap();
+    std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_entropa-witnessd"))
+        .env_clear()
+        .env("WITNESS_KEY_FILE", &k)
+        .env(
+            "WITNESS_KEY_MOUNT",
+            std::ffi::OsStr::from_bytes(b"secret-volume\xff"),
+        )
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains("WITNESS_KEY_MOUNT"), "{err}");
+    assert!(
+        !err.contains("WITNESS_LOGS"),
+        "it went on past the key: {err}"
+    );
+}
