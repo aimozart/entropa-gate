@@ -46,3 +46,17 @@ fn s2_every_secret_comparison_goes_through_the_constant_time_compare() {
         );
     }
 }
+
+#[test]
+fn s3_the_admin_login_never_puts_the_secret_into_the_cookie() {
+    let src = include_str!("../src/admin/handlers.rs");
+    assert!(
+        !src.contains("body.secret\n    );")
+            && !src.contains("Max-Age=86400\",\n        body.secret"),
+        "the login cookie is built from the secret"
+    );
+    assert!(
+        src.contains("admin_session_cookie("),
+        "the login does not use the signed session cookie"
+    );
+}

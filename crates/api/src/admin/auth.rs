@@ -64,6 +64,97 @@ pub(crate) async fn require_admin_auth(
 mod tests {
     use super::*;
 
+    // ---- signed admin session (the cookie never holds the secret) ----
+    const NOW: u64 = 1_800_000_000;
+
+    #[test]
+    fn the_login_cookie_never_contains_the_secret_and_keeps_its_flags() {
+        let c = admin_session_cookie("correct-secret", NOW);
+        assert!(!c.contains("correct-secret"), "{c}");
+        for flag in [
+            "HttpOnly",
+            "Secure",
+            "SameSite=Strict",
+            "Path=/",
+            &format!("Max-Age={ADMIN_SESSION_TTL_SECS}"),
+        ] {
+            assert!(c.contains(flag), "{c} lacks {flag}");
+        }
+        assert!(c.starts_with(&format!("{SESSION_COOKIE}=")), "{c}");
+    }
+
+    #[test]
+    fn a_signed_session_is_accepted_until_it_expires() {
+        let v = sign_admin_session("correct-secret", NOW);
+        assert!(admin_session_valid(&v, "correct-secret", NOW));
+        assert!(admin_session_valid(
+            &v,
+            "correct-secret",
+            NOW + ADMIN_SESSION_TTL_SECS
+        ));
+        assert!(!admin_session_valid(
+            &v,
+            "correct-secret",
+            NOW + ADMIN_SESSION_TTL_SECS + 1
+        ));
+    }
+
+    #[test]
+    fn an_altered_or_foreign_session_is_refused() {
+        let v = sign_admin_session("correct-secret", NOW);
+        assert!(!admin_session_valid(&v, "other-secret", NOW));
+        let longer = v.replacen('.', &format!(".{}", 9), 1);
+        assert!(!admin_session_valid(&longer, "correct-secret", NOW));
+        let mut flipped = v.clone().into_bytes();
+        let last = flipped.len() - 1;
+        flipped[last] = if flipped[last] == b'0' { b'1' } else { b'0' };
+        assert!(!admin_session_valid(
+            &String::from_utf8(flipped).unwrap(),
+            "correct-secret",
+            NOW
+        ));
+        for junk in ["", ".", "..", "admin", "admin.1", "admin.x.y", "a.b.c.d"] {
+            assert!(
+                !admin_session_valid(junk, "correct-secret", NOW),
+                "{junk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_style_cookie_holding_the_secret_is_refused() {
+        assert!(!admin_session_valid(
+            "correct-secret",
+            "correct-secret",
+            NOW
+        ));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            format!("{SESSION_COOKIE}=correct-secret").parse().unwrap(),
+        );
+        assert!(!check_admin_auth(&headers, Some("correct-secret")));
+    }
+
+    #[test]
+    fn a_fresh_signed_session_cookie_passes_the_middleware_check() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            format!(
+                "{SESSION_COOKIE}={}; other=ignored",
+                sign_admin_session("correct-secret", now)
+            )
+            .parse()
+            .unwrap(),
+        );
+        assert!(check_admin_auth(&headers, Some("correct-secret")));
+    }
+
     #[test]
     fn an_empty_or_blank_configured_secret_never_authenticates() {
         // a secret that is set but empty (or only spaces) must count as not configured: otherwise an empty bearer token or
