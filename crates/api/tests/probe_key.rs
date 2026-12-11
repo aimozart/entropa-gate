@@ -61,3 +61,17 @@ fn p4_the_service_uses_the_rule_and_has_no_fallback_to_a_fresh_identity_when_the
         "only the unset case makes a fresh identity"
     );
 }
+
+#[test]
+fn p5_a_key_that_is_set_but_is_not_text_is_refused_not_taken_as_unset() {
+    // std::env::var(..).ok() would turn such a value into "unset" and so into a fresh identity (fail open)
+    let src = include_str!("../src/bin/transparency_service.rs");
+    assert!(
+        !src.contains(r#"std::env::var("ENTROPA_PROBE_KEY")"#),
+        "the key is read as text only, dropping a value that is not text"
+    );
+    assert!(
+        src.contains(r#"std::env::var_os("ENTROPA_PROBE_KEY")"#) && src.contains("env_text("),
+        "the key is not read through env_text"
+    );
+}
