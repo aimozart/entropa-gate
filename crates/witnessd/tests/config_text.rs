@@ -23,3 +23,20 @@ fn c1_the_kms_and_s3_selections_do_not_read_their_variables_as_text_only() {
         "WITNESS_S3_BUCKET does not go through env_text"
     );
 }
+
+#[test]
+fn c2_the_witness_key_file_is_opened_once_checked_and_read_from_the_same_handle() {
+    let src = include_str!("../src/main.rs");
+    assert!(
+        src.contains("read_checked("),
+        "the witness does not load its key through read_checked"
+    );
+    assert!(
+        !src.contains("std::fs::read_to_string(&key_file)"),
+        "the witness reads its key again by path after the check"
+    );
+    assert!(
+        !src.contains("std::fs::metadata(&key_file)"),
+        "the witness checks its key file by path"
+    );
+}
