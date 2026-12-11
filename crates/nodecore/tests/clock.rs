@@ -124,3 +124,46 @@ fn t5_a_time_past_what_the_ledger_can_read_back_is_refused_and_the_ledger_stays_
     .unwrap_or_else(|e| panic!("the ledger does not verify: {e:?}"));
     assert!(v.starts_with("OK records=2"), "{v}");
 }
+
+#[test]
+fn t6_a_time_that_is_given_but_is_not_a_whole_number_is_refused_not_replaced_by_the_clock() {
+    let p = probe();
+    let pk = p.pubkey_hex();
+    let evid = |ts: &str| {
+        format!(
+            r#"{{"kind":"evidence.policy","label":"policy_verdict","decision":"allow","reason":"within_limits","control":"hitrust_01_access_control","total":1,"passed":1,"flagged":0,"detail":"detail-1","run_id":"0000000000000000000000000000000000000000000000000000000000000001","ts":{ts}}}"#
+        )
+    };
+    let council = |ts: &str| {
+        format!(
+            r#"{{"label":"council_session","actor":"scheduler-agent","decision":"info","reason":"none","subject":"synthetic subject","session_id":"session-1","ts":{ts}}}"#
+        )
+    };
+    // the same requests with a whole-number time are accepted, so a refusal below is about the time alone
+    assert!(entropa_nodecore::evidence_event(&evid("1800000001"), &pk).is_ok());
+    assert!(entropa_nodecore::council_event(&council("1800000002"), &pk).is_ok());
+    for bad in [
+        r#""1800000000""#,
+        "-1",
+        "1.5",
+        "1e9",
+        "null",
+        "true",
+        "[]",
+        "{}",
+    ] {
+        let decision = req(0, 0).replace(r#""ts":0"#, &format!(r#""ts":{bad}"#));
+        assert!(
+            decision_fields(&decision, &pk).is_err(),
+            "decision: ts {bad} was taken"
+        );
+        assert!(
+            entropa_nodecore::evidence_event(&evid(bad), &pk).is_err(),
+            "evidence: ts {bad} was taken"
+        );
+        assert!(
+            entropa_nodecore::council_event(&council(bad), &pk).is_err(),
+            "council: ts {bad} was taken"
+        );
+    }
+}
