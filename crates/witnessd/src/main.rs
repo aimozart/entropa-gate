@@ -40,7 +40,10 @@ fn signer() -> Box<dyn entropa_core::CheckpointSigner + Send + Sync> {
     }
     let key_file =
         std::env::var("WITNESS_KEY_FILE").unwrap_or_else(|_| die("WITNESS_KEY_FILE is not set"));
-    let mount = entropa_witnessd::key_mount(std::env::var("WITNESS_KEY_MOUNT").ok().as_deref())
+    // read as raw bytes: a value that is not text refuses like any other value, never counting as unset
+    let raw_mount = std::env::var_os("WITNESS_KEY_MOUNT");
+    let mount = entropa_core::env_text::env_text("WITNESS_KEY_MOUNT", raw_mount.as_deref())
+        .and_then(entropa_witnessd::key_mount)
         .unwrap_or_else(|e| die(&e));
     let meta = std::fs::metadata(&key_file).unwrap_or_else(|_| die("cannot read the witness key"));
     match entropa_witnessd::key_file_allowed(key_file_private(&meta), cfg!(unix), mount) {
