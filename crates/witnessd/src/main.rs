@@ -12,6 +12,19 @@ fn die(m: &str) -> ! {
     std::process::exit(1)
 }
 
+/// On Unix: neither group nor others can read the file.
+#[cfg(unix)]
+fn key_file_private(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o077 == 0
+}
+
+/// Off Unix there is no owner-only access check yet; the file is refused before this matters.
+#[cfg(not(unix))]
+fn key_file_private(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn signer() -> Box<dyn entropa_core::CheckpointSigner + Send + Sync> {
     #[cfg(feature = "aws")]
     if std::env::var("ENTROPA_KMS_KEY_ID").is_ok() {
@@ -25,6 +38,14 @@ fn signer() -> Box<dyn entropa_core::CheckpointSigner + Send + Sync> {
     }
     let key_file =
         std::env::var("WITNESS_KEY_FILE").unwrap_or_else(|_| die("WITNESS_KEY_FILE is not set"));
+    let mount = entropa_witnessd::key_mount(std::env::var("WITNESS_KEY_MOUNT").ok().as_deref())
+        .unwrap_or_else(|e| die(&e));
+    let meta = std::fs::metadata(&key_file).unwrap_or_else(|_| die("cannot read the witness key"));
+    match entropa_witnessd::key_file_allowed(key_file_private(&meta), cfg!(unix), mount) {
+        Ok(Some(line)) => eprintln!("{line}"),
+        Ok(None) => {}
+        Err(e) => die(&e),
+    }
     let seed =
         std::fs::read_to_string(&key_file).unwrap_or_else(|_| die("cannot read the witness key"));
     Box::new(
