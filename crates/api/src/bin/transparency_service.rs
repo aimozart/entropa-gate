@@ -29,8 +29,13 @@ const EPOCH: &str = "epoch-1";
 #[tokio::main]
 async fn main() {
     // Set but invalid refuses to start: a fresh identity would silently change the signer customers check against.
-    let set = std::env::var("ENTROPA_PROBE_KEY").ok();
-    let probe = match entropa_api::probe_key::identity_from_env(set.as_deref()) {
+    // read as raw bytes: a value that is set but is not valid text is refused too, never taken as unset
+    let raw = std::env::var_os("ENTROPA_PROBE_KEY");
+    let identity = match entropa_core::env_text::env_text("ENTROPA_PROBE_KEY", raw.as_deref()) {
+        Ok(v) => entropa_api::probe_key::identity_from_env(v),
+        Err(e) => Err(e),
+    };
+    let probe = match identity {
         Ok(Some(p)) => p,
         Ok(None) => {
             eprintln!(
