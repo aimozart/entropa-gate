@@ -37,6 +37,10 @@ pub fn sign_session(slug: &str, expires_at_secs: u64, secret: &str) -> String {
 /// signature is genuine and it hasn't expired. Rejects (never panics on) a
 /// malformed token, a tampered slug/expiry, or the wrong secret.
 pub fn verify_session(token: &str, secret: &str, now_secs: u64) -> Option<String> {
+    // a session signed with an empty or blank key proves nothing: anyone can make one
+    if secret.trim().is_empty() {
+        return None;
+    }
     let parts: Vec<&str> = token.split('.').collect();
     let [slug, expires_at_str, received_mac] = parts[..] else {
         return None;
@@ -46,7 +50,7 @@ pub fn verify_session(token: &str, secret: &str, now_secs: u64) -> Option<String
         return None;
     }
     let expected_mac = hmac_hex(secret, &format!("{slug}.{expires_at_str}"))?;
-    if expected_mac != received_mac {
+    if !crate::secret::secret_eq(expected_mac.as_bytes(), received_mac.as_bytes()) {
         return None;
     }
     Some(slug.to_string())

@@ -140,10 +140,13 @@ pub(crate) struct LoginRequest {
 }
 
 pub(crate) async fn api_login(Json(body): Json<LoginRequest>) -> axum::response::Response {
-    let Ok(configured) = std::env::var("ENTROPA_ADMIN_SECRET") else {
+    let Some(configured) = crate::secret::usable_secret(std::env::var("ENTROPA_ADMIN_SECRET").ok())
+    else {
         return unauthorized_404();
     };
-    if body.secret.is_empty() || body.secret != configured {
+    if body.secret.is_empty()
+        || !crate::secret::secret_eq(body.secret.as_bytes(), configured.as_bytes())
+    {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "wrong secret"})),

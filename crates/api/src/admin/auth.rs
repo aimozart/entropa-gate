@@ -16,14 +16,15 @@ pub(crate) const SESSION_COOKIE: &str = "entropa_admin_session";
 /// both are checked against the exact same configured secret, so there's only one
 /// credential to manage, just two ways to present it.
 pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&str>) -> bool {
-    let Some(secret) = configured_secret else {
+    // empty or blank counts as not configured: an empty credential must never match it
+    let Some(secret) = configured_secret.filter(|s| !s.trim().is_empty()) else {
         return false;
     };
     let bearer_ok = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|token| token == secret);
+        .is_some_and(|token| crate::secret::secret_eq(token.as_bytes(), secret.as_bytes()));
     if bearer_ok {
         return true;
     }
@@ -34,7 +35,7 @@ pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&s
             cookie_str.split(';').any(|kv| {
                 kv.trim()
                     .strip_prefix(&format!("{SESSION_COOKIE}="))
-                    .is_some_and(|v| v == secret)
+                    .is_some_and(|v| crate::secret::secret_eq(v.as_bytes(), secret.as_bytes()))
             })
         })
 }
@@ -51,7 +52,7 @@ pub(crate) async fn require_admin_auth(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let configured = std::env::var("ENTROPA_ADMIN_SECRET").ok();
+    let configured = crate::secret::usable_secret(std::env::var("ENTROPA_ADMIN_SECRET").ok());
     if check_admin_auth(&headers, configured.as_deref()) {
         next.run(request).await
     } else {
@@ -62,6 +63,33 @@ pub(crate) async fn require_admin_auth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_or_blank_configured_secret_never_authenticates() {
+        // a secret that is set but empty (or only spaces) must count as not configured: otherwise an empty bearer token or
+        // an empty session cookie would match it
+        for configured in ["", " ", "   "] {
+            for bearer in ["Bearer ", "Bearer  ", "Bearer    "] {
+                let mut h = HeaderMap::new();
+                h.insert(axum::http::header::AUTHORIZATION, bearer.parse().unwrap());
+                assert!(
+                    !check_admin_auth(&h, Some(configured)),
+                    "{configured:?} {bearer:?}"
+                );
+            }
+            for cookie in [
+                format!("{SESSION_COOKIE}="),
+                format!("{SESSION_COOKIE}={configured}"),
+            ] {
+                let mut h = HeaderMap::new();
+                h.insert(axum::http::header::COOKIE, cookie.parse().unwrap());
+                assert!(
+                    !check_admin_auth(&h, Some(configured)),
+                    "{configured:?} {cookie:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn auth_fails_closed_when_secret_is_unconfigured() {
