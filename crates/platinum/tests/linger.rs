@@ -3,10 +3,15 @@
 //! connections) before it closes. Without that, the reset that answers unread data reaches a client that is still sending,
 //! and some client systems (Windows) then drop the answer they already received. Synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::net::{Shutdown, TcpStream};
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 /// The server's bounds, as documented: the most it takes after a refusal, the longest it waits overall and without a byte,
@@ -361,4 +366,26 @@ fn l7_the_server_stops_at_once_while_connections_linger() {
         std::thread::sleep(Duration::from_millis(20));
     }
     drop(holders);
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = std::env::temp_dir().join(format!("linger-off-unix-{}", std::process::id()));
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
+        .args(["init", d.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }
