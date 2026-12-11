@@ -9,6 +9,7 @@ use entropa_core::Probe;
 use entropa_ledger::Kind;
 use entropa_nodecore::{append, decision_fields, verify_ledger, NodeError};
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -60,6 +61,7 @@ fn child_appender() {
     }
 }
 
+#[cfg(unix)]
 /// Run the child on `d`; `kill_after` sends SIGKILL after that long. Returns the acknowledged indexes and how the child ended.
 fn run_child(
     d: &Path,
