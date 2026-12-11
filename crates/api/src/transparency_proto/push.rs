@@ -58,7 +58,9 @@ struct QueuedMessage {
 /// misconfigured push endpoint would let anyone forge submissions into a
 /// customer's tree.
 pub(super) fn push_token_is_valid(provided: &str, expected: Option<&str>) -> bool {
-    expected.is_some_and(|e| !e.is_empty() && provided == e)
+    expected.is_some_and(|e| {
+        !e.is_empty() && crate::secret::secret_eq(provided.as_bytes(), e.as_bytes())
+    })
 }
 
 /// Pure: decode a Pub/Sub push envelope into `(partner, record_bytes)`,

@@ -23,7 +23,7 @@ pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&s
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|token| token == secret);
+        .is_some_and(|token| crate::secret::secret_eq(token.as_bytes(), secret.as_bytes()));
     if bearer_ok {
         return true;
     }
@@ -34,7 +34,7 @@ pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&s
             cookie_str.split(';').any(|kv| {
                 kv.trim()
                     .strip_prefix(&format!("{SESSION_COOKIE}="))
-                    .is_some_and(|v| v == secret)
+                    .is_some_and(|v| crate::secret::secret_eq(v.as_bytes(), secret.as_bytes()))
             })
         })
 }

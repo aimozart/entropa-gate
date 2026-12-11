@@ -46,7 +46,7 @@ pub fn verify_session(token: &str, secret: &str, now_secs: u64) -> Option<String
         return None;
     }
     let expected_mac = hmac_hex(secret, &format!("{slug}.{expires_at_str}"))?;
-    if expected_mac != received_mac {
+    if !crate::secret::secret_eq(expected_mac.as_bytes(), received_mac.as_bytes()) {
         return None;
     }
     Some(slug.to_string())

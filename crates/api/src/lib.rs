@@ -24,6 +24,7 @@ pub mod partner_directory;
 pub mod persistence;
 pub mod pubsub;
 pub mod pull_subscriber;
+pub mod secret;
 pub mod sequencer;
 pub mod transparency_persistence;
 pub mod transparency_proto;
