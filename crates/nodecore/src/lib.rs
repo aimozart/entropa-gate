@@ -124,9 +124,15 @@ fn model(v: &Value) -> Result<AgentMeta, NodeError> {
 /// The largest time a ledger can read back (checkpoint numbers are whole numbers up to 2^53 - 1).
 const MAX_TS: u64 = (1 << 53) - 1;
 /// The time the caller states (recorded as given: the ledger orders by index, not by time), or now when there is none. A time
-/// the ledger could not read back is refused here, before anything is signed or written.
+/// that is not a whole number, or that the ledger could not read back, is refused here, before anything is signed or written.
 fn ts(v: &Value) -> Result<u64, NodeError> {
-    let t = v.get("ts").and_then(Value::as_u64).unwrap_or_else(now);
+    // absent: now. Given: it must be a whole number (text, a fraction, a negative, null and the rest are refused, never replaced)
+    let t = match v.get("ts") {
+        None => now(),
+        Some(x) => x
+            .as_u64()
+            .ok_or_else(|| NodeError::Invalid("ts: required whole number".into()))?,
+    };
     if t > MAX_TS {
         return invalid("ts: above the largest time the ledger can hold");
     }
