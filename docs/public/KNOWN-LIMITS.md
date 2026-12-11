@@ -25,6 +25,7 @@ A plain list of what is not done, not tested, or not decided. It is part of the 
 - Token usage meters live in the memory of one process and are lost on restart. [evidence: docs/evidence/at2b/]
 - The core's append replays the whole ledger each time; opening a store is fast, appending is not yet. [evidence: docs/evidence/nodecore/]
 - Refusing a duplicated JSON key in the node's request parser is a behaviour change that has not been deployed and needs its own review. [evidence: docs/evidence/nodecore/]
+- The node's HTTP service refuses a body over 2 MiB with 413 and then takes the rest of that body within bounds (4 MiB and 2 seconds per connection, 250 ms without a byte, at most 32 connections at once) so the refusal reaches the client. Past those bounds it closes at once, and a client that is still sending may then see a connection reset instead of the 413 (Windows clients drop the answer in that case). [evidence: crates/platinum/tests/linger.rs, crates/platinum/tests/serve.rs]
 
 ## Distribution gaps
 
