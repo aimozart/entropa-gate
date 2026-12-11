@@ -1,4 +1,6 @@
-# Windows and macOS: a small slice first (entropa-winsec, entropa-core, entropa-gate), to prove what builds and passes off Linux.
+# Windows and macOS: a slice (entropa-winsec, entropa-core, entropa-gate, entropa-tokens, entropa-tiers, entropa-egress, entropa-ledger,
+# entropa-nodecore, entropa-platinum, entropa-standards, entropa-try, entropa-try-http, entropa-api, and eleven small crates in one group),
+# to prove what builds and passes off Linux, in seven groups per platform so each job fits its time limit. Only the api group uses the network beyond cargo (its admin UI build).
 # Separate from ci.yml on purpose: ci.yml runs every check inside the Linux dev image; these runners call cargo directly.
 # ENTROPA_REQUIRE_TOOLS is "0" here only: a test whose external tool is missing prints "SKIPPED <test>: ..." instead of failing,
 # and the last step fails the job on any skip that is not in scripts/ci/platform-skips.txt for that platform, with its reason.
@@ -17,10 +19,44 @@ env:
   AT3_CASES: "2000"
   EG1_CASES: "2000"
   H13_CASES: "2000"
+  H1_CASES: "2000"
+  # the heavy suites at the main workflow's pull-request sizes (they print "reduced counts: ... not a result"); full sizes stay in
+  # ci.yml's nightly job on Linux
+  AT_BATTERY_PER_CLASS: "30"
+  INCREMENTAL_BIG_APPENDS: "300"
+  HARDENING_CASES: "20000"
+  TRY_CONTRACT_CALLS: "2000"
 jobs:
   windows:
+    name: windows (${{ matrix.name }})
     runs-on: windows-latest
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core-gate-winsec
+            packages: "-p entropa-winsec -p entropa-core -p entropa-gate"
+          - name: tokens-egress
+            packages: "-p entropa-tokens -p entropa-egress"
+          - name: tiers
+            packages: "-p entropa-tiers"
+          - name: ledger-nodecore-platinum
+            packages: "-p entropa-ledger -p entropa-nodecore -p entropa-platinum"
+          - name: standards-try
+            packages: "-p entropa-standards -p entropa-try -p entropa-try-http"
+          - name: api
+            packages: "-p entropa-api"
+          - name: check
+            packages: "-p entropa-check"
+          - name: mockview-release
+            packages: "-p entropa-mockview -p entropa-release"
+          - name: detector-runtime
+            packages: "-p entropa-detector-runtime"
+          - name: small-crates
+            packages: "-p entropa-approvals -p entropa-bundle-verify -p entropa-contact -p entropa-council -p entropa-explorer -p entropa-kms -p entropa-mcp -p entropa-policy -p entropa-synthetic -p entropa-witness -p entropa-witnessd"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, small-crates ~25 s, api ~5 s.
+    # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
+    timeout-minutes: 90
     env:
       ENTROPA_REQUIRE_TOOLS: "0"
     defaults:
@@ -39,21 +75,68 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: platforms-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: platforms-windows-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
+      # entropa-api compiles the admin UI's built files in. Only the api group builds them, from admin-ui/package-lock.json
+      # (npm ci, the same lock file the Linux Docker build installs), with the runner's Node: minimum Node 18 (vite 5.4, rollup 4).
+      # Install scripts are off (esbuild's only checks its platform binary, which npm installs as an optional package).
+      - name: admin UI (api group only; npm ci downloads the lock file's packages)
+        if: matrix.name == 'api'
+        working-directory: admin-ui
+        run: |
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
       - name: build
-        run: cargo build --locked -p entropa-winsec -p entropa-core -p entropa-gate
+        run: cargo build --locked ${{ matrix.packages }}
+      # release's SBOM tests (s2, s3) read `cargo metadata --offline` for the whole workspace on Linux's target list
+      # reason: this group's build fetches only its own crates, so every locked package is downloaded first (Cargo.lock only)
+      - name: fetch every locked package (mockview-release group only)
+        if: matrix.name == 'mockview-release'
+        run: cargo fetch --locked
+      # standards' m10 drives the real release node binary and would otherwise skip
+      # reason: only this group tests entropa-standards; a release build of entropa-platinum lets m10 run here
+      - name: build the release entropa-platinum (standards-try group only)
+        if: matrix.name == 'standards-try'
+        run: cargo build --release --locked -p entropa-platinum
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
-          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked ${{ matrix.packages }} --no-fail-fast -- --nocapture 2>&1 | tee test.log
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips windows test.log
   macos:
+    name: macos (${{ matrix.name }})
     runs-on: macos-latest
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core-gate-winsec
+            packages: "-p entropa-winsec -p entropa-core -p entropa-gate"
+          - name: tokens-egress
+            packages: "-p entropa-tokens -p entropa-egress"
+          - name: tiers
+            packages: "-p entropa-tiers"
+          - name: ledger-nodecore-platinum
+            packages: "-p entropa-ledger -p entropa-nodecore -p entropa-platinum"
+          - name: standards-try
+            packages: "-p entropa-standards -p entropa-try -p entropa-try-http"
+          - name: api
+            packages: "-p entropa-api"
+          - name: check
+            packages: "-p entropa-check"
+          - name: mockview-release
+            packages: "-p entropa-mockview -p entropa-release"
+          - name: detector-runtime
+            packages: "-p entropa-detector-runtime"
+          - name: small-crates
+            packages: "-p entropa-approvals -p entropa-bundle-verify -p entropa-contact -p entropa-council -p entropa-explorer -p entropa-kms -p entropa-mcp -p entropa-policy -p entropa-synthetic -p entropa-witness -p entropa-witnessd"
+    # Linux, 20 CPUs: tokens-egress 451 s of tests, tiers ~150 s, standards-try ~100 s, ledger-nodecore-platinum ~75 s, core-gate-winsec ~50 s, small-crates ~25 s, api ~5 s.
+    # reason: debug build + capped suites on a 4-CPU hosted runner; longest group (tokens-egress) predicted 20-40 min on Windows + build
+    timeout-minutes: 90
     env:
       ENTROPA_REQUIRE_TOOLS: "0"
     defaults:
@@ -69,15 +152,35 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: platforms-macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: platforms-macos-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
+      # entropa-api compiles the admin UI's built files in. Only the api group builds them, from admin-ui/package-lock.json
+      # (npm ci, the same lock file the Linux Docker build installs), with the runner's Node: minimum Node 18 (vite 5.4, rollup 4).
+      # Install scripts are off (esbuild's only checks its platform binary, which npm installs as an optional package).
+      - name: admin UI (api group only; npm ci downloads the lock file's packages)
+        if: matrix.name == 'api'
+        working-directory: admin-ui
+        run: |
+          node --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
       - name: build
-        run: cargo build --locked -p entropa-winsec -p entropa-core -p entropa-gate
+        run: cargo build --locked ${{ matrix.packages }}
+      # release's SBOM tests (s2, s3) read `cargo metadata --offline` for the whole workspace on Linux's target list
+      # reason: this group's build fetches only its own crates, so every locked package is downloaded first (Cargo.lock only)
+      - name: fetch every locked package (mockview-release group only)
+        if: matrix.name == 'mockview-release'
+        run: cargo fetch --locked
+      # standards' m10 drives the real release node binary and would otherwise skip
+      # reason: only this group tests entropa-standards; a release build of entropa-platinum lets m10 run here
+      - name: build the release entropa-platinum (standards-try group only)
+        if: matrix.name == 'standards-try'
+        run: cargo build --release --locked -p entropa-platinum
       - name: test (output kept for the skip check)
         run: |
           set -o pipefail
-          cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked ${{ matrix.packages }} --no-fail-fast -- --nocapture 2>&1 | tee test.log
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips macos test.log

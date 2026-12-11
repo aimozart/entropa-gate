@@ -13,6 +13,7 @@
 pub mod anchor;
 pub mod keyfile_acl;
 pub mod merkle;
+pub mod paths;
 pub mod pqc;
 pub mod signer;
 pub mod transparency_log;

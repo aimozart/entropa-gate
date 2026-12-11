@@ -7,11 +7,15 @@ use entropa_witnessd::{app, FileStateStore, WitnessConfig};
 use std::path::PathBuf;
 
 fn tmp(name: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("ws-{name}-{}-{nanos}", std::process::id()))
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "ws-{name}-{}-{nanos}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ))
 }
 
 const DEC: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"a","run_id":"run-N","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
@@ -51,6 +55,8 @@ fn log_n(d: &std::path::Path, signer: &dyn CheckpointSigner, from: usize, n: usi
     }
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s1_a_checkpoint_is_witnessed_and_the_statement_is_kept_and_verifies() {
     let d = tmp("s1");
@@ -65,6 +71,8 @@ fn s1_a_checkpoint_is_witnessed_and_the_statement_is_kept_and_verifies() {
     assert_eq!(st.fields.size, 3);
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s2_a_later_sync_sends_a_consistency_proof_and_names_the_previous_checkpoint() {
     let d = tmp("s2");
@@ -88,6 +96,8 @@ fn s2_a_later_sync_sends_a_consistency_proof_and_names_the_previous_checkpoint()
     assert_eq!((st.fields.size, st.fields.previous_size), (7, 3));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s3_the_export_carries_the_witness_statements() {
     let d = tmp("s3");
@@ -114,6 +124,8 @@ fn s3_the_export_carries_the_witness_statements() {
     assert!(verify_statement(w[0]["statement"].as_str().unwrap(), &wpk).is_ok());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s4_an_unreachable_witness_is_reported_and_never_breaks_the_ledger() {
     let d = tmp("s4");
@@ -129,4 +141,21 @@ fn s4_an_unreachable_witness_is_reported_and_never_breaks_the_ledger() {
     assert!(entropa_platinum::verify_with(&d, &signer.pubkey_hex())
         .unwrap()
         .starts_with("OK records=2"));
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = tmp("off-unix");
+    let e = init(&d).unwrap_err();
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "init was not refused off Unix: {e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }

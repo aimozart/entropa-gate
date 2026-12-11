@@ -6,11 +6,15 @@ use entropa_platinum::{init, log_evidence_with, log_with, verify_evidence_with, 
 use std::path::PathBuf;
 
 fn dir(name: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("sg-{name}-{}-{nanos}", std::process::id()))
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "sg-{name}-{}-{nanos}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ))
 }
 
 fn remote() -> Probe {
@@ -20,6 +24,8 @@ fn remote() -> Probe {
 const DEC: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"a","run_id":"run-1","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
 const EV: &str = r#"{"kind":"evidence.control_check","label":"rls_test","decision":"allow","reason":"check_passed","control":"hipaa_164_312_a1","total":25,"passed":25,"flagged":0,"detail":"x","run_id":"run-rls-1"}"#;
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k1_events_and_checkpoints_verify_under_the_remote_key_only() {
     let d = dir("k1");
@@ -41,6 +47,8 @@ fn k1_events_and_checkpoints_verify_under_the_remote_key_only() {
     assert!(verify_with(&d, &file_key.pubkey_hex()).is_err());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k2_the_evidence_ledger_uses_the_same_signer() {
     let d = dir("k2");
@@ -52,6 +60,8 @@ fn k2_the_evidence_ledger_uses_the_same_signer() {
         .starts_with("OK records=1"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k3_a_signer_that_fails_leaves_the_ledger_unchanged() {
     struct Broken;
@@ -76,6 +86,8 @@ fn k3_a_signer_that_fails_leaves_the_ledger_unchanged() {
         .starts_with("OK records=1 checkpoints=1"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn k4_a_failure_signing_the_checkpoint_also_leaves_the_ledger_unchanged() {
     use std::cell::Cell;
@@ -106,4 +118,21 @@ fn k4_a_failure_signing_the_checkpoint_also_leaves_the_ledger_unchanged() {
     assert!(verify_with(&d, &good.pubkey_hex())
         .unwrap()
         .starts_with("OK records=1 checkpoints=1"));
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = dir("off-unix");
+    let e = init(&d).unwrap_err();
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "init was not refused off Unix: {e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }

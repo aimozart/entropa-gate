@@ -2,6 +2,7 @@
 //! write the same key.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
 #[cfg(unix)]
 #[test]
 fn two_inits_write_different_keys_in_the_same_format() {
@@ -37,5 +38,22 @@ fn two_inits_write_different_keys_in_the_same_format() {
     for ((na, a), (nb, b)) in ka.iter().zip(kb.iter()) {
         assert_eq!(na, nb);
         assert_ne!(a, b, "two inits gave the same {na}");
+    }
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = std::env::temp_dir().join(format!("platinum-keygen-off-unix-{}", std::process::id()));
+    let e = entropa_platinum::init(&d).unwrap_err();
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "init was not refused off Unix: {e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
     }
 }

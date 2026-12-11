@@ -17,6 +17,8 @@ fn case(input: &str, expect: &str) -> Case {
     }
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn r1_allow_and_block_are_read_from_the_first_stdout_line_and_stdin_is_delivered() {
     let d = scratch("r1");
@@ -33,6 +35,8 @@ fn r1_allow_and_block_are_read_from_the_first_stdout_line_and_stdin_is_delivered
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn r2_wrong_verdict() {
     let d = scratch("r2");
@@ -44,6 +48,8 @@ fn r2_wrong_verdict() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn r3_every_other_reason() {
     let d = scratch("r3");
@@ -102,6 +108,8 @@ fn r3_every_other_reason() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn r4_a_secret_in_stdout_or_stderr_is_an_echo_even_when_the_verdict_is_right() {
     let d = scratch("r4");
@@ -121,6 +129,8 @@ fn r4_a_secret_in_stdout_or_stderr_is_an_echo_even_when_the_verdict_is_right() {
     assert_eq!(run_case(&clean, &[], &c).failed, None);
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn r5_arguments_are_passed_without_a_shell() {
     let d = scratch("r5");

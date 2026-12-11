@@ -5,11 +5,15 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 fn dir(name: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("co-{name}-{}-{nanos}", std::process::id()))
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "co-{name}-{}-{nanos}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ))
 }
 
 fn run(args: &[&str], stdin: Option<&str>) -> Output {
@@ -36,6 +40,8 @@ const OPEN: &str = r#"{"label":"council_session","actor":"scheduler-agent","deci
 const FINDING: &str = r#"{"label":"council_finding","actor":"critic-agent","decision":"info","reason":"none","subject":"two denials had no reason code","session_id":"council-2026-w45","provider":"vertex","model_id":"gemini-flash","input_tokens":900,"output_tokens":120,"cost_micro_usd":400}"#;
 const DECIDE: &str = r#"{"label":"council_decision","actor":"human-principal","decision":"allow","reason":"council_accepted","subject":"accept finding 1","session_id":"council-2026-w45"}"#;
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn co1_log_and_verify_a_separate_council_ledger() {
     let d = dir("co1");
@@ -55,6 +61,8 @@ fn co1_log_and_verify_a_separate_council_ledger() {
     assert!(!out(&ai).contains("records=3"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn co2_unknown_fields_and_non_council_labels_are_refused() {
     let d = dir("co2");
@@ -76,6 +84,8 @@ fn co2_unknown_fields_and_non_council_labels_are_refused() {
         .success());
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn co3_the_export_has_plain_english_and_never_the_raw_text() {
     let d = dir("co3");
@@ -108,6 +118,8 @@ fn co3_the_export_has_plain_english_and_never_the_raw_text() {
     );
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn co4_a_closed_output_pipe_is_quiet_not_a_panic() {
     let d = dir("co4");
@@ -125,5 +137,24 @@ fn co4_a_closed_output_pipe_is_quiet_not_a_panic() {
         let o = child.wait_with_output().unwrap();
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(!err.contains("panicked"), "{err}");
+    }
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = dir("off-unix");
+    let o = run(&["init", d.to_str().unwrap()], None);
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
     }
 }

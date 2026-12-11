@@ -9,14 +9,17 @@ use std::time::Duration;
 const REQ: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"How many claims were denied by payer?","output":"SELECT payer_id FROM platinum_denials_by_payer LIMIT 10","run_id":"run-http-1","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
 
 struct Server {
-    child: Child,
+    // the server process; None for a stand-in listener that runs in a thread of this test (no process to stop)
+    child: Option<Child>,
     port: u16,
     dir: PathBuf,
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(c) = self.child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 
@@ -45,11 +48,15 @@ fn free_port() -> u16 {
 
 /// Start a server on `port`. Err if it never answered on that port.
 fn start_on(name: &str, stale_lock: bool, port: u16) -> Result<Server, String> {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("srv-{name}-{}-{nanos}", std::process::id()));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "srv-{name}-{}-{nanos}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     assert!(Command::new(exe())
         .args(["init", dir.to_str().unwrap()])
         .status()
@@ -78,7 +85,11 @@ fn start_on(name: &str, stale_lock: bool, port: u16) -> Result<Server, String> {
                 .output()
                 .unwrap();
             if key.trim() == String::from_utf8_lossy(&o.stdout).trim() && !key.trim().is_empty() {
-                return Ok(Server { child, port, dir });
+                return Ok(Server {
+                    child: Some(child),
+                    port,
+                    dir,
+                });
             }
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -119,6 +130,8 @@ fn http(s: &Server, method: &str, path: &str, body: &str) -> (u16, String) {
     (code, body)
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s1_health_log_verify_over_http() {
     let s = start("s1", false);
@@ -139,6 +152,8 @@ fn s1_health_log_verify_over_http() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("OK records=2"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s2_bad_requests_get_4xx_and_write_nothing() {
     let s = start("s2", false);
@@ -159,6 +174,8 @@ fn s2_bad_requests_get_4xx_and_write_nothing() {
     assert!(b.contains("OK records=0"), "{b}");
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s3_an_oversized_body_is_refused() {
     let s = start("s3", false);
@@ -167,12 +184,16 @@ fn s3_an_oversized_body_is_refused() {
     assert!(c == 413 || c == 400, "{c}");
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s4_a_stale_lock_from_a_crashed_instance_is_cleared_at_boot() {
     let s = start("s4", true);
     assert_eq!(http(&s, "POST", "/v1/decision", REQ).0, 200);
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s5_errors_never_echo_the_request() {
     let s = start("s5", false);
@@ -185,6 +206,8 @@ fn s5_errors_never_echo_the_request() {
     assert!(!b.contains("6789") && !b.contains("denied"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s6_the_public_key_is_served_and_matches_the_cli() {
     let s = start("s6", false);
@@ -199,6 +222,8 @@ fn s6_the_public_key_is_served_and_matches_the_cli() {
 
 const EV: &str = r#"{"kind":"evidence.control_check","label":"rls_test","decision":"allow","reason":"check_passed","control":"hipaa_164_312_a1","total":25,"passed":25,"flagged":0,"detail":"wrong-actor queries returned zero rows","run_id":"run-rls-1"}"#;
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s7_the_evidence_endpoint_logs_and_verifies_over_http() {
     let s = start("s7", false);
@@ -223,6 +248,8 @@ fn s7_the_evidence_endpoint_logs_and_verifies_over_http() {
     assert!(http(&s, "GET", "/v1/verify", "").1.contains("OK records=0"));
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s8_both_ledgers_export_a_bundle_with_plain_english_and_no_raw_text() {
     let s = start("s8", false);
@@ -262,7 +289,7 @@ fn early_refusing_server() -> Server {
         }
     });
     Server {
-        child: Command::new("sleep").arg("30").spawn().unwrap(),
+        child: None,
         port,
         dir: PathBuf::from("unused"),
     }
@@ -276,6 +303,8 @@ fn s3b_the_client_helper_reads_an_early_refusal_even_when_its_write_is_cut_off()
     assert_eq!(c, 413);
 }
 
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
 #[test]
 fn s9_a_port_taken_by_someone_else_is_not_mistaken_for_our_server() {
     // A foreign listener took the port between "pick" and "bind" (the old pick-then-release race).
@@ -289,4 +318,26 @@ fn s9_a_port_taken_by_someone_else_is_not_mistaken_for_our_server() {
         }
     });
     assert!(start_on("s9", false, port).is_err());
+}
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = std::env::temp_dir().join(format!("srv-off-unix-{}", std::process::id()));
+    let o = Command::new(exe())
+        .args(["init", d.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
 }

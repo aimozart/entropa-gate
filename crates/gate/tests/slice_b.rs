@@ -198,7 +198,7 @@ fn b1_the_site_makes_no_external_request_and_holds_one_script_and_one_stylesheet
     assert!(g.verified);
     let names: Vec<String> = files(&out)
         .iter()
-        .map(|p| p.strip_prefix(&out).unwrap().to_string_lossy().into_owned())
+        .map(|p| entropa_core::paths::rel_slash(p, &out).unwrap())
         .collect();
     for want in ["app.js", "index.html", "style.css"] {
         assert!(
@@ -453,7 +453,7 @@ fn b5_twenty_runs_give_byte_identical_output() {
             .iter()
             .map(|p| {
                 (
-                    p.strip_prefix(&out).unwrap().to_string_lossy().into_owned(),
+                    entropa_core::paths::rel_slash(p, &out).unwrap(),
                     std::fs::read(p).unwrap(),
                 )
             })

@@ -42,7 +42,7 @@ impl KmsClient for Counting<'_> {
 #[ignore = "live AWS call: needs ENTROPA_KMS_KEY_ID and AWS_* credentials in the environment"]
 fn three_checkpoints_signed_by_the_real_kms_key_verify() {
     let Ok(cfg) = AwsKmsConfig::from_vars(|k| std::env::var(k).ok()) else {
-        eprintln!("ENTROPA_KMS_KEY_ID not set: skipping the live test");
+        eprintln!("SKIPPED three_checkpoints_signed_by_the_real_kms_key_verify: ENTROPA_KMS_KEY_ID is not set, so the live call was not made");
         return;
     };
     let (gets, signs) = (Cell::new(0), Cell::new(0));

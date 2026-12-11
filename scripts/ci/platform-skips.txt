@@ -3,3 +3,6 @@
 # The slice (entropa-winsec, entropa-core, entropa-gate) spawns no external tool today, so no skip is expected; entries are added
 # only from a real run, never guessed. Planned for a wider slice (from the CI matrix draft): release x1 (minisign) on both,
 # standards mcp_protocol (unshare, Linux-only) on both.
+macos	m9_the_server_works_with_no_network_at_all	unshare --net is Linux network namespaces only; macOS has none (seen in run 48651275721); the no-network behaviour is covered there by the static checks only
+windows	x1	minisign is not installed on the Windows runner (seen in run 48656359869); the minisign wrapper is tested on Linux, where the tool is required
+macos	x1	minisign is not installed on the macOS runner (seen in run 48681719809); the minisign wrapper is tested on Linux, where the tool is required

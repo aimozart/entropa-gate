@@ -75,13 +75,22 @@ fn key_file_private(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Why a key file is refused at load: on Unix it is readable by group or others; elsewhere key files are not supported yet (no
+/// owner-only access check), and the message says so rather than naming Unix permissions.
+fn key_load_refusal(unix: bool) -> &'static str {
+    if unix {
+        "the key file must not be readable by group or others (chmod 600)"
+    } else {
+        "key files are not supported on this platform yet (no owner-only access check)"
+    }
+}
 /// Load the signer from the key file in `dir`. Fails closed: a key file that group or others can read is refused.
 pub(crate) fn load(dir: &Path) -> Res<Probe> {
     let p = dir.join("platinum.key");
     let meta =
         std::fs::metadata(&p).map_err(|_| GateError::Io("no key file (run init first)".into()))?;
     if !key_file_private(&meta) {
-        return io("the key file must not be readable by group or others (chmod 600)");
+        return io(key_load_refusal(cfg!(unix)));
     }
     let seed = std::fs::read_to_string(&p)
         .map_err(|_| GateError::Io("cannot read the key file".into()))?;
@@ -92,7 +101,21 @@ pub(crate) fn load(dir: &Path) -> Res<Probe> {
 #[cfg(test)]
 mod key_file_private_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::key_file_private;
+    use super::{key_file_private, key_load_refusal};
+
+    /// Every platform: off Unix a key load is refused as not supported (no word about group or others, which Windows does not have);
+    /// the Unix message is unchanged.
+    #[test]
+    fn a_key_load_off_unix_is_refused_as_not_supported_and_the_unix_message_is_unchanged() {
+        assert_eq!(
+            key_load_refusal(false),
+            "key files are not supported on this platform yet (no owner-only access check)"
+        );
+        assert_eq!(
+            key_load_refusal(true),
+            "the key file must not be readable by group or others (chmod 600)"
+        );
+    }
 
     /// Unix: owner-only (0600) is private; readable by group or others is not (the same 0o077 test as before).
     #[cfg(unix)]

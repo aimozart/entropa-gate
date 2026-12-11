@@ -422,6 +422,8 @@ fn s3_the_real_server_behaviours_are_driven_with_raw_steps() {
     assert_eq!(r["totals"]["scenarios"], 6);
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn s4_a_wrong_status_is_a_failure_and_an_attack_step_makes_it_an_accepted_attack() {
     let (_d, t) = fake("ok200");
@@ -467,6 +469,8 @@ fn s4_a_wrong_status_is_a_failure_and_an_attack_step_makes_it_an_accepted_attack
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn s5_header_body_and_count_expectations_are_each_checked_and_filed_under_their_reason() {
     let (_d, t) = fake("ok200");
@@ -539,6 +543,8 @@ fn s5_header_body_and_count_expectations_are_each_checked_and_filed_under_their_
     assert_eq!(r["classes"]["x"]["passed"], 1);
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn s6_a_server_that_never_answers_a_response_that_never_comes_and_a_scenario_over_its_time_are_timeouts(
 ) {
@@ -597,6 +603,8 @@ fn s6_a_server_that_never_answers_a_response_that_never_comes_and_a_scenario_ove
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn s7_a_server_that_is_not_alive_at_the_end_leaks_or_prints_anything_but_status_counts_fails() {
     for (mode, reason) in [
@@ -773,6 +781,8 @@ fn s12_a_hold_with_for_ms_closes_by_itself_and_returns_at_once() {
     assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn s13_a_scenario_marked_attack_counts_an_unmet_expectation_as_an_accepted_attack() {
     let (_d, t) = fake("ok200");
@@ -833,6 +843,8 @@ fn s14_the_text_escape_pass_is_off_by_default_and_on_with_the_option() {
     assert_eq!(bad.code, 2);
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn s15_a_read_with_only_or_close_passes_only_on_a_clean_close_and_a_failing_stats_expectation_fails(
 ) {

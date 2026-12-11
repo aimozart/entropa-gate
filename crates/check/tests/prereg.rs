@@ -40,6 +40,8 @@ fn p1_the_signed_bytes_start_with_the_tag_and_bind_every_field() {
     assert_ne!(a, signed_bytes("S1", &h(), "pk2"));
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn p2_round_trip() {
     let d = scratch("p2");
@@ -54,6 +56,8 @@ fn p2_round_trip() {
     );
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn p3_every_tamper_is_refused() {
     let d = scratch("p3");
@@ -92,6 +96,8 @@ fn p3_every_tamper_is_refused() {
     assert!(verify("{}", &pk).is_err() && verify("nope", &pk).is_err());
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn p4_a_prereg_signature_is_not_a_release_manifest_signature_and_the_reverse() {
     // the same key and the same canonical text signed WITHOUT the tag (as another record type would be) must not verify as a prereg, and a prereg signature must not verify without the tag
@@ -121,6 +127,8 @@ fn p4_a_prereg_signature_is_not_a_release_manifest_signature_and_the_reverse() {
     );
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn p5_not_key_id_refuses_a_key_equal_to_a_release_key() {
     let d = scratch("p5");
@@ -135,6 +143,7 @@ fn p5_not_key_id_refuses_a_key_equal_to_a_release_key() {
     );
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
 #[cfg(unix)]
 #[test]
 fn p6_a_key_file_readable_by_others_is_refused() {
@@ -144,6 +153,8 @@ fn p6_a_key_file_readable_by_others_is_refused() {
     assert!(make("S1", &h(), &kf, &[]).is_err());
 }
 
+// Unix only: loads a key file (a pre-registration key or the node's platinum.key), and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn p7_a_hash_must_be_64_lowercase_hex_digits() {
     let d = scratch("p7");

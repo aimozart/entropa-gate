@@ -38,6 +38,8 @@ fn t1_the_set_file_limit_is_exactly_32_mib() {
         .contains("32 MiB"));
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t2_the_sealed_file_size_gate_is_exactly_32_mib_and_runs_before_the_sha() {
     let d = scratch("t2");
@@ -97,6 +99,8 @@ fn t3_secret_limits_are_exact() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t4_output_of_exactly_one_mib_is_accepted_and_one_byte_more_is_too_large() {
     let d = scratch("t4");
@@ -131,6 +135,8 @@ fn t4_output_of_exactly_one_mib_is_accepted_and_one_byte_more_is_too_large() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t5_a_secret_is_found_anywhere_and_absent_from_a_longer_clean_output() {
     let d = scratch("t5");
@@ -164,8 +170,11 @@ fn t5_a_secret_is_found_anywhere_and_absent_from_a_longer_clean_output() {
     assert_eq!(run_case(&exact, &[], &c).failed, Some(Reason::EchoedSecret));
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t6_a_process_the_target_leaves_running_is_stopped() {
+    alive_sees_a_running_process();
     let d = scratch("t6");
     let pidfile = d.join("child.pid");
     let t = script(
@@ -184,13 +193,83 @@ fn t6_a_process_the_target_leaves_running_is_stopped() {
         .parse()
         .unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    let alive = std::path::Path::new(&format!("/proc/{pid}")).exists()
-        && std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| !s.contains(") Z "))
-            .unwrap_or(false);
-    assert!(!alive, "the child the target left running was stopped");
+    assert!(!alive(pid), "the child the target left running was stopped");
 }
 
+/// Whether a process is still running (a zombie counts as stopped). Linux reads /proc; other Unix systems (macOS has no /proc) ask
+/// `kill -0`. Before trusting it, a test checks that it sees a process that is certainly running, so it can never pass without looking.
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    if std::path::Path::new("/proc/self").exists() {
+        return std::path::Path::new(&format!("/proc/{pid}")).exists()
+            && std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|s| !s.contains(") Z "))
+                .unwrap_or(false);
+    }
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The check of `alive` itself: a child that is certainly running is seen as alive, and as stopped once killed and reaped.
+#[cfg(unix)]
+fn alive_sees_a_running_process() {
+    let mut c = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    assert!(
+        alive(c.id()),
+        "the alive check does not see a running process"
+    );
+    c.kill().unwrap();
+    c.wait().unwrap();
+    assert!(
+        !alive(c.id()),
+        "the alive check still sees a reaped process"
+    );
+}
+
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
+#[test]
+fn t6b_a_timed_out_target_and_the_child_it_started_are_both_stopped() {
+    alive_sees_a_running_process();
+    let d = scratch("t6b");
+    let pidfile = d.join("child.pid");
+    let t = script(
+        &d,
+        "hanger",
+        &format!(
+            "cat >/dev/null; sleep 60 & echo $! > {}; sleep 60",
+            pidfile.display()
+        ),
+    );
+    let mut c = case("allow");
+    c.timeout_ms = 500;
+    let start = Instant::now();
+    let o = run_case(&t, &[], &c);
+    assert_eq!(
+        o.failed,
+        Some(Reason::Timeout),
+        "the hanging target timed out"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "the time-out did not wait for the child"
+    );
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!alive(pid), "the child of the timed-out target was stopped");
+}
+
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
 #[cfg(unix)]
 #[test]
 fn t7_a_file_still_open_for_writing_is_retried_until_it_can_run() {
@@ -214,6 +293,8 @@ fn t7_a_file_still_open_for_writing_is_retried_until_it_can_run() {
     );
 }
 
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
 #[test]
 fn t8_a_fast_target_is_not_made_to_wait_for_the_pipes() {
     let d = scratch("t8");

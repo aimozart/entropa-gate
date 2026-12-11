@@ -1,6 +1,9 @@
 //! P0 across the whole repository: no canary outside the gate, no valid-range SSN-shaped value anywhere.
 //! The only directory allowed to hold canaries is crates/synthetic itself (its tests mint them in memory).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// the shared path normaliser of entropa-core, included as source so this crate gains no dependency
+#[path = "../../core/src/paths.rs"]
+mod paths;
 use entropa_synthetic::*;
 use std::path::{Path, PathBuf};
 
@@ -140,10 +143,7 @@ fn t3_every_ssn_shaped_value_in_the_repository_is_from_a_reserved_invalid_range(
         if let Ok(text) = std::fs::read_to_string(&f) {
             for s in ssn_shaped(&text) {
                 if !is_reserved_invalid_ssn(&s) {
-                    found.push(format!(
-                        "{}: {s}",
-                        f.strip_prefix(root()).unwrap().display()
-                    ));
+                    found.push(format!("{}: {s}", paths::rel_slash(&f, &root()).unwrap()));
                 }
             }
         }
@@ -208,10 +208,7 @@ fn t3b_every_space_separated_ssn_shaped_value_in_the_repository_is_from_a_reserv
         if let Ok(text) = std::fs::read_to_string(&f) {
             for s in ssn_shaped_spaced(&text) {
                 if !is_reserved_invalid_ssn(&s.replace(' ', "-")) {
-                    found.push(format!(
-                        "{}: {s}",
-                        f.strip_prefix(root()).unwrap().display()
-                    ));
+                    found.push(format!("{}: {s}", paths::rel_slash(&f, &root()).unwrap()));
                 }
             }
         }
@@ -340,6 +337,22 @@ fn parse_allowlist(text: &str) -> Result<Allowed, String> {
     Ok(Allowed { exact, prefixes })
 }
 
+/// A file's key in the allowlist: its path relative to the repository root with '/' between parts on every platform (Windows
+/// gives '\\'), so an allowlist path matches the same file everywhere.
+fn rel_key(rel: &str) -> String {
+    paths::slash_key(rel)
+}
+
+/// Whether a card-shaped number found in the file keyed `rel` is allowed: listed exactly, or under a listed digit prefix in a
+/// listed path.
+fn card_allowed(allowed: &Allowed, d: &str, rel: &str) -> bool {
+    allowed.exact.iter().any(|e| e == d)
+        || allowed
+            .prefixes
+            .iter()
+            .any(|(p, path)| d.starts_with(p.as_str()) && rel.starts_with(path.as_str()))
+}
+
 fn mask(d: &str) -> String {
     format!("{}…({} digits)", &d[..2], d.len())
 }
@@ -351,22 +364,19 @@ fn t5_every_luhn_valid_card_shaped_number_in_the_repository_is_on_the_allowlist_
     )
     .unwrap();
     let mut found = std::collections::BTreeMap::<String, usize>::new();
+    // numbers allowed by a path entry: the scan must have matched at least one, or its file keys never matched an allowlist path
+    let mut by_path = 0usize;
     for f in files(false) {
         if f.starts_with(root().join("docs/archive")) {
             continue;
         }
-        let rel = f
-            .strip_prefix(root())
-            .unwrap()
-            .to_string_lossy()
-            .to_string();
+        let rel = paths::rel_slash(&f, &root()).unwrap();
         if let Ok(text) = std::fs::read_to_string(&f) {
             for d in card_shaped(&text) {
-                let ok = allowed.exact.contains(&d)
-                    || allowed.prefixes.iter().any(|(p, path)| {
-                        d.starts_with(p.as_str()) && rel.starts_with(path.as_str())
-                    });
-                if !ok {
+                if !allowed.exact.contains(&d) && card_allowed(&allowed, &d, &rel) {
+                    by_path += 1;
+                }
+                if !card_allowed(&allowed, &d, &rel) {
                     *found.entry(format!("{rel}: {}", mask(&d))).or_default() += 1;
                 }
             }
@@ -375,6 +385,10 @@ fn t5_every_luhn_valid_card_shaped_number_in_the_repository_is_on_the_allowlist_
     assert!(
         found.is_empty(),
         "card-shaped numbers not on the allowlist (file: masked value, count): {found:?}"
+    );
+    assert!(
+        by_path > 0,
+        "no number was allowed by a path entry: the file keys never matched an allowlist path"
     );
 }
 
@@ -409,4 +423,28 @@ fn t6_the_card_finder_and_the_allowlist_parser_work() {
     assert!(parse_allowlist("whatever 1 | a source text").is_err());
     let a = parse_allowlist("exact 378282246310005 | published test number\nprefix 400000 path crates/egress | generated sets").unwrap();
     assert_eq!((a.exact.len(), a.prefixes.len()), (1, 1));
+}
+
+#[test]
+fn t7_a_windows_relative_path_is_keyed_with_forward_slashes_and_matches_the_allowlist() {
+    let a = parse_allowlist(
+        "prefix 400000 path crates/egress | generated sets for the egress evaluation",
+    )
+    .unwrap();
+    // built at run time so that no card-shaped literal sits in the repository
+    let (allowed_digits, other_digits) = (
+        format!("400000{}", "1234567899"),
+        format!("500000{}", "1234567899"),
+    );
+    let key = rel_key(r"crates\egress\eval_dev\set.json");
+    assert_eq!(key, "crates/egress/eval_dev/set.json");
+    assert!(card_allowed(&a, &allowed_digits, &key));
+    assert!(
+        !card_allowed(&a, &allowed_digits, &rel_key(r"crates\other\set.json")),
+        "a path outside the allowed prefix is still refused"
+    );
+    assert!(
+        !card_allowed(&a, &other_digits, &key),
+        "another digit prefix is refused"
+    );
 }
