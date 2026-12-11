@@ -59,7 +59,7 @@ struct QueuedMessage {
 /// customer's tree.
 pub(super) fn push_token_is_valid(provided: &str, expected: Option<&str>) -> bool {
     expected.is_some_and(|e| {
-        !e.is_empty() && crate::secret::secret_eq(provided.as_bytes(), e.as_bytes())
+        !e.trim().is_empty() && crate::secret::secret_eq(provided.as_bytes(), e.as_bytes())
     })
 }
 
@@ -88,7 +88,7 @@ pub(super) async fn pubsub_push(
     Query(auth): Query<PushAuth>,
     body: axum::body::Bytes,
 ) -> StatusCode {
-    let expected = std::env::var("ENTROPA_PUBSUB_PUSH_TOKEN").ok();
+    let expected = crate::secret::usable_secret(std::env::var("ENTROPA_PUBSUB_PUSH_TOKEN").ok());
     if !push_token_is_valid(&auth.token, expected.as_deref()) {
         return StatusCode::UNAUTHORIZED;
     }

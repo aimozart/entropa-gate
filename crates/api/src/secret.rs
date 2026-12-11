@@ -6,3 +6,9 @@ use subtle::ConstantTimeEq;
 pub fn secret_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && bool::from(a.ct_eq(b))
 }
+
+/// A secret read from the environment, if it can be used: unset, empty or blank (only white space) counts as not configured,
+/// so every caller refuses instead of matching an empty credential or signing with an empty key. The value is kept as is.
+pub fn usable_secret(value: Option<String>) -> Option<String> {
+    value.filter(|s| !s.trim().is_empty())
+}

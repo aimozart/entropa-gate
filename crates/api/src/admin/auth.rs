@@ -16,7 +16,8 @@ pub(crate) const SESSION_COOKIE: &str = "entropa_admin_session";
 /// both are checked against the exact same configured secret, so there's only one
 /// credential to manage, just two ways to present it.
 pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&str>) -> bool {
-    let Some(secret) = configured_secret else {
+    // empty or blank counts as not configured: an empty credential must never match it
+    let Some(secret) = configured_secret.filter(|s| !s.trim().is_empty()) else {
         return false;
     };
     let bearer_ok = headers
@@ -51,7 +52,7 @@ pub(crate) async fn require_admin_auth(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let configured = std::env::var("ENTROPA_ADMIN_SECRET").ok();
+    let configured = crate::secret::usable_secret(std::env::var("ENTROPA_ADMIN_SECRET").ok());
     if check_admin_auth(&headers, configured.as_deref()) {
         next.run(request).await
     } else {
