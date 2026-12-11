@@ -104,6 +104,12 @@ pub(super) async fn pubsub_push(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_blank_configured_push_token_never_matches() {
+        for blank in ["", " ", "   "] {
+            assert!(!push_token_is_valid(blank, Some(blank)), "{blank:?}");
+        }
+    }
 
     #[test]
     fn a_matching_token_is_valid() {

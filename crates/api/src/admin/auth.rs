@@ -64,6 +64,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_empty_or_blank_configured_secret_never_authenticates() {
+        // a secret that is set but empty (or only spaces) must count as not configured: otherwise an empty bearer token or
+        // an empty session cookie would match it
+        for configured in ["", " ", "   "] {
+            for bearer in ["Bearer ", "Bearer  ", "Bearer    "] {
+                let mut h = HeaderMap::new();
+                h.insert(axum::http::header::AUTHORIZATION, bearer.parse().unwrap());
+                assert!(
+                    !check_admin_auth(&h, Some(configured)),
+                    "{configured:?} {bearer:?}"
+                );
+            }
+            for cookie in [
+                format!("{SESSION_COOKIE}="),
+                format!("{SESSION_COOKIE}={configured}"),
+            ] {
+                let mut h = HeaderMap::new();
+                h.insert(axum::http::header::COOKIE, cookie.parse().unwrap());
+                assert!(
+                    !check_admin_auth(&h, Some(configured)),
+                    "{configured:?} {cookie:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn auth_fails_closed_when_secret_is_unconfigured() {
         let mut headers = HeaderMap::new();
         headers.insert(
