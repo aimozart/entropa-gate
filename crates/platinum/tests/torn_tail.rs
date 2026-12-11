@@ -54,3 +54,25 @@ fn t1_log_after_a_cut_record_line_works_and_prints_one_line_about_the_repair() {
     let o = log();
     assert!(o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("partial"));
 }
+
+/// Off Unix there is no owner-only access check yet, so init refuses with the documented message and no key file exists afterwards
+/// (fail closed). It runs only off Unix (the Windows job); on Linux and macOS it is compiled out.
+// Runs off Unix: it checks that init refuses there and makes no key
+#[cfg(not(unix))]
+#[test]
+fn off_unix_init_refuses_and_leaves_no_key_file() {
+    let d = std::env::temp_dir().join(format!("torn-tail-off-unix-{}", std::process::id()));
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
+        .args(["init", d.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "init was not refused off Unix");
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        e.contains("key files are not supported on this platform yet"),
+        "{e}"
+    );
+    for k in ["decisions.key", "evidence.key", "platinum.key"] {
+        assert!(!d.join(k).exists(), "{k} was written off Unix");
+    }
+}
