@@ -10,6 +10,14 @@ mod bundle;
 mod council;
 mod event;
 mod evidence;
+// the crash-test fault points must never reach a shipped build: a release build (no debug assertions) refuses to compile with them
+#[cfg(all(feature = "faults", not(debug_assertions)))]
+compile_error!(
+    "the faults feature is for crash tests only and cannot be built without debug assertions"
+);
+/// Test-only fault points (the `faults` feature).
+#[cfg(feature = "faults")]
+pub mod faults;
 #[cfg(feature = "engine")]
 mod generator;
 mod keys;

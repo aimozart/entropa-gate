@@ -436,6 +436,19 @@ impl FileStore {
             .append(true)
             .open(self.dir.join(file))
             .map_err(io)?;
+        #[cfg(feature = "faults")]
+        {
+            let point = if file == "records.log" {
+                "torn-record"
+            } else {
+                "torn-checkpoint"
+            };
+            if crate::faults::hit(point) {
+                let _ = f.write_all(&line.as_bytes()[..line.len() / 2]);
+                let _ = f.sync_data();
+                std::process::abort();
+            }
+        }
         f.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
         f.sync_data().map_err(io)
     }
