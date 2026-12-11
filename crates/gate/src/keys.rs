@@ -1,6 +1,7 @@
 //! The client's own signing key: created by `init`, mode 0600 in a 0700 directory, never returned to a caller as bytes. The only function that
 //! reads the key file is `load`, which hands back a signer object (it can sign; it cannot be turned back into the seed by this crate).
 use crate::{GateError, Res};
+use entropa_core::key_read::KeyRead;
 use entropa_core::Probe;
 use std::path::Path;
 
@@ -78,13 +79,13 @@ fn key_file_private(_meta: &std::fs::Metadata) -> bool {
 /// Load the signer from the key file in `dir`. Fails closed: a key file that group or others can read is refused.
 pub(crate) fn load(dir: &Path) -> Res<Probe> {
     let p = dir.join("platinum.key");
-    let meta =
-        std::fs::metadata(&p).map_err(|_| GateError::Io("no key file (run init first)".into()))?;
-    if !key_file_private(&meta) {
-        return io("the key file must not be readable by group or others (chmod 600)");
-    }
-    let seed = std::fs::read_to_string(&p)
-        .map_err(|_| GateError::Io("cannot read the key file".into()))?;
+    // opened once: checked on the open file and read from it (never checked by path and read again by path)
+    let seed = match entropa_core::key_read::read_checked(&p, key_file_private) {
+        KeyRead::Text(t) => t,
+        KeyRead::Missing => return io("no key file (run init first)"),
+        KeyRead::NotPrivate => return io("the key file must not be readable by group or others (chmod 600)"),
+        KeyRead::NotAFile | KeyRead::Unreadable => return io("cannot read the key file"),
+    };
     Probe::from_signing_key_hex(seed.trim())
         .ok_or_else(|| GateError::Io("the key file is not a valid key".into()))
 }

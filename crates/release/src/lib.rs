@@ -540,14 +540,16 @@ pub mod cli {
     }
     /// Load a signing key file (a 0600 hex seed); shared with entropa-check so one key format serves both tools.
     pub fn load_key(path: &Path) -> Result<Probe, String> {
-        let md = std::fs::metadata(path).map_err(|_| "no key file".to_string())?;
-        if !key_file_private(&md) {
-            return Err(
-                "the key file must not be readable by group or others (permission 0600)".into(),
-            );
-        }
-        let t =
-            std::fs::read_to_string(path).map_err(|_| "cannot read the key file".to_string())?;
+        use entropa_core::key_read::{read_checked, KeyRead};
+        // opened once: checked on the open file and read from it (never checked by path and read again by path)
+        let t = match read_checked(path, key_file_private) {
+            KeyRead::Text(t) => t,
+            KeyRead::Missing => return Err("no key file".into()),
+            KeyRead::NotPrivate => return Err("the key file must not be readable by group or others (permission 0600)".into()),
+            KeyRead::NotAFile | KeyRead::Unreadable => {
+                return Err("cannot read the key file".into())
+            }
+        };
         Probe::from_signing_key_hex(t.trim())
             .ok_or_else(|| "the key file is not a valid key".to_string())
     }

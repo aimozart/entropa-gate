@@ -12,6 +12,7 @@
 
 pub mod anchor;
 pub mod env_text;
+pub mod key_read;
 pub mod keyfile_acl;
 pub mod merkle;
 pub mod pqc;

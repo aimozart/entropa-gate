@@ -125,12 +125,15 @@ fn key_file_private(_meta: &std::fs::Metadata) -> bool {
 }
 
 fn read_probe(path: &Path, external: bool) -> Res<Probe> {
-    let meta = std::fs::metadata(path).map_err(|_| "no key file (run init first)".to_string())?;
-    // an external path points at a mounted secret (a managed secret store sets its own permissions)
-    if !external && !key_file_private(&meta) {
-        return fail("the key file must not be readable by group or others (chmod 600)");
-    }
-    let seed = std::fs::read_to_string(path).map_err(|_| "cannot read the key file".to_string())?;
+    use entropa_core::key_read::{read_checked, KeyRead};
+    // opened once: checked on the open file and read from it. An external path points at a mounted secret (a managed secret
+    // store sets its own permissions), so only its mode is not checked.
+    let seed = match read_checked(path, |m| external || key_file_private(m)) {
+        KeyRead::Text(t) => t,
+        KeyRead::Missing => return fail("no key file (run init first)"),
+        KeyRead::NotPrivate => return fail("the key file must not be readable by group or others (chmod 600)"),
+        KeyRead::NotAFile | KeyRead::Unreadable => return fail("cannot read the key file"),
+    };
     Probe::from_signing_key_hex(seed.trim())
         .ok_or_else(|| "the key file is not a valid key".to_string())
 }
