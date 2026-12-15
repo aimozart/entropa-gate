@@ -75,7 +75,10 @@ fn c1_the_client_key_is_the_rightmost_forwarded_entry_outside_google_own_ranges(
         ("4.4.4.4".to_string(), KeyClass::Visitor)
     );
     // no header: the connection's own address
-    assert_eq!(client_key(None, peer()), (PEER.to_string(), KeyClass::Fallback));
+    assert_eq!(
+        client_key(None, peer()),
+        (PEER.to_string(), KeyClass::Fallback)
+    );
     // an entry that is not an address where the visitor's should be: the connection's own address
     assert_eq!(
         client_key(Some("6.6.6.6, not-an-ip"), peer()),
@@ -291,10 +294,16 @@ fn c11_through_the_site_a_client_that_writes_a_leading_entry_is_still_one_client
         );
     }
     // a new leading value, or none, does not make a new client
-    assert_eq!(post(p, Some("9.9.9.200, 4.4.4.4, 66.249.84.229"), GOOD), 429);
+    assert_eq!(
+        post(p, Some("9.9.9.200, 4.4.4.4, 66.249.84.229"), GOOD),
+        429
+    );
     assert_eq!(post(p, Some("4.4.4.4, 66.249.84.229"), GOOD), 429);
     // another visitor behind the same hosting proxy address is another client
-    assert_eq!(post(p, Some("9.9.9.201, 4.4.4.5, 66.249.84.229"), GOOD), 200);
+    assert_eq!(
+        post(p, Some("9.9.9.201, 4.4.4.5, 66.249.84.229"), GOOD),
+        200
+    );
     assert_eq!(f.sent.lock().unwrap().len(), 4);
 }
 
@@ -306,4 +315,103 @@ fn c13_the_deploy_script_sets_no_proxy_count() {
     ))
     .unwrap();
     assert!(!s.contains("CONTACT_TRUSTED_HOPS"), "{s}");
+}
+
+// ---- the client from Google's own address ranges, on both paths ----
+
+#[test]
+fn c14_the_measured_front_end_addresses_are_google_and_a_visitor_address_is_not() {
+    for a in ["66.249.84.229", "74.125.209.4", "2001:4860::1"] {
+        assert!(is_google_own(a.parse().unwrap()), "{a}");
+    }
+    for a in ["4.4.4.4", "9.9.9.1", "10.0.0.9", "2001:db8:1:2::1"] {
+        assert!(!is_google_own(a.parse().unwrap()), "{a}");
+    }
+    // a mapped IPv4 address is judged as that IPv4 address
+    assert!(is_google_own("::ffff:66.249.84.229".parse().unwrap()));
+}
+
+#[test]
+fn c15_a_spoofed_leading_value_never_becomes_the_client_on_either_path() {
+    let visitor = ("4.4.4.4".to_string(), KeyClass::Visitor);
+    // direct to run.app: "<spoofed>, <visitor>"
+    assert_eq!(client_key(Some("1.2.3.4, 4.4.4.4"), peer()), visitor);
+    // through the site: "<spoofed>, <visitor>, <hosting proxy>"
+    assert_eq!(
+        client_key(Some("1.2.3.4, 4.4.4.4, 74.125.209.4"), peer()),
+        visitor
+    );
+    // a spoofed Google address on the left changes nothing either
+    assert_eq!(client_key(Some("66.249.84.229, 4.4.4.4"), peer()), visitor);
+    assert_eq!(
+        client_key(Some("66.249.84.229, 4.4.4.4, 74.125.209.4"), peer()),
+        visitor
+    );
+}
+
+#[test]
+fn c16_several_google_entries_on_the_right_are_all_skipped() {
+    assert_eq!(
+        client_key(
+            Some("9.9.9.9, 4.4.4.4, 66.249.84.229, 74.125.209.4"),
+            peer()
+        ),
+        ("4.4.4.4".to_string(), KeyClass::Visitor)
+    );
+}
+
+#[test]
+fn c17_every_entry_google_is_the_shared_class_on_the_connection_address() {
+    assert_eq!(
+        client_key(Some("66.249.84.229, 74.125.209.4"), peer()),
+        (PEER.to_string(), KeyClass::Shared)
+    );
+    assert_eq!(
+        client_key(Some(""), peer()),
+        (PEER.to_string(), KeyClass::Fallback)
+    );
+}
+
+#[test]
+fn c18_an_ipv6_visitor_behind_a_google_ipv6_hop_is_its_64() {
+    let (k, c) = client_key(Some("2001:db8:1:2::1, 2001:4860:4860::8888"), peer());
+    assert_eq!(c, KeyClass::Visitor);
+    assert_eq!(k, client_key(Some("2001:db8:1:2:ffff::9"), peer()).0);
+    assert!(k.ends_with("/64"), "{k}");
+}
+
+#[test]
+fn c19_the_range_table_says_where_it_comes_from_when_and_how_to_refresh_it() {
+    let t = GOOGLE_OWN_RANGES;
+    assert!(
+        t.contains("https://www.gstatic.com/ipranges/goog.json"),
+        "source"
+    );
+    assert!(
+        t.contains("https://www.gstatic.com/ipranges/cloud.json"),
+        "customer ranges removed"
+    );
+    assert!(t.contains("2026-12-15"), "date");
+    assert!(t.contains("syncToken 1797365673806"), "version");
+    assert!(t.to_lowercase().contains("refresh"), "refresh note");
+    let entries = t
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .count();
+    assert_eq!(entries, 141);
+}
+
+#[test]
+fn c20_the_request_log_line_names_the_class_and_never_an_address() {
+    for (c, word) in [
+        (KeyClass::Visitor, "visitor"),
+        (KeyClass::Shared, "shared"),
+        (KeyClass::Fallback, "fallback"),
+    ] {
+        let line = request_log_line(c);
+        assert!(line.contains(word), "{line}");
+        assert!(!line.chars().any(|ch| ch.is_ascii_digit()), "{line}");
+        assert!(!line.contains('\n'), "{line}");
+    }
 }
