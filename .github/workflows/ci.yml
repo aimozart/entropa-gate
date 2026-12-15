@@ -33,8 +33,13 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: free disk (remove preinstalled toolchains no job uses)
+        run: scripts/ci-free-disk.sh
       - name: fmt, clippy, test, doc, deny, audit
         run: scripts/check.sh
+      - name: free disk and size of the build output
+        if: always()
+        run: df -h / && du -sh target 2>/dev/null || true
   coverage:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
@@ -75,5 +80,10 @@ jobs:
       TRY_CONTRACT_CALLS: ""
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: free disk (remove preinstalled toolchains no job uses)
+        run: scripts/ci-free-disk.sh
       - name: fmt, clippy, test (full size), doc, deny, audit
         run: scripts/check.sh
+      - name: free disk and size of the build output
+        if: always()
+        run: df -h / && du -sh target 2>/dev/null || true
