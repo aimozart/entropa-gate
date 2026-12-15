@@ -5,6 +5,64 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 
 pub(crate) const SESSION_COOKIE: &str = "entropa_admin_session";
+/// How long a signed admin session lasts, in seconds (the cookie's Max-Age is the same).
+pub(crate) const ADMIN_SESSION_TTL_SECS: u64 = 86_400;
+/// Kept apart from every other use of the admin secret: a value signed here is only ever an admin session.
+const ADMIN_SESSION_DOMAIN: &[u8] = b"entropa-admin-session.v1\0";
+
+fn admin_session_mac(secret: &str, expires_at: u64) -> Option<String> {
+    use hmac::{Hmac, Mac};
+    let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(secret.as_bytes()).ok()?;
+    mac.update(ADMIN_SESSION_DOMAIN);
+    mac.update(expires_at.to_string().as_bytes());
+    Some(hex::encode(mac.finalize().into_bytes()))
+}
+
+/// A signed admin session that ends `ADMIN_SESSION_TTL_SECS` after `now`: `admin.<expiry>.<mac>`, never the secret itself.
+pub(crate) fn sign_admin_session(secret: &str, now: u64) -> String {
+    let expires_at = now.saturating_add(ADMIN_SESSION_TTL_SECS);
+    let mac = admin_session_mac(secret, expires_at).unwrap_or_default();
+    format!("admin.{expires_at}.{mac}")
+}
+
+/// Whether `value` is an admin session signed with `secret` that has not expired at `now`.
+/// Anything else (another shape, another secret, a changed expiry, the bare secret) is refused.
+pub(crate) fn admin_session_valid(value: &str, secret: &str, now: u64) -> bool {
+    if secret.trim().is_empty() {
+        return false;
+    }
+    let mut parts = value.split('.');
+    let (Some("admin"), Some(exp), Some(mac), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    if exp.is_empty() || exp.len() > 20 || !exp.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(expires_at) = exp.parse::<u64>() else {
+        return false;
+    };
+    if expires_at.to_string() != exp || now > expires_at {
+        return false;
+    }
+    admin_session_mac(secret, expires_at)
+        .is_some_and(|want| crate::secret::secret_eq(mac.as_bytes(), want.as_bytes()))
+}
+
+/// The `Set-Cookie` value for a fresh admin session: signed and expiring, with the same flags as before.
+pub(crate) fn admin_session_cookie(secret: &str, now: u64) -> String {
+    format!(
+        "{SESSION_COOKIE}={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={ADMIN_SESSION_TTL_SECS}",
+        sign_admin_session(secret, now)
+    )
+}
+
+pub(crate) fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
 /// Pure, testable auth check: does `headers` carry a bearer token matching
 /// `configured_secret`? If `configured_secret` is `None` (env var unset), this
@@ -12,9 +70,9 @@ pub(crate) const SESSION_COOKIE: &str = "entropa_admin_session";
 /// in the request.
 ///
 /// Accepts either an `Authorization: Bearer <secret>` header (API clients, curl,
-/// Postman) or a session cookie set by `/admin/login` (a real browser login flow) —
-/// both are checked against the exact same configured secret, so there's only one
-/// credential to manage, just two ways to present it.
+/// Postman) or a session cookie set by `/admin/login` (a real browser login flow).
+/// The cookie never holds the secret: it is a session signed with the secret that
+/// expires (`admin_session_valid`); a cookie holding the secret itself is refused.
 pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&str>) -> bool {
     // empty or blank counts as not configured: an empty credential must never match it
     let Some(secret) = configured_secret.filter(|s| !s.trim().is_empty()) else {
@@ -35,7 +93,7 @@ pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&s
             cookie_str.split(';').any(|kv| {
                 kv.trim()
                     .strip_prefix(&format!("{SESSION_COOKIE}="))
-                    .is_some_and(|v| crate::secret::secret_eq(v.as_bytes(), secret.as_bytes()))
+                    .is_some_and(|v| admin_session_valid(v, secret, now_secs()))
             })
         })
 }

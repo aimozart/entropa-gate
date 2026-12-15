@@ -7,7 +7,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::auth::{unauthorized_404, SESSION_COOKIE};
+use super::auth::{admin_session_cookie, now_secs, unauthorized_404};
 use super::crypto::{generate_key, hash_key, slugify};
 use super::model::PartnerRecord;
 use super::store::{get_partner, list_partners, partner_json, regenerate_key_for, save_partner};
@@ -153,10 +153,7 @@ pub(crate) async fn api_login(Json(body): Json<LoginRequest>) -> axum::response:
         )
             .into_response();
     }
-    let cookie = format!(
-        "{SESSION_COOKIE}={}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400",
-        body.secret
-    );
+    let cookie = admin_session_cookie(&configured, now_secs());
     (
         [(axum::http::header::SET_COOKIE, cookie)],
         Json(json!({"ok": true})),
