@@ -140,10 +140,62 @@ fn after_crash(tag: &str, d: &Path, acked: &[u64]) {
         Err(e) => {
             let m = format!("{e:?}");
             assert!(m.len() > 8, "{tag}: a refusal without a named reason: {m}");
-            assert!(
-                append_one(d, 1_000_000).is_err(),
-                "{tag}: the ledger refuses to verify ({m}) but still takes appends"
-            );
+            if m.contains("the last checkpoint does not cover every record") {
+                // a record line was written and its checkpoint never was (never acknowledged): the next append sets it aside,
+                // saved first, says so, and the ledger then verifies with every acknowledged record
+                let store = entropa_ledger::FileStore::open_read_only(&d.join("ledger")).unwrap();
+                let covered = match entropa_ledger::LedgerStore::any_checkpoints(&store).last() {
+                    Some(entropa_core::anchor::AnyCheckpoint::V1(c)) => c.size,
+                    Some(entropa_core::anchor::AnyCheckpoint::V2(c)) => c.size,
+                    None => 0,
+                };
+                drop(store);
+                assert!(
+                    covered >= acked.len(),
+                    "{tag}: {} acknowledged, {covered} checkpointed",
+                    acked.len()
+                );
+                let text = std::fs::read_to_string(d.join("ledger").join("records.log")).unwrap();
+                let dropped: String = text
+                    .lines()
+                    .skip(covered)
+                    .map(|l| format!("{l}\n"))
+                    .collect();
+                let k = text.lines().count() - covered;
+                let r = append(
+                    d,
+                    "ledger",
+                    &p,
+                    &decision_fields(&req(1_000_000), &p.pubkey_hex()).unwrap(),
+                )
+                .unwrap_or_else(|e| {
+                    panic!("{tag}: the next append after an unacknowledged record failed: {e:?}")
+                });
+                assert_eq!(r.set_aside.len(), 1, "{tag}: {:?}", r.set_aside);
+                assert!(
+                    r.set_aside[0].contains(&format!("{k} record")),
+                    "{tag}: {:?}",
+                    r.set_aside
+                );
+                assert_eq!(
+                    std::fs::read_to_string(d.join("ledger").join("records.log.uncovered-1"))
+                        .unwrap(),
+                    dropped,
+                    "{tag}: the set-aside file does not hold the dropped record lines"
+                );
+                let v2 = verify_ledger(d, "ledger", ok_kind, &p.pubkey_hex()).unwrap_or_else(|e| {
+                    panic!("{tag}: after the set-aside append the ledger does not verify: {e:?}")
+                });
+                assert!(
+                    v2.starts_with(&format!("OK records={}", covered + 1)),
+                    "{tag}: {v2}"
+                );
+            } else {
+                assert!(
+                    append_one(d, 1_000_000).is_err(),
+                    "{tag}: the ledger refuses to verify ({m}) but still takes appends"
+                );
+            }
         }
     }
 }
