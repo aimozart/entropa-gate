@@ -19,7 +19,7 @@ if [ "$step" = deploy ] || [ "$step" = all ]; then
     --service-account "entropa-gmail-ops@$P.iam.gserviceaccount.com" \
     --min-instances 0 --max-instances 1 --concurrency 10 --cpu 1 --memory 256Mi --timeout 30 \
     --clear-secrets \
-    --set-env-vars GMAIL_SENDER=aimozart@entropa.space,CONTACT_TO=contact@example.invalid \
+    --set-env-vars CONTACT_TRUSTED_HOPS=1,GMAIL_SENDER=aimozart@entropa.space,CONTACT_TO=contact@example.invalid \
     --allow-unauthenticated
   "$(dirname "$0")/deploy-evidence.sh" "cloud-run entropa-contact deploy $(date -u +%FT%TZ)" || true
 fi

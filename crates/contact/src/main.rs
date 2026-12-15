@@ -1,9 +1,18 @@
-//! `entropa-contact`: the contact-form service. Needs `GMAIL_SA_KEY`, `GMAIL_SENDER` and `CONTACT_TO`.
-use entropa_contact::{app, GmailMailer, Limits};
-use std::net::SocketAddr;
+//! `entropa-contact`: the contact-form service. Needs `CONTACT_TRUSTED_HOPS` (how many proxies in front of it append to
+//! X-Forwarded-For: 1 on Cloud Run at its run.app address, 0 with none), `GMAIL_SA_KEY`, `GMAIL_SENDER` and `CONTACT_TO`.
+use entropa_contact::{serve, GmailMailer, Guard, Limits};
 use std::sync::Arc;
 
 fn main() {
+    // no default: a wrong count lets a client choose its own address (too high) or makes every client one (too low)
+    let hops = std::env::var("CONTACT_TRUSTED_HOPS")
+        .ok()
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|v| v.parse::<usize>().ok());
+    let Some(trusted_hops) = hops else {
+        eprintln!("error: CONTACT_TRUSTED_HOPS must be set to the number of proxies in front of the service (1 on Cloud Run at its run.app address, 0 with none)");
+        std::process::exit(1);
+    };
     let Some(mailer) = GmailMailer::from_env() else {
         eprintln!("error: GMAIL_SA_KEY, GMAIL_SENDER and CONTACT_TO must be set");
         std::process::exit(1);
@@ -26,9 +35,14 @@ fn main() {
     };
     let result = rt.block_on(async move {
         let l = tokio::net::TcpListener::bind((bind.as_str(), port)).await?;
-        axum::serve(
+        serve(
             l,
-            app(Arc::new(mailer), limits).into_make_service_with_connect_info::<SocketAddr>(),
+            Arc::new(mailer),
+            limits,
+            Guard {
+                trusted_hops,
+                ..Guard::default()
+            },
         )
         .await
     });
