@@ -55,20 +55,32 @@ fn x1_store_edges() {
 }
 
 #[test]
-fn x2_the_file_store_refuses_torn_lines_that_look_complete_and_unreadable_files() {
+fn x2_a_torn_line_is_refused_by_a_read_only_open_and_saved_aside_by_a_writer_and_unreadable_files_are_refused(
+) {
     let dir = tmpdir("x2-torn");
     {
         let mut f = must(FileStore::open(&dir));
         must(f.append(b"rec-0"));
     }
     let path = dir.join("records.log");
-    let mut text = fs::read_to_string(&path).unwrap();
+    let whole = fs::read_to_string(&path).unwrap();
+    let mut text = whole.clone();
     text.push_str("7265632d31"); // a valid record in hex but without its newline: the write did not finish
     fs::write(&path, text).unwrap();
+    // reading stays strict: a read-only open refuses the cut line
     assert!(matches!(
-        expect_err(FileStore::open(&dir)),
+        expect_err(FileStore::open_read_only(&dir)),
         LedgerError::Corrupt(_)
     ));
+    // a writer open saves the cut line aside first, then drops it, and keeps every whole record
+    let f = must(FileStore::open(&dir));
+    assert_eq!(f.len(), 1);
+    drop(f);
+    assert_eq!(
+        fs::read(dir.join("records.log.partial-1")).unwrap(),
+        b"7265632d31"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), whole);
     let dir2 = tmpdir("x2-dir");
     fs::create_dir_all(dir2.join("records.log")).unwrap(); // a directory where a file should be
     assert!(matches!(
