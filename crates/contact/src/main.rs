@@ -1,5 +1,6 @@
 //! `entropa-contact`: the contact-form service. Needs `CONTACT_TRUSTED_HOPS` (how many proxies in front of it append to
-//! X-Forwarded-For: 1 on Cloud Run at its run.app address, 0 with none), `GMAIL_SA_KEY`, `GMAIL_SENDER` and `CONTACT_TO`.
+//! X-Forwarded-For, at least 1: 1 on Cloud Run at its run.app address, 2 behind the site's hosting proxy), `GMAIL_SA_KEY`,
+//! `GMAIL_SENDER` and `CONTACT_TO`.
 use entropa_contact::{serve, GmailMailer, Guard, Limits};
 use std::sync::Arc;
 
@@ -8,9 +9,11 @@ fn main() {
     let hops = std::env::var("CONTACT_TRUSTED_HOPS")
         .ok()
         .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|v| v.parse::<usize>().ok());
+        .and_then(|v| v.parse::<usize>().ok())
+        // the service always runs behind at least one proxy that appends to the header; 0 would make that proxy every client
+        .filter(|n| *n >= 1);
     let Some(trusted_hops) = hops else {
-        eprintln!("error: CONTACT_TRUSTED_HOPS must be set to the number of proxies in front of the service (1 on Cloud Run at its run.app address, 0 with none)");
+        eprintln!("error: CONTACT_TRUSTED_HOPS must be set to the number of proxies in front of the service, at least 1 (1 on Cloud Run at its run.app address, 2 behind the site's hosting proxy)");
         std::process::exit(1);
     };
     let Some(mailer) = GmailMailer::from_env() else {

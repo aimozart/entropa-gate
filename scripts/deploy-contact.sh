@@ -15,11 +15,18 @@ if [ "$step" = build ] || [ "$step" = all ]; then
   gcloud builds submit "$src" --project $P --region $R --tag "$IMG"
 fi
 if [ "$step" = deploy ] || [ "$step" = all ]; then
+  # CONTACT_TRUSTED_HOPS=2: requests come through the site's hosting proxy, which appends the visitor's address, and then
+  # Cloud Run's own proxy, which appends the hosting proxy's address (measured: Cloud Run logs a Google address, not the
+  # visitor). The visitor is the second entry from the right; with 1 every site visitor would share the hosting proxy's
+  # few addresses and its per-client limits. This holds only while the service is reached through the site: a request
+  # sent straight to the run.app address has one proxy, so its sender would choose the second-from-right entry and its
+  # own key. That address has to be switched off (--no-default-url) before this count is safe; that switch is a separate,
+  # deliberate deploy change and is not made here.
   gcloud run deploy $SVC --project $P --region $R --image "$IMG" \
     --service-account "entropa-gmail-ops@$P.iam.gserviceaccount.com" \
     --min-instances 0 --max-instances 1 --concurrency 10 --cpu 1 --memory 256Mi --timeout 30 \
     --clear-secrets \
-    --set-env-vars CONTACT_TRUSTED_HOPS=1,GMAIL_SENDER=aimozart@entropa.space,CONTACT_TO=contact@example.invalid \
+    --set-env-vars CONTACT_TRUSTED_HOPS=2,GMAIL_SENDER=aimozart@entropa.space,CONTACT_TO=contact@example.invalid \
     --allow-unauthenticated
   "$(dirname "$0")/deploy-evidence.sh" "cloud-run entropa-contact deploy $(date -u +%FT%TZ)" || true
 fi
