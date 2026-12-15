@@ -281,3 +281,61 @@ fn c10_a_normal_submission_still_goes_through_serve() {
     assert_eq!(post(p, None, GOOD), 200);
     assert_eq!(f.sent.lock().unwrap().len(), 1);
 }
+
+// ---- behind two proxies (the site's hosting proxy, then Cloud Run): the visitor is the second entry from the right ----
+
+#[test]
+fn c11_behind_two_proxies_a_client_that_writes_a_leading_entry_is_still_one_client() {
+    let (p, f) = start(
+        Limits {
+            per_ip_per_hour: 3,
+            daily_cap: 100,
+        },
+        guard(2),
+    );
+    // "<written by the client>, <visitor as the hosting proxy saw it>, <hosting proxy as Cloud Run saw it>"
+    for i in 0..3 {
+        assert_eq!(
+            post(p, Some(&format!("9.9.9.{i}, 4.4.4.4, 35.191.0.1")), GOOD),
+            200
+        );
+    }
+    // a new leading value, or none, does not make a new client
+    assert_eq!(post(p, Some("9.9.9.200, 4.4.4.4, 35.191.0.1"), GOOD), 429);
+    assert_eq!(post(p, Some("4.4.4.4, 35.191.0.1"), GOOD), 429);
+    // another visitor behind the same hosting proxy address is another client
+    assert_eq!(post(p, Some("9.9.9.201, 4.4.4.5, 35.191.0.1"), GOOD), 200);
+    assert_eq!(f.sent.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn c12_the_binary_refuses_to_start_with_no_trusted_proxy() {
+    // the service always runs behind at least Cloud Run's own proxy, so 0 would make that proxy every client
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_entropa-contact"))
+        .env_clear()
+        .env("GMAIL_SA_KEY", "{}")
+        .env("GMAIL_SENDER", "sender@example.com")
+        .env("CONTACT_TO", "inbox@example.com")
+        .env("BIND", "127.0.0.1")
+        .env("PORT", "1")
+        .env("CONTACT_TRUSTED_HOPS", "0")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("CONTACT_TRUSTED_HOPS"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn c13_the_deploy_script_trusts_two_proxies() {
+    let s = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/deploy-contact.sh"
+    ))
+    .unwrap();
+    assert!(s.contains("CONTACT_TRUSTED_HOPS=2,"), "{s}");
+    assert!(!s.contains("CONTACT_TRUSTED_HOPS=1"), "{s}");
+}
