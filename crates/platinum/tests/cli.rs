@@ -159,6 +159,14 @@ fn c6_a_second_writer_is_refused() {
     let d = dir("c6");
     let ds = d.to_str().unwrap();
     run(&["init", ds], None);
-    std::fs::write(d.join("ledger").join(".lock"), b"").unwrap();
+    // another writer holds the store: a real lock on the lock file, held by this process
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(d.join("ledger").join(".lock"))
+        .unwrap();
+    held.try_lock().unwrap();
     assert!(!run(&["log", ds], Some(REQ)).status.success());
 }
