@@ -220,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_accepts_correct_session_cookie() {
+    fn auth_refuses_session_cookie_equal_to_the_secret() {
         let mut headers = HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
@@ -228,7 +228,7 @@ mod tests {
                 .parse()
                 .unwrap(),
         );
-        assert!(check_admin_auth(&headers, Some("correct-secret")));
+        assert!(!check_admin_auth(&headers, Some("correct-secret")));
     }
 
     #[test]
