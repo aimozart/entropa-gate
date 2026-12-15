@@ -301,7 +301,7 @@ fn f5_killed_at_seeded_random_moments() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1000);
-    let mut x: u64 = 0x5eed_0f_d1;
+    let mut x: u64 = 0x5eed_0fd1;
     for r in 0..runs {
         x = x
             .wrapping_mul(6_364_136_223_846_793_005)
