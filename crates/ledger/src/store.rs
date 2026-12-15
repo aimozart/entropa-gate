@@ -375,19 +375,21 @@ impl LedgerStore for FileStore {
     }
     fn put_checkpoint(&mut self, cp: &Checkpoint) -> Result<(), LedgerError> {
         self.core.check_checkpoint(cp)?;
-        self.write_line(
-            "checkpoints.log",
-            &serde_json::to_string(cp).map_err(|_| LedgerError::Invalid("checkpoint".into()))?,
-        )?;
+        let line =
+            serde_json::to_string(cp).map_err(|_| LedgerError::Invalid("checkpoint".into()))?;
+        // never write a line the reader would refuse (it would leave the store unopenable)
+        crate::raw::check_checkpoint_line(&line)?;
+        self.write_line("checkpoints.log", &line)?;
         self.core.checkpoints.push(AnyCheckpoint::V1(cp.clone()));
         Ok(())
     }
     fn put_checkpoint_v2(&mut self, cp: &CheckpointV2) -> Result<(), LedgerError> {
         self.core.check_checkpoint_v2(cp)?;
-        self.write_line(
-            "checkpoints.log",
-            &serde_json::to_string(cp).map_err(|_| LedgerError::Invalid("checkpoint".into()))?,
-        )?;
+        let line =
+            serde_json::to_string(cp).map_err(|_| LedgerError::Invalid("checkpoint".into()))?;
+        // never write a line the reader would refuse (it would leave the store unopenable)
+        crate::raw::check_checkpoint_line(&line)?;
+        self.write_line("checkpoints.log", &line)?;
         self.core.checkpoints.push(AnyCheckpoint::V2(cp.clone()));
         Ok(())
     }

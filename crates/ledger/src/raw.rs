@@ -127,6 +127,22 @@ fn parse_checkpoint(line: &[u8]) -> Result<AnyCheckpoint, LedgerError> {
     parse_checkpoint_text(text)
 }
 
+/// Would the reader accept `line` as a line of `checkpoints.log`? Every writer calls this BEFORE it writes the line, so nothing is
+/// ever written that would later make the ledger unreadable (for example a time above 2^53 - 1).
+pub fn check_checkpoint_line(line: &str) -> Result<(), LedgerError> {
+    if line.len() > MAX_CHECKPOINT_LINE || line.contains('\n') {
+        return Err(LedgerError::Invalid(
+            "the checkpoint line would not be readable (too long or not one line)".into(),
+        ));
+    }
+    parse_checkpoint_text(line).map(|_| ()).map_err(|_| {
+        LedgerError::Invalid(
+            "the checkpoint would not be readable (a number out of range or a malformed field)"
+                .into(),
+        )
+    })
+}
+
 /// Read `dir/records.log` and `dir/checkpoints.log`. A missing file is empty. Any malformed content is `LedgerError::Corrupt` with a fixed text.
 pub fn read_raw(dir: &Path) -> Result<RawLedger, LedgerError> {
     read_raw_with(dir, &mut |_| {})

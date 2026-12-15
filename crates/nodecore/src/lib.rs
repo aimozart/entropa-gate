@@ -121,8 +121,22 @@ fn model(v: &Value) -> Result<AgentMeta, NodeError> {
         cost_micro_usd: num(v, "cost_micro_usd")?,
     })
 }
-fn ts(v: &Value) -> u64 {
-    v.get("ts").and_then(Value::as_u64).unwrap_or_else(now)
+/// The largest time a ledger can read back (checkpoint numbers are whole numbers up to 2^53 - 1).
+const MAX_TS: u64 = (1 << 53) - 1;
+/// The time the caller states (recorded as given: the ledger orders by index, not by time), or now when there is none. A time
+/// that is not a whole number, or that the ledger could not read back, is refused here, before anything is signed or written.
+fn ts(v: &Value) -> Result<u64, NodeError> {
+    // absent: now. Given: it must be a whole number (text, a fraction, a negative, null and the rest are refused, never replaced)
+    let t = match v.get("ts") {
+        None => now(),
+        Some(x) => x
+            .as_u64()
+            .ok_or_else(|| NodeError::Invalid("ts: required whole number".into()))?,
+    };
+    if t > MAX_TS {
+        return invalid("ts: above the largest time the ledger can hold");
+    }
+    Ok(t)
 }
 
 const DECISION_FIELDS: [&str; 11] = [
@@ -167,7 +181,7 @@ pub fn decision_fields(request: &str, pubkey_hex: &str) -> Result<EventFields, N
         output: text(&v, "output")?,
         run_id: text(&v, "run_id")?,
         model: model(&v)?,
-        ts: ts(&v),
+        ts: ts(&v)?,
         key_id: entropa_approvals::key_id(pubkey_hex),
     };
     platinum_fields(&d).map_err(|e| NodeError::Invalid(format!("{e:?}")))
@@ -186,7 +200,7 @@ pub fn evidence_event(request: &str, pubkey_hex: &str) -> Result<EventFields, No
         flagged: num(&v, "flagged")?,
         detail: text(&v, "detail")?,
         run_id: text(&v, "run_id")?,
-        ts: ts(&v),
+        ts: ts(&v)?,
         key_id: entropa_approvals::key_id(pubkey_hex),
     };
     evidence_fields(&rec).map_err(|e| NodeError::Invalid(format!("{e:?}")))
@@ -217,7 +231,7 @@ pub fn council_event(request: &str, pubkey_hex: &str) -> Result<EventFields, Nod
         subject: text(&v, "subject")?,
         session_id: text(&v, "session_id")?,
         model,
-        ts: ts(&v),
+        ts: ts(&v)?,
         key_id: entropa_approvals::key_id(pubkey_hex),
     };
     council_fields(&step).map_err(|e| NodeError::Invalid(format!("{e:?}")))
