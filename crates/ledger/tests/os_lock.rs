@@ -12,6 +12,15 @@ use std::process::{Command, Stdio};
 
 const CHILD_DIR: &str = "ENTROPA_OS_LOCK_CHILD_DIR";
 
+/// A child process inherits every open descriptor of this process between fork and exec (close-on-exec closes them only at
+/// exec), so while a test spawns one, another test's lock can outlive its close for a moment. The test that spawns a child and
+/// every test that closes a lock and then takes it again run one at a time.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// Hold the OS lock of `dir`'s writer lock file the way another process would (a handle of its own).
 fn hold(dir: &Path) -> fs::File {
     fs::create_dir_all(dir).unwrap();
@@ -38,6 +47,7 @@ fn k1_a_lock_file_left_behind_does_not_block_the_next_writer() {
 
 #[test]
 fn k2_a_held_lock_refuses_a_second_writer_in_the_same_process() {
+    let _serial = serial();
     let d = tmpdir("k2");
     let first = must(FileStore::open(&d));
     assert!(matches!(
@@ -54,6 +64,7 @@ fn k2_a_held_lock_refuses_a_second_writer_in_the_same_process() {
 
 #[test]
 fn k3_the_lock_file_is_kept_when_a_writer_closes_and_the_next_writer_opens() {
+    let _serial = serial();
     let d = tmpdir("k3");
     {
         let mut s = must(FileStore::open(&d));
@@ -82,6 +93,7 @@ fn child_holder() {
 
 #[test]
 fn k4_a_writer_killed_while_it_holds_the_store_leaves_it_open_to_the_next_writer() {
+    let _serial = serial();
     let d = tmpdir("k4");
     fs::create_dir_all(&d).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -122,6 +134,7 @@ fn k4_a_writer_killed_while_it_holds_the_store_leaves_it_open_to_the_next_writer
 
 #[test]
 fn k5_a_reader_works_while_another_handle_holds_the_lock() {
+    let _serial = serial();
     let d = tmpdir("k5");
     {
         let mut s = must(FileStore::open(&d));
