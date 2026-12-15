@@ -140,7 +140,63 @@ fn after_crash(tag: &str, d: &Path, acked: &[u64]) {
         Err(e) => {
             let m = format!("{e:?}");
             assert!(m.len() > 8, "{tag}: a refusal without a named reason: {m}");
-            if m.contains("the last checkpoint does not cover every record") {
+            if m.contains("file ends with a partial line") {
+                // a line cut off mid-write (never acknowledged): the next append saves the cut bytes aside first, drops them,
+                // says so, and the ledger then verifies with every acknowledged record
+                let cut = |f: &str| -> Option<Vec<u8>> {
+                    let b = std::fs::read(d.join("ledger").join(f)).unwrap_or_default();
+                    if b.is_empty() || b.ends_with(b"\n") {
+                        return None;
+                    }
+                    let keep = b.iter().rposition(|x| *x == b'\n').map_or(0, |i| i + 1);
+                    Some(b[keep..].to_vec())
+                };
+                let cuts: Vec<(&str, Vec<u8>)> = ["records.log", "checkpoints.log"]
+                    .into_iter()
+                    .filter_map(|f| cut(f).map(|c| (f, c)))
+                    .collect();
+                assert!(
+                    !cuts.is_empty(),
+                    "{tag}: refused for a partial line, but no file ends with one"
+                );
+                let r = append(
+                    d,
+                    "ledger",
+                    &p,
+                    &decision_fields(&req(1_000_000), &p.pubkey_hex()).unwrap(),
+                )
+                .unwrap_or_else(|e| {
+                    panic!("{tag}: the next append after a cut line failed: {e:?}")
+                });
+                assert_eq!(r.repairs.len(), cuts.len(), "{tag}: {:?}", r.repairs);
+                for (f, bytes) in &cuts {
+                    assert!(
+                        r.repairs
+                            .iter()
+                            .any(|l| l.contains(f) && l.contains(&format!("{f}.partial-1"))),
+                        "{tag}: {:?}",
+                        r.repairs
+                    );
+                    assert_eq!(
+                        &std::fs::read(d.join("ledger").join(format!("{f}.partial-1"))).unwrap(),
+                        bytes,
+                        "{tag}: the side file does not hold the cut bytes of {f}"
+                    );
+                }
+                let v2 = verify_ledger(d, "ledger", ok_kind, &p.pubkey_hex()).unwrap_or_else(|e| {
+                    panic!("{tag}: after the repairing append the ledger does not verify: {e:?}")
+                });
+                let records: usize = v2
+                    .split_whitespace()
+                    .find_map(|w| w.strip_prefix("records="))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("{tag}: no record count in {v2}"));
+                assert!(
+                    records > acked.len(),
+                    "{tag}: {} acknowledged, {records} verify after the next append",
+                    acked.len()
+                );
+            } else if m.contains("the last checkpoint does not cover every record") {
                 // a record line was written and its checkpoint never was (never acknowledged): the next append sets it aside,
                 // saved first, says so, and the ledger then verifies with every acknowledged record
                 let store = entropa_ledger::FileStore::open_read_only(&d.join("ledger")).unwrap();
