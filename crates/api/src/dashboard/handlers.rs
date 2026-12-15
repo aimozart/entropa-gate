@@ -20,7 +20,7 @@ fn now_secs() -> u64 {
 }
 
 fn session_secret() -> Option<String> {
-    std::env::var("ENTROPA_CUSTOMER_SESSION_SECRET").ok()
+    crate::secret::usable_secret(std::env::var("ENTROPA_CUSTOMER_SESSION_SECRET").ok())
 }
 
 #[derive(Clone)]

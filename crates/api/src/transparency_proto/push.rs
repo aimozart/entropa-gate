@@ -58,7 +58,9 @@ struct QueuedMessage {
 /// misconfigured push endpoint would let anyone forge submissions into a
 /// customer's tree.
 pub(super) fn push_token_is_valid(provided: &str, expected: Option<&str>) -> bool {
-    expected.is_some_and(|e| !e.is_empty() && provided == e)
+    expected.is_some_and(|e| {
+        !e.trim().is_empty() && crate::secret::secret_eq(provided.as_bytes(), e.as_bytes())
+    })
 }
 
 /// Pure: decode a Pub/Sub push envelope into `(partner, record_bytes)`,
@@ -86,7 +88,7 @@ pub(super) async fn pubsub_push(
     Query(auth): Query<PushAuth>,
     body: axum::body::Bytes,
 ) -> StatusCode {
-    let expected = std::env::var("ENTROPA_PUBSUB_PUSH_TOKEN").ok();
+    let expected = crate::secret::usable_secret(std::env::var("ENTROPA_PUBSUB_PUSH_TOKEN").ok());
     if !push_token_is_valid(&auth.token, expected.as_deref()) {
         return StatusCode::UNAUTHORIZED;
     }
@@ -102,6 +104,12 @@ pub(super) async fn pubsub_push(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_blank_configured_push_token_never_matches() {
+        for blank in ["", " ", "   "] {
+            assert!(!push_token_is_valid(blank, Some(blank)), "{blank:?}");
+        }
+    }
 
     #[test]
     fn a_matching_token_is_valid() {
