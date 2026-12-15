@@ -128,6 +128,7 @@ fn ro4_every_write_on_a_read_only_store_is_refused_and_changes_nothing() {
 fn ro5_the_node_verifier_and_the_reader_command_verify_a_read_only_ledger() {
     let (d, pk) = ledger("ro5", 8);
     make_read_only(&d);
+    let lock_before = d.join("evidence-ledger/.lock").exists();
     let t = entropa_nodecore::verify_ledger(
         &d,
         "evidence-ledger",
@@ -136,7 +137,8 @@ fn ro5_the_node_verifier_and_the_reader_command_verify_a_read_only_ledger() {
     )
     .unwrap();
     assert_eq!(t, "OK records=8 checkpoints=8");
-    assert!(!d.join("evidence-ledger/.lock").exists());
+    // verifying neither made nor removed a lock file (the writer that made the ledger keeps its lock file)
+    assert_eq!(d.join("evidence-ledger/.lock").exists(), lock_before);
 }
 
 #[test]
