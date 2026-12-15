@@ -116,7 +116,7 @@ impl IncrementalLedger {
                 }
                 Err(std::fs::TryLockError::WouldBlock) => {
                     return Err(
-                        "the store is open elsewhere (another writer holds its lock)".into(),
+                        "the store is open elsewhere (another writer holds its lock file)".into(),
                     )
                 }
                 Err(std::fs::TryLockError::Error(e)) => {
