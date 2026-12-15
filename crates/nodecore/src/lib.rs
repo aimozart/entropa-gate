@@ -58,6 +58,8 @@ pub struct Receipt {
     pub size: u64,
     /// Merkle root after the append (hex).
     pub root: String,
+    /// What opening the ledger repaired first (a last line cut off by a crash or a full disk), one line each; usually empty.
+    pub repairs: Vec<String>,
 }
 
 /// A borrowed signer behind a trait object, usable where a sized signer is expected.
@@ -283,6 +285,7 @@ pub fn append(
         subject_hash: fields.subject_hash.clone(),
         size: cp.size as u64,
         root: hex::encode(cp.root),
+        repairs: store.repairs().to_vec(),
     })
 }
 
@@ -337,6 +340,7 @@ pub fn append_v2(
         subject_hash: fields.subject_hash.clone(),
         size: cp.size as u64,
         root: hex::encode(cp.root),
+        repairs: store.repairs().to_vec(),
     })
 }
 

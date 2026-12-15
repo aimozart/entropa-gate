@@ -244,6 +244,16 @@ pub struct FileStore {
     lock: PathBuf,
     core: Core,
     read_only: bool,
+    repairs: Vec<String>,
+}
+
+/// The bytes after the last newline of `bytes`, when the file does not end with one: (length kept, the cut tail).
+fn cut_tail(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    if bytes.is_empty() || bytes.ends_with(b"\n") {
+        return None;
+    }
+    let keep = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    Some((keep, &bytes[keep..]))
 }
 
 impl Drop for FileStore {
@@ -276,8 +286,9 @@ fn lines(path: &Path) -> Result<Vec<String>, LedgerError> {
 }
 
 impl FileStore {
-    /// Open or create the store in `dir`. Fails if another writer holds the lock, if a file ends in
-    /// a partial line, or if the records no longer match the stored checkpoints.
+    /// Open or create the store in `dir`. Fails if another writer holds the lock, or if the records no longer match
+    /// the stored checkpoints. A last line cut off without its newline is first saved aside and dropped (see `repairs`),
+    /// unless a stored checkpoint counts it, which fails.
     pub fn open(dir: &Path) -> Result<FileStore, LedgerError> {
         fs::create_dir_all(dir).map_err(io)?;
         let lock = dir.join(".lock");
@@ -293,7 +304,9 @@ impl FileStore {
             lock,
             core: Core::default(),
             read_only: false,
+            repairs: Vec::new(),
         };
+        store.repair_cut_tails()?;
         store.load()?;
         Ok(store)
     }
@@ -309,9 +322,76 @@ impl FileStore {
             lock: dir.join(".lock"), // never created or removed by a read-only store (the drop guard and test ro3 pin that)
             core: Core::default(),
             read_only: true,
+            repairs: Vec::new(),
         };
         store.load()?;
         Ok(store)
+    }
+
+    /// What the writer open repaired, one line each (empty when nothing was cut off).
+    pub fn repairs(&self) -> &[String] {
+        &self.repairs
+    }
+
+    /// WRITER open only: a last line that a crash or a full disk cut off (no newline at the end) of `records.log` or
+    /// `checkpoints.log` is saved to `<file>.partial-<n>` (synced) and then dropped. A cut record line that a stored checkpoint
+    /// counts (an acknowledged record was damaged) is refused, and nothing is changed.
+    fn repair_cut_tails(&mut self) -> Result<(), LedgerError> {
+        let read = |f: &str| match fs::read(self.dir.join(f)) {
+            Ok(b) => Ok(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(io(e)),
+        };
+        let (records, checkpoints) = (read("records.log")?, read("checkpoints.log")?);
+        let (rec_cut, cp_cut) = (cut_tail(&records), cut_tail(&checkpoints));
+        if rec_cut.is_none() && cp_cut.is_none() {
+            return Ok(());
+        }
+        if let Some((keep, _)) = rec_cut {
+            let whole = records[..keep].iter().filter(|b| **b == b'\n').count();
+            let cp_keep = cp_cut.map_or(checkpoints.len(), |(k, _)| k);
+            let text = std::str::from_utf8(&checkpoints[..cp_keep])
+                .map_err(|_| corrupt("a checkpoint line is not text"))?;
+            for line in text.lines() {
+                let size = match crate::raw::parse_checkpoint_text(line)? {
+                    AnyCheckpoint::V1(c) => c.size,
+                    AnyCheckpoint::V2(c) => c.size,
+                };
+                if size > whole {
+                    return Err(corrupt("a cut record line is counted by a checkpoint"));
+                }
+            }
+        }
+        for (file, cut) in [("records.log", rec_cut), ("checkpoints.log", cp_cut)] {
+            let Some((keep, tail)) = cut else { continue };
+            let mut n = 1;
+            let (side, mut f) = loop {
+                let side = format!("{file}.partial-{n}");
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(self.dir.join(&side))
+                {
+                    Ok(f) => break (side, f),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                    Err(e) => return Err(io(e)),
+                }
+            };
+            // the cut bytes are kept before anything is dropped
+            f.write_all(tail).map_err(io)?;
+            f.sync_all().map_err(io)?;
+            let w = OpenOptions::new()
+                .write(true)
+                .open(self.dir.join(file))
+                .map_err(io)?;
+            w.set_len(keep as u64).map_err(io)?;
+            w.sync_all().map_err(io)?;
+            self.repairs.push(format!(
+                "dropped a partial last line of {file} ({} bytes, cut off by a crash or a full disk), saved to {side}",
+                tail.len()
+            ));
+        }
+        Ok(())
     }
 
     fn load(&mut self) -> Result<(), LedgerError> {
