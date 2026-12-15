@@ -174,6 +174,31 @@ fn s4_a_stale_lock_from_a_crashed_instance_is_cleared_at_boot() {
 }
 
 #[test]
+fn s4b_serve_never_breaks_a_lock_another_writer_holds() {
+    let s = start("s4b", false);
+    let ledger = s.dir.join("ledger");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(ledger.join(".lock"))
+        .unwrap();
+    held.try_lock().unwrap(); // another writer (the command line) has the store open
+    let before = std::fs::read(ledger.join("records.log")).unwrap_or_default();
+    assert_ne!(http(&s, "POST", "/v1/decision", REQ).0, 200);
+    assert_eq!(
+        std::fs::read(ledger.join("records.log")).unwrap_or_default(),
+        before,
+        "serve wrote while another writer held the store"
+    );
+    drop(held);
+    assert_eq!(http(&s, "POST", "/v1/decision", REQ).0, 200);
+}
+
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
+#[test]
 fn s5_errors_never_echo_the_request() {
     let s = start("s5", false);
     let bad = REQ.replace(
