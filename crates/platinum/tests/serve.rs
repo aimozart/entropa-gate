@@ -24,6 +24,15 @@ fn exe() -> &'static str {
     env!("CARGO_BIN_EXE_entropa-platinum")
 }
 
+/// A child process inherits every open descriptor of this process between fork and exec (close-on-exec closes them only at
+/// exec), so a process started while s4b holds the store's lock could keep that lock for a moment after s4b drops it. Every
+/// process start here (it returns only after the exec) and s4b's held lock take this one at a time.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 fn start(name: &str, stale_lock: bool) -> Server {
     // The port is picked and released before the server binds it, so something else can take it in
     // between. start_on() checks that the answering server is ours; if not, take a new port.
@@ -50,22 +59,28 @@ fn start_on(name: &str, stale_lock: bool, port: u16) -> Result<Server, String> {
         .map_or(0, |d| d.as_nanos());
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("srv-{name}-{}-{nanos}", std::process::id()));
-    assert!(Command::new(exe())
-        .args(["init", dir.to_str().unwrap()])
-        .status()
-        .unwrap()
-        .success());
+    {
+        let _spawn = serial();
+        assert!(Command::new(exe())
+            .args(["init", dir.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success());
+    }
     if stale_lock {
         std::fs::write(dir.join("ledger").join(".lock"), b"").unwrap();
     }
-    let mut child = Command::new(exe())
-        .args(["serve", dir.to_str().unwrap()])
-        .env("PORT", port.to_string())
-        .env("BIND", "127.0.0.1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = {
+        let _spawn = serial();
+        Command::new(exe())
+            .args(["serve", dir.to_str().unwrap()])
+            .env("PORT", port.to_string())
+            .env("BIND", "127.0.0.1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
     for _ in 0..100 {
         // Ours only if our process is still alive and the key served on the port is the key of
         // this node directory (a foreign listener cannot know it).
@@ -73,10 +88,13 @@ fn start_on(name: &str, stale_lock: bool, port: u16) -> Result<Server, String> {
             break;
         }
         if let Some(key) = get_pubkey(port) {
-            let o = Command::new(exe())
-                .args(["pubkey", dir.to_str().unwrap()])
-                .output()
-                .unwrap();
+            let o = {
+                let _spawn = serial();
+                Command::new(exe())
+                    .args(["pubkey", dir.to_str().unwrap()])
+                    .output()
+                    .unwrap()
+            };
             if key.trim() == String::from_utf8_lossy(&o.stdout).trim() && !key.trim().is_empty() {
                 return Ok(Server { child, port, dir });
             }
@@ -132,10 +150,13 @@ fn s1_health_log_verify_over_http() {
     assert_eq!(c, 200);
     assert!(b.contains("OK records=2 checkpoints=2"), "{b}");
     // the CLI sees the same ledger
-    let o = Command::new(exe())
-        .args(["verify", s.dir.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let o = {
+        let _spawn = serial();
+        Command::new(exe())
+            .args(["verify", s.dir.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
     assert!(String::from_utf8_lossy(&o.stdout).contains("OK records=2"));
 }
 
@@ -176,6 +197,8 @@ fn s4_a_stale_lock_file_from_a_crashed_instance_does_not_block_serve() {
 #[test]
 fn s4b_serve_never_breaks_a_lock_another_writer_holds() {
     let s = start("s4b", false);
+    // no process may start while this test holds the lock, or it could keep the lock past drop(held)
+    let _serial = serial();
     let ledger = s.dir.join("ledger");
     let held = std::fs::OpenOptions::new()
         .read(true)
@@ -215,10 +238,13 @@ fn s6_the_public_key_is_served_and_matches_the_cli() {
     let s = start("s6", false);
     let (c, b) = http(&s, "GET", "/v1/pubkey", "");
     assert_eq!(c, 200);
-    let o = Command::new(exe())
-        .args(["pubkey", s.dir.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let o = {
+        let _spawn = serial();
+        Command::new(exe())
+            .args(["pubkey", s.dir.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
     assert_eq!(b.trim(), String::from_utf8_lossy(&o.stdout).trim());
 }
 
@@ -287,7 +313,10 @@ fn early_refusing_server() -> Server {
         }
     });
     Server {
-        child: Command::new("sleep").arg("30").spawn().unwrap(),
+        child: {
+            let _spawn = serial();
+            Command::new("sleep").arg("30").spawn().unwrap()
+        },
         port,
         dir: PathBuf::from("unused"),
     }
