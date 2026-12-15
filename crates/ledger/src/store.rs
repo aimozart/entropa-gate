@@ -516,27 +516,32 @@ impl FileStore {
         if self.read_only {
             return Err(LedgerError::Io("the store is open read-only".into()));
         }
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(file))
-            .map_err(io)?;
-        #[cfg(feature = "faults")]
-        {
-            let point = if file == "records.log" {
-                "torn-record"
-            } else {
-                "torn-checkpoint"
-            };
-            if crate::faults::hit(point) {
-                let _ = f.write_all(&line.as_bytes()[..line.len() / 2]);
-                let _ = f.sync_data();
-                std::process::abort();
-            }
-        }
-        f.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
-        f.sync_data().map_err(io)
+        write_line_at(&self.dir, file, line)
     }
+}
+
+/// Append one line to `dir/file` and sync it (the one write path of both writers, so the test fault points cover both).
+fn write_line_at(dir: &Path, file: &str, line: &str) -> Result<(), LedgerError> {
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(file))
+        .map_err(io)?;
+    #[cfg(feature = "faults")]
+    {
+        let point = if file == "records.log" {
+            "torn-record"
+        } else {
+            "torn-checkpoint"
+        };
+        if crate::faults::hit(point) {
+            let _ = f.write_all(&line.as_bytes()[..line.len() / 2]);
+            let _ = f.sync_data();
+            std::process::abort();
+        }
+    }
+    f.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
+    f.sync_data().map_err(io)
 }
 
 impl LedgerStore for FileStore {
@@ -585,6 +590,288 @@ impl LedgerStore for FileStore {
     }
     fn witnesses(&self) -> Vec<String> {
         self.core.witnesses.clone()
+    }
+}
+
+/// What a writer knows about one of its files after writing it: enough to see, cheaply, that nobody changed it since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fingerprint {
+    len: u64,
+    /// (device, inode) on Unix; (0, 0) elsewhere, where the length, time and last line remain.
+    id: (u64, u64),
+    mtime_ns: u128,
+    /// blake3 of the last line (from the byte after the newline before it to the end of the file).
+    last: [u8; 32],
+}
+
+/// The longest tail read to find a file's last line: a record line is at most 2 * 64 KiB of hex plus its newline.
+const TAIL_BYTES: u64 = 2 * MAX_RECORD_BYTES as u64 + 2;
+
+fn fingerprint(path: &Path) -> Result<Option<Fingerprint>, LedgerError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    let m = f.metadata().map_err(io)?;
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino())
+    };
+    #[cfg(not(unix))]
+    let id = (0, 0);
+    let mtime_ns = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let len = m.len();
+    let start = len.saturating_sub(TAIL_BYTES);
+    f.seek(SeekFrom::Start(start)).map_err(io)?;
+    let mut tail = Vec::with_capacity((len - start) as usize);
+    f.read_to_end(&mut tail).map_err(io)?;
+    let body = tail.strip_suffix(b"\n").unwrap_or(&tail);
+    let from = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    Ok(Some(Fingerprint {
+        len,
+        id,
+        mtime_ns,
+        last: *blake3::hash(&tail[from..]).as_bytes(),
+    }))
+}
+
+/// A writer that keeps only what the next append needs (the Merkle frontier, the record count and the last checkpoint) instead
+/// of the whole ledger, made from a full [`FileStore::open`] by [`FileStore::into_warm`]. Between appends it gives up the lock;
+/// [`WarmWriter::resume`] takes it again and says whether the record and checkpoint files are exactly as this writer left them
+/// (length, file identity, modification time and the last line). Anything else means: open the store in full again.
+/// An older line edited in place to the same length, with its modification time put back, is not seen here; only a full open
+/// sees it, so callers re-open in full every so often.
+#[derive(Debug)]
+pub struct WarmWriter {
+    dir: PathBuf,
+    lock: Option<fs::File>,
+    size: usize,
+    /// The roots of the aligned perfect subtrees that make up the tree of `size` leaves, largest first.
+    frontier: Vec<Hash>,
+    last: Option<AnyCheckpoint>,
+    records: Option<Fingerprint>,
+    checkpoints: Option<Fingerprint>,
+}
+
+impl FileStore {
+    /// Hand a writer's store over to a [`WarmWriter`], which keeps the lock until [`WarmWriter::release`]. Refused for a
+    /// read-only store, and when the last checkpoint does not cover every record.
+    pub fn into_warm(mut self) -> Result<WarmWriter, LedgerError> {
+        if self.read_only {
+            return Err(LedgerError::Io("the store is open read-only".into()));
+        }
+        let size = self.core.records.len();
+        let last = self.core.checkpoints.last().cloned();
+        let covered = match &last {
+            Some(AnyCheckpoint::V1(c)) => c.size,
+            Some(AnyCheckpoint::V2(c)) => c.size,
+            None => 0,
+        };
+        if covered != size {
+            return Err(LedgerError::Invalid(
+                "the last checkpoint does not cover every record".into(),
+            ));
+        }
+        let mut frontier = Vec::new();
+        let mut offset = 0;
+        for k in (0..usize::BITS).rev() {
+            let part = 1usize << k;
+            if size & part != 0 {
+                frontier.push(self.core.range_root(offset, part));
+                offset += part;
+            }
+        }
+        Ok(WarmWriter {
+            records: fingerprint(&self.dir.join("records.log"))?,
+            checkpoints: fingerprint(&self.dir.join("checkpoints.log"))?,
+            dir: std::mem::take(&mut self.dir),
+            lock: self._lock.take(),
+            size,
+            frontier,
+            last,
+        })
+    }
+}
+
+impl WarmWriter {
+    /// Give up the writer lock until the next [`Self::resume`].
+    pub fn release(&mut self) {
+        self.lock = None;
+    }
+
+    /// Take the writer lock again (refused like [`FileStore::open`] while another writer holds it) and say whether the record
+    /// and checkpoint files are exactly as this writer left them. When they are not, the lock is given up again.
+    pub fn resume(&mut self) -> Result<bool, LedgerError> {
+        if self.lock.is_none() {
+            self.lock = Some(take_writer_lock(&self.dir)?);
+        }
+        let same = fingerprint(&self.dir.join("records.log"))? == self.records
+            && fingerprint(&self.dir.join("checkpoints.log"))? == self.checkpoints;
+        if !same {
+            self.lock = None;
+        }
+        Ok(same)
+    }
+
+    /// Number of records.
+    pub fn len(&self) -> usize {
+        self.size
+    }
+
+    /// True when there are no records.
+    pub fn is_empty(&self) -> bool {
+        self.size == 0
+    }
+
+    /// The last checkpoint (it covers every record).
+    pub fn last_checkpoint(&self) -> Option<&AnyCheckpoint> {
+        self.last.as_ref()
+    }
+
+    fn root_of(frontier: &[Hash]) -> Option<Hash> {
+        let mut it = frontier.iter().rev();
+        let mut r = *it.next()?;
+        for h in it {
+            r = node_hash(h, &r);
+        }
+        Some(r)
+    }
+
+    /// The Merkle root of the records (RFC 6962 shape, as `entropa_core::merkle::root`); None when there are none.
+    pub fn root(&self) -> Option<Hash> {
+        Self::root_of(&self.frontier)
+    }
+
+    /// The Merkle root the tree would have with `record` appended.
+    pub fn root_with(&self, record: &[u8]) -> Hash {
+        let mut f = self.frontier.clone();
+        Self::push_leaf(&mut f, self.size, leaf_hash(record));
+        Self::root_of(&f).unwrap_or_else(|| leaf_hash(record))
+    }
+
+    fn push_leaf(frontier: &mut Vec<Hash>, size: usize, leaf: Hash) {
+        let mut h = leaf;
+        let mut n = size;
+        while n & 1 == 1 {
+            let Some(left) = frontier.pop() else { break };
+            h = node_hash(&left, &h);
+            n >>= 1;
+        }
+        frontier.push(h);
+    }
+
+    fn locked(&self) -> Result<(), LedgerError> {
+        if self.lock.is_none() {
+            return Err(LedgerError::Io(
+                "the warm writer does not hold the lock (resume first)".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Append a record; returns its index.
+    pub fn append(&mut self, record: &[u8]) -> Result<usize, LedgerError> {
+        self.locked()?;
+        Core::check_record(record)?;
+        write_line_at(&self.dir, "records.log", &hex::encode(record))?;
+        Self::push_leaf(&mut self.frontier, self.size, leaf_hash(record));
+        self.size += 1;
+        self.records = fingerprint(&self.dir.join("records.log"))?;
+        Ok(self.size - 1)
+    }
+
+    /// The rules of [`LedgerStore::put_checkpoint`] for a checkpoint of every record (the only kind a warm writer can check).
+    fn check_parts(&self, size: usize, root: Hash) -> Result<(), LedgerError> {
+        if size != self.size {
+            return Err(LedgerError::Invalid(
+                "a warm writer takes only a checkpoint of every record".into(),
+            ));
+        }
+        let expected = self.root().unwrap_or_else(|| leaf_hash(&[]));
+        if root != expected {
+            return Err(LedgerError::Invalid(
+                "checkpoint root does not match the records".into(),
+            ));
+        }
+        if let Some(last) = &self.last {
+            let (last_size, last_root) = match last {
+                AnyCheckpoint::V1(c) => (c.size, c.root),
+                AnyCheckpoint::V2(c) => (c.size, c.root),
+            };
+            if size < last_size || (size == last_size && root != last_root) {
+                return Err(LedgerError::Invalid(
+                    "checkpoint is older than the previous one".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_checkpoint(&mut self, line: &str, cp: AnyCheckpoint) -> Result<(), LedgerError> {
+        crate::raw::check_checkpoint_line(line)?;
+        write_line_at(&self.dir, "checkpoints.log", line)?;
+        self.last = Some(cp);
+        self.checkpoints = fingerprint(&self.dir.join("checkpoints.log"))?;
+        Ok(())
+    }
+
+    /// Store a v1 checkpoint of every record ([`LedgerStore::put_checkpoint`]'s rules).
+    pub fn put_checkpoint(&mut self, cp: &Checkpoint) -> Result<(), LedgerError> {
+        self.locked()?;
+        self.check_parts(cp.size, cp.root)?;
+        if matches!(self.last, Some(AnyCheckpoint::V2(_))) {
+            return Err(LedgerError::Invalid(
+                "a v1 checkpoint cannot follow a v2 checkpoint".into(),
+            ));
+        }
+        let line =
+            serde_json::to_string(cp).map_err(|_| LedgerError::Invalid("checkpoint".into()))?;
+        self.write_checkpoint(&line, AnyCheckpoint::V1(cp.clone()))
+    }
+
+    /// Store a v2 checkpoint of every record ([`LedgerStore::put_checkpoint_v2`]'s rules).
+    pub fn put_checkpoint_v2(&mut self, cp: &CheckpointV2) -> Result<(), LedgerError> {
+        self.locked()?;
+        self.check_parts(cp.size, cp.root)?;
+        let (want_counter, want_prev) = match &self.last {
+            Some(AnyCheckpoint::V2(p)) => (p.counter + 1, p.chain_digest()),
+            _ => (1, [0u8; 32]),
+        };
+        if cp.counter != want_counter || cp.prev != want_prev {
+            return Err(LedgerError::Invalid(
+                "the v2 checkpoint does not continue the chain".into(),
+            ));
+        }
+        let line =
+            serde_json::to_string(cp).map_err(|_| LedgerError::Invalid("checkpoint".into()))?;
+        self.write_checkpoint(&line, AnyCheckpoint::V2(cp.clone()))
+    }
+}
+
+#[cfg(test)]
+mod warm_tests {
+    use super::*;
+    use entropa_core::merkle::root as merkle_root;
+
+    #[test]
+    fn w_the_frontier_root_equals_the_from_scratch_root_for_every_size_up_to_300() {
+        let mut f = Vec::new();
+        let mut leaves = Vec::new();
+        for n in 0..300usize {
+            let leaf = leaf_hash(format!("rec-{n}").as_bytes());
+            let before = WarmWriter::root_of(&f);
+            assert_eq!(before, merkle_root(&leaves), "size {n}");
+            WarmWriter::push_leaf(&mut f, n, leaf);
+            leaves.push(leaf);
+        }
+        assert_eq!(WarmWriter::root_of(&f), merkle_root(&leaves));
     }
 }
 
