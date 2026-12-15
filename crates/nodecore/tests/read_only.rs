@@ -97,7 +97,8 @@ fn ro3_it_works_while_a_writer_holds_the_store_and_leaves_the_writers_lock_alone
         "the reader removed the writer's lock"
     );
     drop(w);
-    assert!(!store_dir.join(".lock").exists());
+    // the dropped writer released the lock: the file stays (it is never deleted) and a new writer opens
+    assert!(store_dir.join(".lock").exists());
     // and a second writer is still refused while the first holds it
     let w1 = FileStore::open(&store_dir).unwrap();
     assert!(FileStore::open(&store_dir).is_err());
