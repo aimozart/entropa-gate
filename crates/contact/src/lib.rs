@@ -142,14 +142,9 @@ pub struct Limits {
     pub daily_cap: usize,
 }
 
-/// How the service tells clients apart and how long it waits for one. `Guard::default()` is what the binary uses, apart
-/// from `trusted_hops`, which it must be told.
+/// How much one client may send and how long the service waits for one. `Guard::default()` is what the binary uses.
 #[derive(Debug, Clone, Copy)]
 pub struct Guard {
-    /// How many proxies in front of the service append to X-Forwarded-For. The client is the entry that many places from
-    /// the right (everything to its left was written by the client). 0: the header is ignored and the connection's own
-    /// address is the client. On Cloud Run reached at its run.app address, Google's front end appends the address it saw: 1.
-    pub trusted_hops: usize,
     /// Submissions accepted per client per day, well under the daily cap, so one client cannot shut the form for everyone.
     pub per_ip_per_day: usize,
     /// How long a client may take to send its request headers.
@@ -161,7 +156,6 @@ pub struct Guard {
 impl Default for Guard {
     fn default() -> Self {
         Guard {
-            trusted_hops: 1,
             per_ip_per_day: 10,
             header_timeout: Duration::from_secs(5),
             body_timeout: Duration::from_secs(10),
@@ -188,20 +182,92 @@ fn render(ip: IpAddr) -> String {
     }
 }
 
-/// The client a request comes from: the X-Forwarded-For entry `trusted_hops` places from the right (the one the nearest
-/// trusted proxy appended), else the connection's own address. A value the client wrote itself is never used.
-pub fn client_key(xff: Option<&str>, trusted_hops: usize, peer: IpAddr) -> String {
-    if trusted_hops > 0 {
-        if let Some(h) = xff {
-            let entries: Vec<&str> = h.split(',').map(str::trim).collect();
-            if entries.len() >= trusted_hops {
-                if let Ok(ip) = entries[entries.len() - trusted_hops].parse::<IpAddr>() {
-                    return render(ip);
-                }
-            }
+/// Google's own address ranges (see the header of the file for its sources, date and how to refresh it).
+pub const GOOGLE_OWN_RANGES: &str = include_str!("google-own-ranges.txt");
+
+fn google_own() -> &'static [(IpAddr, u8)] {
+    static TABLE: std::sync::OnceLock<Vec<(IpAddr, u8)>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        GOOGLE_OWN_RANGES
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| {
+                let (net, len) = l.split_once('/')?;
+                Some((net.parse().ok()?, len.parse().ok()?))
+            })
+            .collect()
+    })
+}
+
+/// True when `ip` is in Google's own address ranges (a mapped IPv4 address is judged as that IPv4 address).
+pub fn is_google_own(ip: IpAddr) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v) => v.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    };
+    google_own().iter().any(|(net, len)| match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(n)) if *len <= 32 => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(*len)).unwrap_or(0);
+            u32::from(a) & mask == u32::from(*n) & mask
+        }
+        (IpAddr::V6(a), IpAddr::V6(n)) if *len <= 128 => {
+            let mask = u128::MAX.checked_shl(128 - u32::from(*len)).unwrap_or(0);
+            u128::from(a) & mask == u128::from(*n) & mask
+        }
+        _ => false,
+    })
+}
+
+/// How a request's client key was found; logged per request (never the address itself).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyClass {
+    /// The rightmost X-Forwarded-For entry outside Google's own ranges: the visitor as Google's front end saw it.
+    Visitor,
+    /// Every entry is one of Google's own addresses: the connection's address, which such requests share.
+    Shared,
+    /// No usable header (missing, empty, or a non-address where the visitor's entry should be): the connection's address.
+    Fallback,
+}
+
+impl KeyClass {
+    /// The class as one lower-case word.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KeyClass::Visitor => "visitor",
+            KeyClass::Shared => "shared",
+            KeyClass::Fallback => "fallback",
         }
     }
-    render(peer)
+}
+
+/// The one log line written per request: the key's class, never an address.
+pub fn request_log_line(class: KeyClass) -> String {
+    format!("contact: request key class {}", class.as_str())
+}
+
+/// The client a request comes from. Google's front ends append on the right of X-Forwarded-For (the visitor's address, then
+/// their own hops); a client can only write to the left of its own entry. So the client is the rightmost entry outside
+/// Google's own ranges, on the direct path and through the site alike; else the connection's own address.
+pub fn client_key(xff: Option<&str>, peer: IpAddr) -> (String, KeyClass) {
+    let fallback = (render(peer), KeyClass::Fallback);
+    let Some(h) = xff else { return fallback };
+    let entries: Vec<&str> = h
+        .split(',')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .collect();
+    if entries.is_empty() {
+        return fallback;
+    }
+    for e in entries.iter().rev() {
+        match e.parse::<IpAddr>() {
+            Ok(ip) if is_google_own(ip) => continue,
+            Ok(ip) => return (render(ip), KeyClass::Visitor),
+            Err(_) => return fallback,
+        }
+    }
+    (render(peer), KeyClass::Shared)
 }
 
 /// The submissions accepted in the last day, per client and in total. Only accepted submissions are remembered, a client
@@ -286,7 +352,6 @@ impl Clients {
 struct State_ {
     mailer: Arc<dyn Mailer>,
     clients: Clients,
-    trusted_hops: usize,
     body_timeout: Duration,
 }
 
@@ -296,6 +361,15 @@ async fn submit(
     headers: HeaderMap,
     body: Body,
 ) -> (StatusCode, &'static str) {
+    let forwarded: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    let joined = forwarded.join(",");
+    let xff = (!forwarded.is_empty()).then_some(joined.as_str());
+    let (key, class) = client_key(xff, peer.ip());
+    eprintln!("{}", request_log_line(class));
     let body =
         match tokio::time::timeout(st.body_timeout, axum::body::to_bytes(body, MAX_BODY)).await {
             Err(_) => return (StatusCode::REQUEST_TIMEOUT, r#"{"error":"timeout"}"#),
@@ -310,14 +384,6 @@ async fn submit(
         Err(Reject::Spam) => return (StatusCode::OK, r#"{"ok":true}"#),
         Err(Reject::Invalid) => return (StatusCode::BAD_REQUEST, r#"{"error":"invalid"}"#),
     };
-    let forwarded: Vec<&str> = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .collect();
-    let joined = forwarded.join(",");
-    let xff = (!forwarded.is_empty()).then_some(joined.as_str());
-    let key = client_key(xff, st.trusted_hops, peer.ip());
     if !st.clients.allow(&key, Instant::now()) {
         return (StatusCode::TOO_MANY_REQUESTS, r#"{"error":"slow down"}"#);
     }
@@ -345,7 +411,6 @@ pub fn app_with(mailer: Arc<dyn Mailer>, limits: Limits, guard: &Guard) -> Route
     let st = Arc::new(State_ {
         mailer,
         clients: Clients::new(limits, guard.per_ip_per_day),
-        trusted_hops: guard.trusted_hops,
         body_timeout: guard.body_timeout,
     });
     Router::new()
