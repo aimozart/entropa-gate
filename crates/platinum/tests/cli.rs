@@ -170,3 +170,27 @@ fn c6_a_second_writer_is_refused() {
     held.try_lock().unwrap();
     assert!(!run(&["log", ds], Some(REQ)).status.success());
 }
+
+// Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
+#[cfg(unix)]
+#[test]
+fn c6b_a_record_left_without_its_checkpoint_is_set_aside_by_the_next_log_with_one_printed_line() {
+    let d = dir("c6b");
+    let ds = d.to_str().unwrap();
+    run(&["init", ds], None);
+    assert!(run(&["log", ds], Some(REQ)).status.success());
+    // a writer died between a record line and its checkpoint: a whole record line no checkpoint covers
+    let rec = d.join("ledger").join("records.log");
+    let mut text = std::fs::read_to_string(&rec).unwrap();
+    text.push_str("7772697474656e2d6275742d6e657665722d61636b6e6f776c6564676564\n");
+    std::fs::write(&rec, text).unwrap();
+    assert!(!run(&["verify", ds], None).status.success());
+    let o = run(&["log", ds], Some(REQ));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let err = String::from_utf8_lossy(&o.stderr);
+    let said: Vec<&str> = err.lines().filter(|l| l.contains("set aside")).collect();
+    assert_eq!(said.len(), 1, "{err}");
+    assert!(said[0].contains("1 record"), "{err}");
+    assert!(run(&["verify", ds], None).status.success());
+    assert!(d.join("ledger").join("records.log.uncovered-1").exists());
+}
