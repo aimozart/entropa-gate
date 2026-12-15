@@ -272,7 +272,7 @@ fn take_writer_lock(dir: &Path) -> Result<fs::File, LedgerError> {
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(fs::TryLockError::WouldBlock) => Err(LedgerError::Io(
-            "the store is open elsewhere (another writer holds its lock)".into(),
+            "the store is open elsewhere (another writer holds its lock file)".into(),
         )),
         Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
             Err(LedgerError::Io(
