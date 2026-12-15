@@ -168,7 +168,7 @@ fn s3_an_oversized_body_is_refused() {
 }
 
 #[test]
-fn s4_a_stale_lock_from_a_crashed_instance_is_cleared_at_boot() {
+fn s4_a_stale_lock_file_from_a_crashed_instance_does_not_block_serve() {
     let s = start("s4", true);
     assert_eq!(http(&s, "POST", "/v1/decision", REQ).0, 200);
 }
