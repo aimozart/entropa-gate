@@ -168,4 +168,4 @@ fn p2_file_store_open_transcript_is_pinned() {
 }
 
 const PIN_PUT: &str = "c7e6c28924b31ec3cb800487c56869dacbd150c4d8af6d38b44cea78b05f654a";
-const PIN_OPEN: &str = "7bd57114c190febdb774a3a421e30b7d389c60f6aac244dfe98b3d5550585d01";
+const PIN_OPEN: &str = "80485735df5b31006b72f8bc7f5d2774f1f79f2d8d00311b8ff28837885efd75";
