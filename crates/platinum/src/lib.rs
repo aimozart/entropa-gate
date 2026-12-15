@@ -289,6 +289,10 @@ fn append_fields(
     for line in &r.repairs {
         eprintln!("{line}");
     }
+    // records a crashed writer left without a checkpoint were set aside before this append: say so, once each
+    for line in &r.set_aside {
+        eprintln!("{sub}: {line}");
+    }
     Ok(json!({"index": r.index, "subject_hash": r.subject_hash, "size": r.size, "root": r.root}))
 }
 

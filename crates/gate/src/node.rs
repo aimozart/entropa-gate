@@ -66,6 +66,10 @@ pub fn record(dir: &Path, request: &str) -> Res<Receipt> {
     let probe = load(dir)?;
     let fields = decision_fields(request, &probe.pubkey_hex()).map_err(map)?;
     let r = append_v2(dir, "ledger", &probe, &fields).map_err(map)?;
+    // records a crashed writer left without a checkpoint were set aside before this append: say so, once each
+    for line in &r.set_aside {
+        eprintln!("ledger: {line}");
+    }
     Ok(Receipt {
         index: r.index,
         subject_hash: r.subject_hash,
