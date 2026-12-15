@@ -77,7 +77,7 @@ impl IncrementalLedger {
         self.dir.join("evidence-ledger")
     }
 
-    fn lock(&self) -> Result<std::fs::File, String> {
+    fn lock(&self) -> Result<(std::fs::File, std::fs::File), String> {
         let d = self.ledger_dir();
         std::fs::create_dir_all(&d).map_err(|e| io("create dir", e))?;
         let f = std::fs::OpenOptions::new()
@@ -95,15 +95,36 @@ impl IncrementalLedger {
                 Err(_) => return Err("the ledger is locked by another writer".into()),
             }
         }
-        // a FileStore `.lock` means a verifier or the node has the store open: wait a little, then refuse
+        // the FileStore writer lock: while the node (or anything else) has the store open, wait a little, then refuse;
+        // it is held until this append ends, so no FileStore writer can open the store in the middle of it.
+        // Read and write access: Windows can lock only a handle opened for reading or writing.
+        let store = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(d.join(".lock"))
+            .map_err(|e| io("store lock file", e))?;
         let start = Instant::now();
-        while d.join(".lock").exists() {
-            if start.elapsed() > Duration::from_millis(500) {
-                return Err("the store is open elsewhere (a .lock file exists)".into());
+        loop {
+            match store.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock)
+                    if start.elapsed() < Duration::from_millis(500) =>
+                {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(
+                        "the store is open elsewhere (another writer holds its lock)".into(),
+                    )
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(format!("cannot take the store's lock ({:?})", e.kind()))
+                }
             }
-            std::thread::sleep(Duration::from_millis(5));
         }
-        Ok(f)
+        Ok((f, store))
     }
 
     fn lens(&self) -> (u64, u64) {

@@ -60,6 +60,23 @@ pub struct Receipt {
     pub root: String,
     /// What opening the ledger repaired first (a last line cut off by a crash or a full disk), one line each; usually empty.
     pub repairs: Vec<String>,
+    /// What the append set aside before writing, one line each: records a crashed writer wrote but no checkpoint covers
+    /// (never acknowledged). Empty almost always.
+    pub set_aside: Vec<String>,
+}
+
+/// Set aside the records no checkpoint covers (a writer died between a record line and its checkpoint), so the store again
+/// holds only acknowledged, checkpointed records before this append is written.
+fn set_aside_uncovered(store: &mut FileStore) -> Result<Vec<String>, NodeError> {
+    let covered = match store.any_checkpoints().last() {
+        Some(AnyCheckpoint::V1(c)) => c.size,
+        Some(AnyCheckpoint::V2(c)) => c.size,
+        None => 0,
+    };
+    store
+        .set_aside_records_after(covered)
+        .map(|line| line.into_iter().collect())
+        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))
 }
 
 /// A borrowed signer behind a trait object, usable where a sized signer is expected.
@@ -271,6 +288,7 @@ pub fn append(
         .map_err(|_| NodeError::Invalid("record too large".into()))?;
     let mut store = FileStore::open(&dir.join(sub))
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    let set_aside = set_aside_uncovered(&mut store)?;
     // a v1 checkpoint may not follow a v2 one (a downgrade): refuse BEFORE the record is written, so no record is left without its checkpoint
     if matches!(store.any_checkpoints().last(), Some(AnyCheckpoint::V2(_))) {
         return Err(NodeError::Store(
@@ -306,6 +324,7 @@ pub fn append(
         size: cp.size as u64,
         root: hex::encode(cp.root),
         repairs: store.repairs().to_vec(),
+        set_aside,
     })
 }
 
@@ -329,6 +348,7 @@ pub fn append_v2(
         .map_err(|_| NodeError::Invalid("record too large".into()))?;
     let mut store = FileStore::open(&dir.join(sub))
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    let set_aside = set_aside_uncovered(&mut store)?;
     let mut leaves = Vec::with_capacity(store.len() + 1);
     for i in 0..store.len() {
         leaves.push(leaf_hash(&store.record(i).ok_or_else(|| {
@@ -363,6 +383,7 @@ pub fn append_v2(
         size: cp.size as u64,
         root: hex::encode(cp.root),
         repairs: store.repairs().to_vec(),
+        set_aside,
     })
 }
 
