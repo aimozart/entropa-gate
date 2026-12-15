@@ -1,16 +1,34 @@
 //! NODECORE (a stage record (not published)): the ONE network-free implementation of "validate a request, sign it, append it with a signed checkpoint" and "re-read a ledger and check
 //! every signature". The request parser is strict: a duplicated key is refused in every schema (decision D1, the reviewer 2026-11-16). No network, no KMS, no clock except the default `ts`.
 use entropa_core::anchor::{sign_v2, AnyCheckpoint};
-use entropa_core::merkle::{leaf_hash, root as merkle_root};
-use entropa_core::transparency_log::{decode_record, encode_record, TransparencyLog};
+use entropa_core::merkle::Hash;
+use entropa_core::transparency_log::{decode_record, encode_record, sign_checkpoint};
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_ledger::{
     council_fields, encode_event, evidence_fields, platinum_fields, sign_event, verify_event,
     AgentMeta, ControlCode, CouncilStep, Decision, EventFields, EvidenceRecord, FileStore, Handle,
-    Kind, LabelCode, LedgerStore, PlatinumDecision, Provider, ReasonCode,
+    Kind, LabelCode, LedgerStore, PlatinumDecision, Provider, ReasonCode, WarmWriter,
 };
 use serde_json::Value;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+/// Every FULL_CHECK_EVERY-th append of a process re-reads and re-checks the whole ledger, like the first; the ones between
+/// append to a [`WarmWriter`] when the files are exactly as this process left them.
+pub const FULL_CHECK_EVERY: u32 = 1000;
+
+/// The warm writer of each ledger this process appended to, and how many appends it made since the last full check.
+struct Warm {
+    w: WarmWriter,
+    since_full: u32,
+}
+
+static WARM: Mutex<BTreeMap<PathBuf, Warm>> = Mutex::new(BTreeMap::new());
+
+fn warm_map() -> MutexGuard<'static, BTreeMap<PathBuf, Warm>> {
+    WARM.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// Why a node operation failed. `Display` is the bare message (no prefix): the callers add their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,6 +288,84 @@ pub fn council_event(request: &str, pubkey_hex: &str) -> Result<EventFields, Nod
     council_fields(&step).map_err(|e| NodeError::Invalid(format!("{e:?}")))
 }
 
+/// The writer for one append: the warm one when its files are as this process left them and the full check is not due, else a full
+/// open (which repairs a cut last line and sets aside records no checkpoint covers, both said in the receipt).
+fn writer_for(
+    key: &Path,
+    cached: Option<Warm>,
+) -> Result<(Warm, Vec<String>, Vec<String>), NodeError> {
+    if let Some(mut c) = cached {
+        if c.since_full + 1 < FULL_CHECK_EVERY
+            && c.w
+                .resume()
+                .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
+        {
+            c.since_full += 1;
+            return Ok((c, Vec::new(), Vec::new()));
+        }
+    }
+    let mut store =
+        FileStore::open(key).map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    let set_aside = set_aside_uncovered(&mut store)?;
+    let repairs = store.repairs().to_vec();
+    let w = store
+        .into_warm()
+        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    Ok((Warm { w, since_full: 0 }, repairs, set_aside))
+}
+
+/// Append `record` to the ledger at `key` with the checkpoint `make` signs for (root, size, previous checkpoint); the writer is
+/// kept for the next append only when everything succeeded.
+fn append_record(
+    key: &Path,
+    record: &[u8],
+    subject_hash: &str,
+    make: impl FnOnce(&WarmWriter, Hash, usize) -> Result<AnyCheckpoint, NodeError>,
+) -> Result<Receipt, NodeError> {
+    let mut map = warm_map();
+    let cached = map.remove(key);
+    let (mut warm, repairs, set_aside) = writer_for(key, cached)?;
+    let result = (|| {
+        let root = warm.w.root_with(record);
+        let size = warm.w.len() + 1;
+        let cp = make(&warm.w, root, size)?;
+        let index = warm
+            .w
+            .append(record)
+            .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
+        #[cfg(feature = "faults")]
+        if matches!(cp, AnyCheckpoint::V1(_)) {
+            entropa_ledger::faults::abort_at("after-record");
+        }
+        match &cp {
+            AnyCheckpoint::V1(c) => warm.w.put_checkpoint(c),
+            AnyCheckpoint::V2(c) => warm.w.put_checkpoint_v2(c),
+        }
+        .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
+        #[cfg(feature = "faults")]
+        if matches!(cp, AnyCheckpoint::V1(_)) {
+            entropa_ledger::faults::abort_at("after-checkpoint");
+        }
+        let (size, root) = match &cp {
+            AnyCheckpoint::V1(c) => (c.size, c.root),
+            AnyCheckpoint::V2(c) => (c.size, c.root),
+        };
+        Ok(Receipt {
+            index: index as u64,
+            subject_hash: subject_hash.to_string(),
+            size: size as u64,
+            root: hex::encode(root),
+            repairs,
+            set_aside,
+        })
+    })();
+    warm.w.release();
+    if result.is_ok() {
+        map.insert(key.to_path_buf(), warm);
+    }
+    result
+}
+
 /// Sign the event, append it to the ledger `dir/sub` with a signed checkpoint (signed BEFORE anything is written).
 pub fn append(
     dir: &Path,
@@ -286,46 +382,23 @@ pub fn append(
     .map_err(|e| NodeError::Io(format!("{e:?}")))?;
     let record = encode_record(&payload, Some(label))
         .map_err(|_| NodeError::Invalid("record too large".into()))?;
-    let mut store = FileStore::open(&dir.join(sub))
-        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
-    let set_aside = set_aside_uncovered(&mut store)?;
-    // a v1 checkpoint may not follow a v2 one (a downgrade): refuse BEFORE the record is written, so no record is left without its checkpoint
-    if matches!(store.any_checkpoints().last(), Some(AnyCheckpoint::V2(_))) {
-        return Err(NodeError::Store(
-            StoreStage::Checkpoint,
-            "a v1 checkpoint cannot follow a v2 checkpoint".into(),
-        ));
-    }
-    let mut tlog = TransparencyLog::new();
-    for i in 0..store.len() {
-        tlog.append(
-            &store
-                .record(i)
-                .ok_or_else(|| NodeError::Io("store changed while reading".into()))?,
-        );
-    }
-    tlog.append(&record);
-    let cp = tlog
-        .checkpoint_with(&Dyn(signer), fields.ts)
-        .map_err(|e| NodeError::Io(e.to_string()))?;
-    let index = store
-        .append(&record)
-        .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
-    #[cfg(feature = "faults")]
-    entropa_ledger::faults::abort_at("after-record");
-    store
-        .put_checkpoint(&cp)
-        .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
-    #[cfg(feature = "faults")]
-    entropa_ledger::faults::abort_at("after-checkpoint");
-    Ok(Receipt {
-        index: index as u64,
-        subject_hash: fields.subject_hash.clone(),
-        size: cp.size as u64,
-        root: hex::encode(cp.root),
-        repairs: store.repairs().to_vec(),
-        set_aside,
-    })
+    append_record(
+        &dir.join(sub),
+        &record,
+        &fields.subject_hash,
+        |w, root, size| {
+            // a v1 checkpoint may not follow a v2 one (a downgrade): refuse BEFORE the record is written, so no record is left without its checkpoint
+            if matches!(w.last_checkpoint(), Some(AnyCheckpoint::V2(_))) {
+                return Err(NodeError::Store(
+                    StoreStage::Checkpoint,
+                    "a v1 checkpoint cannot follow a v2 checkpoint".into(),
+                ));
+            }
+            sign_checkpoint(&Dyn(signer), &root, size, fields.ts)
+                .map(AnyCheckpoint::V1)
+                .map_err(|e| NodeError::Io(e.to_string()))
+        },
+    )
 }
 
 /// Like [`append`], but the checkpoint is a v2 checkpoint: a counter that moves by one at every checkpoint (also at the same size), the chain digest of the previous v2 checkpoint
@@ -346,45 +419,28 @@ pub fn append_v2(
     .map_err(|e| NodeError::Io(format!("{e:?}")))?;
     let record = encode_record(&payload, Some(label))
         .map_err(|_| NodeError::Invalid("record too large".into()))?;
-    let mut store = FileStore::open(&dir.join(sub))
-        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
-    let set_aside = set_aside_uncovered(&mut store)?;
-    let mut leaves = Vec::with_capacity(store.len() + 1);
-    for i in 0..store.len() {
-        leaves.push(leaf_hash(&store.record(i).ok_or_else(|| {
-            NodeError::Io("store changed while reading".into())
-        })?));
-    }
-    leaves.push(leaf_hash(&record));
-    let root = merkle_root(&leaves).ok_or_else(|| NodeError::Io("empty tree".into()))?;
-    let (counter, prev, last_time) = match store.any_checkpoints().last() {
-        Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
-        Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
-        None => (1, [0u8; 32], 0),
-    };
-    let cp = sign_v2(
-        &Dyn(signer),
-        counter,
-        &prev,
-        &root,
-        leaves.len(),
-        fields.ts.max(last_time),
+    append_record(
+        &dir.join(sub),
+        &record,
+        &fields.subject_hash,
+        |w, root, size| {
+            let (counter, prev, last_time) = match w.last_checkpoint() {
+                Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
+                Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
+                None => (1, [0u8; 32], 0),
+            };
+            sign_v2(
+                &Dyn(signer),
+                counter,
+                &prev,
+                &root,
+                size,
+                fields.ts.max(last_time),
+            )
+            .map(AnyCheckpoint::V2)
+            .map_err(|e| NodeError::Io(e.to_string()))
+        },
     )
-    .map_err(|e| NodeError::Io(e.to_string()))?;
-    let index = store
-        .append(&record)
-        .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
-    store
-        .put_checkpoint_v2(&cp)
-        .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
-    Ok(Receipt {
-        index: index as u64,
-        subject_hash: fields.subject_hash.clone(),
-        size: cp.size as u64,
-        root: hex::encode(cp.root),
-        repairs: store.repairs().to_vec(),
-        set_aside,
-    })
 }
 
 /// Re-read every record and checkpoint of `dir/sub` under `pubkey_hex`; `accept` says which event kinds the ledger may hold.
@@ -398,6 +454,8 @@ pub fn verify_ledger(
     if !dir.join(sub).is_dir() {
         return Ok("OK records=0 checkpoints=0".to_string());
     }
+    // a verify is a full read, and the next append of this process checks the whole ledger again too
+    warm_map().remove(&dir.join(sub));
     let v = |m: String| Err(NodeError::Verify(m));
     let store = FileStore::open_read_only(&dir.join(sub))
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;

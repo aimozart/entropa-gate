@@ -167,20 +167,8 @@ impl TransparencyLog {
         signer: &S,
         timestamp: u64,
     ) -> Result<Checkpoint, crate::signer::SignError> {
-        let (root, size, digest) = self.checkpoint_parts(timestamp);
-        let signature = signer.try_sign_hex(&digest)?;
-        if !crate::pqc::verify_hex(&signer.pubkey_hex(), &digest, &signature) {
-            return Err(crate::signer::SignError::Backend(
-                "signature does not verify under the signer's public key".into(),
-            ));
-        }
-        Ok(Checkpoint {
-            root,
-            size,
-            timestamp,
-            proposer_pubkey: signer.pubkey_hex(),
-            signature,
-        })
+        let (root, size, _) = self.checkpoint_parts(timestamp);
+        sign_checkpoint(signer, &root, size, timestamp)
     }
 
     /// Build a receipt for `index`, proving it's included under `checkpoint`. `None` if
@@ -221,6 +209,30 @@ impl TransparencyLog {
             })
             .collect()
     }
+}
+
+/// Sign a checkpoint of a tree of `size` leaves with root `root`, for a writer that keeps the tree's root itself instead of a
+/// whole [`TransparencyLog`]. The same digest and checks as [`TransparencyLog::checkpoint_with`].
+pub fn sign_checkpoint<S: crate::signer::CheckpointSigner>(
+    signer: &S,
+    root: &Hash,
+    size: usize,
+    timestamp: u64,
+) -> Result<Checkpoint, crate::signer::SignError> {
+    let digest = checkpoint::checkpoint_digest(root, size, timestamp);
+    let signature = signer.try_sign_hex(&digest)?;
+    if !crate::pqc::verify_hex(&signer.pubkey_hex(), &digest, &signature) {
+        return Err(crate::signer::SignError::Backend(
+            "signature does not verify under the signer's public key".into(),
+        ));
+    }
+    Ok(Checkpoint {
+        root: *root,
+        size,
+        timestamp,
+        proposer_pubkey: signer.pubkey_hex(),
+        signature,
+    })
 }
 
 #[cfg(all(test, feature = "signing"))]
