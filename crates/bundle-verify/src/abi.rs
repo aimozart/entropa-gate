@@ -65,3 +65,66 @@ pub extern "C" fn output_ptr() -> usize {
 pub extern "C" fn output_len() -> usize {
     OUTPUT.with(|o| o.borrow().len())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use entropa_ledger::MAX_BUNDLE_BYTES;
+
+    #[test]
+    fn ab1_a_size_over_the_limit_reserves_nothing_and_verifies_as_too_large() {
+        assert_eq!(
+            input_reserve(MAX_BUNDLE_BYTES + 1),
+            0,
+            "an address for a buffer over the limit"
+        );
+        assert!(
+            INPUT.with(|b| b.borrow().capacity()) <= MAX_BUNDLE_BYTES,
+            "a buffer over the limit was kept"
+        );
+        assert_eq!(verify(), crate::LIMIT);
+    }
+
+    /// Run in a child process (a panic inside an exported function aborts the process, as it traps on the page).
+    #[test]
+    fn ab2_child_any_size_is_answered() {
+        if std::env::var_os("ENTROPA_AB2_CHILD").is_none() {
+            return;
+        }
+        for n in [usize::MAX, usize::MAX / 2, isize::MAX as usize] {
+            assert_eq!(input_reserve(n), 0, "size {n}");
+            assert_eq!(verify(), crate::LIMIT, "size {n}");
+        }
+    }
+
+    #[test]
+    fn ab2_any_size_is_answered_without_stopping_the_module() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "abi::tests::ab2_child_any_size_is_answered",
+                "--test-threads=1",
+            ])
+            .env("ENTROPA_AB2_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "a huge size stopped the module: {}",
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .find(|l| l.contains("panicked") || l.contains("overflow"))
+                .unwrap_or("no message")
+        );
+    }
+
+    #[test]
+    fn ab3_a_size_at_the_limit_still_gets_its_buffer() {
+        assert_ne!(input_reserve(MAX_BUNDLE_BYTES), 0);
+        assert_eq!(INPUT.with(|b| b.borrow().len()), MAX_BUNDLE_BYTES);
+        assert_ne!(input_reserve(10), 0);
+        assert_eq!(INPUT.with(|b| b.borrow().len()), 10);
+        assert_eq!(verify(), crate::INVALID);
+    }
+}
