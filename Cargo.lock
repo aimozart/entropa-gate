@@ -1388,6 +1388,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "tokio",
+ "tower",
  "zeroize",
 ]
 

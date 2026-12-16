@@ -33,6 +33,7 @@ rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 entropa-witnessd = { path = "../witnessd" }
+tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true
