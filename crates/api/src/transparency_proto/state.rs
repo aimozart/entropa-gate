@@ -280,6 +280,11 @@ impl ProtoState {
         // checkpoint or rate-tracking call.
         let submitted_at = now();
 
+        // a partner name goes into storage paths: only a plain slug is accepted, before anything is built from it
+        if !transparency_persistence::is_valid_partner_slug(partner) {
+            return Err("the partner is not a valid slug".to_string());
+        }
+
         // one writer per partner from here until the record is saved and in the tree
         let writer = self
             .writers
