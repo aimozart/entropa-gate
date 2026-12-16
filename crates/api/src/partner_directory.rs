@@ -154,3 +154,64 @@ mod tests {
         assert!(dir.authenticate("wrong-key").await.is_none());
     }
 }
+
+#[cfg(test)]
+mod refresh_tests {
+    //! A failed refresh of the partner list keeps the previous list (no key is rejected because Firestore blinked), and is
+    //! retried only after the TTL (no read per request while it is down).
+    use super::*;
+
+    fn partner(slug: &str, raw_key: &str) -> PartnerRecord {
+        PartnerRecord {
+            slug: slug.to_string(),
+            display_name: slug.to_string(),
+            email: String::new(),
+            api_key_hash: hash_key(raw_key),
+            notes: String::new(),
+        }
+    }
+
+    #[test]
+    fn d1_a_failed_refresh_keeps_the_previous_partners_and_waits_a_ttl() {
+        let before = next_cache(None, Ok(vec![partner("alpha", "k")]), 1_000);
+        let after = next_cache(Some(before), Err(()), 1_040);
+        assert_eq!(after.partners.len(), 1);
+        assert_eq!(after.partners[0].slug, "alpha");
+        assert!(cache_is_fresh(
+            after.refreshed_at_secs,
+            1_041,
+            CACHE_TTL_SECS
+        ));
+    }
+
+    #[test]
+    fn d2_a_successful_refresh_replaces_the_list() {
+        let before = next_cache(None, Ok(vec![partner("alpha", "k")]), 1_000);
+        let after = next_cache(Some(before), Ok(vec![]), 1_040);
+        assert!(
+            after.partners.is_empty(),
+            "a key removed in the registry stops working"
+        );
+    }
+
+    #[test]
+    fn d3_a_failed_first_load_is_empty_and_retried_after_the_ttl() {
+        let c = next_cache(None, Err(()), 1_000);
+        assert!(c.partners.is_empty());
+        assert!(!cache_is_fresh(
+            c.refreshed_at_secs,
+            1_000 + CACHE_TTL_SECS,
+            CACHE_TTL_SECS
+        ));
+    }
+
+    #[test]
+    fn d4_a_registry_answer_that_is_not_a_document_list_is_a_failure_not_an_empty_registry() {
+        assert!(parse_partner_list(&serde_json::json!({"error": {"code": 503}}), true).is_err());
+        assert!(parse_partner_list(&serde_json::json!({}), false).is_err());
+        assert_eq!(
+            parse_partner_list(&serde_json::json!({}), true).map(|v| v.len()),
+            Ok(0)
+        );
+    }
+}
