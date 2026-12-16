@@ -304,8 +304,10 @@ fn s8_both_ledgers_export_a_bundle_with_plain_english_and_no_raw_text() {
 fn early_refusing_server() -> Server {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
+    // every connection gets the 413 (another test's start-up probe may reach this port first: the OS can hand a port that test
+    // just released to this bind); the thread ends with the test process
     std::thread::spawn(move || {
-        if let Ok((mut c, _)) = l.accept() {
+        while let Ok((mut c, _)) = l.accept() {
             let _ = c.write_all(
                 b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
