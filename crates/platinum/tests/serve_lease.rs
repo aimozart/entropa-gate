@@ -78,8 +78,8 @@ fn app(d: &std::path::Path, lease: Arc<Lease>) -> axum::Router {
     router_with_lease(
         d.to_path_buf(),
         Ok(signer(d, Ledger::Decisions)),
-        Ok(signer(d, Ledger::Evidence)),
-        Ok(signer(d, Ledger::Council)),
+        Ok(signer(d, Ledger::Decisions)),
+        Ok(signer(d, Ledger::Decisions)),
         Some(lease),
     )
 }
