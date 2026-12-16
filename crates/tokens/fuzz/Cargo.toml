@@ -1,0 +1,20 @@
+[package]
+name = "entropa-tokens-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+entropa-tokens = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "canon_parse"
+path = "fuzz_targets/canon_parse.rs"
+test = false
+doc = false
