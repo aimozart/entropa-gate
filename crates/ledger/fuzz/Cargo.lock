@@ -485,6 +485,7 @@ name = "entropa-core"
 version = "0.2.0"
 dependencies = [
  "blake3",
+ "entropa-winsec",
  "hex",
  "ml-dsa",
  "serde",
@@ -510,6 +511,7 @@ version = "0.0.0"
 dependencies = [
  "entropa-ledger",
  "libfuzzer-sys",
+ "serde_json",
 ]
 
 [[package]]
@@ -522,6 +524,13 @@ dependencies = [
  "entropa-core",
  "hex",
  "serde_json",
+]
+
+[[package]]
+name = "entropa-winsec"
+version = "0.2.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]
