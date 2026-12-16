@@ -155,6 +155,7 @@ dependencies = [
 name = "entropa-tokens-fuzz"
 version = "0.0.0"
 dependencies = [
+ "entropa-core",
  "entropa-tokens",
  "libfuzzer-sys",
 ]

@@ -10,11 +10,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 entropa-tokens = { path = ".." }
+entropa-core = { path = "../../core" }
 
 [workspace]
 
 [[bin]]
 name = "canon_parse"
 path = "fuzz_targets/canon_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "token_verify"
+path = "fuzz_targets/token_verify.rs"
 test = false
 doc = false
