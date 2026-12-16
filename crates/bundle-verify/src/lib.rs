@@ -14,29 +14,50 @@ pub const LIMIT: i32 = 3;
 /// Any other failure of the verifier (never expected for a bundle).
 pub const OTHER: i32 = 4;
 
-/// The verdict of one bundle: the code and a JSON text (`{"code":..,"reason":"..",counts}`) for the page. Nothing from the input is echoed.
+/// The verdict of one bundle: the code and a JSON text (`{"code":..,"reason":"..",counts,"log_fingerprint":..,"pinned":false}`)
+/// for the page. Nothing from the input is echoed; an accepted bundle names the log key that signed it, which the bundle
+/// itself supplies, so the reader must compare it with the key they expect (or use [`verify_bytes_pinned`]).
 pub fn verify_bytes(bytes: &[u8]) -> (i32, String) {
-    use entropa_ledger::{verify_bundle, LedgerError, MAX_BUNDLE_BYTES};
+    verdict(bytes, None)
+}
+
+/// As [`verify_bytes`], and the bundle must be signed by the log key whose fingerprint is `pin` (16 lower-case hex digits):
+/// another key is code 2, a pin that is not a fingerprint is code 1.
+pub fn verify_bytes_pinned(bytes: &[u8], pin: &[u8]) -> (i32, String) {
+    verdict(bytes, Some(pin))
+}
+
+fn verdict(bytes: &[u8], pin: Option<&[u8]>) -> (i32, String) {
+    use entropa_ledger::{verify_bundle, verify_bundle_pinned, LedgerError, MAX_BUNDLE_BYTES};
     let (code, reason) = if bytes.len() > MAX_BUNDLE_BYTES {
         (LIMIT, "limit")
     } else {
-        match std::str::from_utf8(bytes) {
-            Err(_) => (INVALID, "invalid"),
-            Ok(text) => match verify_bundle(text) {
-                Ok(r) => {
-                    return (
-                        OK,
-                        format!(
-                            "{{\"code\":0,\"reason\":\"ok\",\"records\":{},\"checkpoints\":{},\"receipts\":{},\"consistency\":{},\"witnesses\":{},\"signatures\":{}}}",
-                            r.records, r.checkpoints, r.receipts, r.consistency, r.witnesses, r.signatures
-                        ),
-                    )
-                }
-                Err(LedgerError::Invalid(_)) => (INVALID, "invalid"),
-                Err(LedgerError::Verify(_)) => (VERIFY, "verify"),
-                Err(LedgerError::Limit(_)) => (LIMIT, "limit"),
-                Err(_) => (OTHER, "other"),
-            },
+        let checked = match (std::str::from_utf8(bytes), pin.map(std::str::from_utf8)) {
+            (Err(_), _) | (_, Some(Err(_))) => Err(LedgerError::Invalid(String::new())),
+            (Ok(text), None) => verify_bundle(text),
+            (Ok(text), Some(Ok(pin))) => verify_bundle_pinned(text, pin),
+        };
+        match checked {
+            Ok(r) => {
+                return (
+                    OK,
+                    format!(
+                        "{{\"code\":0,\"reason\":\"ok\",\"records\":{},\"checkpoints\":{},\"receipts\":{},\"consistency\":{},\"witnesses\":{},\"signatures\":{},\"log_fingerprint\":\"{}\",\"pinned\":{}}}",
+                        r.records,
+                        r.checkpoints,
+                        r.receipts,
+                        r.consistency,
+                        r.witnesses,
+                        r.signatures,
+                        r.log_fingerprint,
+                        pin.is_some()
+                    ),
+                )
+            }
+            Err(LedgerError::Invalid(_)) => (INVALID, "invalid"),
+            Err(LedgerError::Verify(_)) => (VERIFY, "verify"),
+            Err(LedgerError::Limit(_)) => (LIMIT, "limit"),
+            Err(_) => (OTHER, "other"),
         }
     };
     (code, format!("{{\"code\":{code},\"reason\":\"{reason}\"}}"))
