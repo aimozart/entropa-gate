@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use crate::admin::crypto::hash_key;
 use crate::admin::model::PartnerRecord;
-use crate::admin::store::list_partners;
+use crate::admin::store::try_list_partners;
 
 /// Whether a cached partner list is still safe to serve without refreshing.
 pub(crate) fn cache_is_fresh(last_refreshed_secs: u64, now_secs: u64, ttl_secs: u64) -> bool {
@@ -24,6 +24,47 @@ pub(crate) fn find_by_raw_key<'a>(
 ) -> Option<&'a PartnerRecord> {
     let target_hash = hash_key(raw_key);
     partners.iter().find(|p| p.api_key_hash == target_hash)
+}
+
+/// A registry list answer: its partners, or Err when it is not a successful document list (an error body must never read
+/// as "no partners", which would reject every key). Firestore answers `{}` for an empty collection.
+pub(crate) fn parse_partner_list(
+    value: &serde_json::Value,
+    status_ok: bool,
+) -> Result<Vec<PartnerRecord>, ()> {
+    if !status_ok || value.get("error").is_some() {
+        return Err(());
+    }
+    let Some(docs) = value.get("documents") else {
+        return Ok(Vec::new());
+    };
+    Ok(docs
+        .as_array()
+        .ok_or(())?
+        .iter()
+        .filter_map(|doc| {
+            let name = doc.get("name")?.as_str()?;
+            let slug = name.rsplit('/').next()?;
+            crate::admin::store::fields_to_partner(slug, doc)
+        })
+        .collect())
+}
+
+/// The cache after a refresh attempt at `now_secs`: the fetched list, or on a failed fetch the previous list kept. Either
+/// way the next attempt waits a TTL, so a registry outage is not a read per request.
+fn next_cache(
+    previous: Option<Cached>,
+    fetched: Result<Vec<PartnerRecord>, ()>,
+    now_secs: u64,
+) -> Cached {
+    let partners = match fetched {
+        Ok(partners) => partners,
+        Err(()) => previous.map(|c| c.partners).unwrap_or_default(),
+    };
+    Cached {
+        partners,
+        refreshed_at_secs: now_secs,
+    }
 }
 
 pub trait PartnerDirectory: Send + Sync {
@@ -74,12 +115,10 @@ impl PartnerDirectory for CachedPartnerDirectory {
             }
         };
         if needs_refresh {
-            let partners = list_partners().await;
+            let fetched = try_list_partners().await;
             let mut guard = self.cache.lock().unwrap();
-            *guard = Some(Cached {
-                partners,
-                refreshed_at_secs: now_secs(),
-            });
+            let previous = guard.take();
+            *guard = Some(next_cache(previous, fetched, now_secs()));
         }
         let guard = self.cache.lock().unwrap();
         let partners = &guard.as_ref()?.partners;

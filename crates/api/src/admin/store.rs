@@ -19,7 +19,7 @@ fn partner_to_fields(p: &PartnerRecord) -> Value {
     })
 }
 
-fn fields_to_partner(slug: &str, doc: &Value) -> Option<PartnerRecord> {
+pub(crate) fn fields_to_partner(slug: &str, doc: &Value) -> Option<PartnerRecord> {
     let f = doc.get("fields")?;
     let get_str = |k: &str| -> String {
         f.get(k)
@@ -37,34 +37,30 @@ fn fields_to_partner(slug: &str, doc: &Value) -> Option<PartnerRecord> {
     })
 }
 
+/// Every partner in the registry, or an empty list when it cannot be read (see [`try_list_partners`] to tell the two
+/// apart).
 pub(crate) async fn list_partners() -> Vec<PartnerRecord> {
+    try_list_partners().await.unwrap_or_default()
+}
+
+/// Every partner in the registry; Err when the registry could not be read (no token, a network error, a non-success
+/// answer or one that is not a document list). With no GCP project configured, the registry is empty.
+pub(crate) async fn try_list_partners() -> Result<Vec<PartnerRecord>, ()> {
     let Some(proj) = project() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let client = reqwest::Client::new();
-    let Some(token) = access_token(&client).await else {
-        return Vec::new();
-    };
+    let token = access_token(&client).await.ok_or(())?;
     let url = format!("{}/{COLLECTION}", base_url(&proj));
-    let Ok(resp) = client.get(&url).bearer_auth(&token).send().await else {
-        return Vec::new();
-    };
-    let Ok(value) = resp.json::<Value>().await else {
-        return Vec::new();
-    };
-    value
-        .get("documents")
-        .and_then(|d| d.as_array())
-        .map(|docs| {
-            docs.iter()
-                .filter_map(|doc| {
-                    let name = doc.get("name")?.as_str()?;
-                    let slug = name.rsplit('/').next()?;
-                    fields_to_partner(slug, doc)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let resp = client
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| ())?;
+    let status_ok = resp.status().is_success();
+    let value = resp.json::<Value>().await.map_err(|_| ())?;
+    crate::partner_directory::parse_partner_list(&value, status_ok)
 }
 
 pub(crate) async fn get_partner(slug: &str) -> Option<PartnerRecord> {
