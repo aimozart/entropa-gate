@@ -55,11 +55,113 @@ impl PartnerLog {
 /// partners is a deliberate simplicity choice at this traffic scale, not a
 /// performance-tuned design -- correct first, matching this project's own standing
 /// practice of proving correctness before optimizing for concurrency nobody's hit yet.
+/// Who may submit over HTTP (`POST /api/tx`): a partner's own API key, and the partner is the key's.
+pub(super) enum PartnerKeys {
+    /// No keys: every submission is refused (local runs and tests that never submit over HTTP).
+    None,
+    /// The Admin CRM's partner registry, cached like the ingest tier's (production).
+    Directory(crate::partner_directory::CachedPartnerDirectory),
+    /// Fixed (key hash, slug) pairs (tests).
+    Fixed(Vec<(String, String)>),
+}
+
+impl PartnerKeys {
+    /// The slug of the partner whose key this is, if any.
+    pub(super) async fn slug_for(&self, raw_key: &str) -> Option<String> {
+        match self {
+            PartnerKeys::None => None,
+            PartnerKeys::Directory(d) => {
+                use crate::partner_directory::PartnerDirectory;
+                d.authenticate(raw_key).await.map(|p| p.slug)
+            }
+            PartnerKeys::Fixed(pairs) => {
+                let h = crate::admin::crypto::hash_key(raw_key);
+                pairs
+                    .iter()
+                    .find(|(kh, _)| crate::secret::secret_eq(kh.as_bytes(), h.as_bytes()))
+                    .map(|(_, slug)| slug.clone())
+            }
+        }
+    }
+}
+
+/// Where records are saved durably before they join a partner's tree.
+pub(super) enum RecordStore {
+    /// Firestore (a deployment with a GCP project).
+    Firestore,
+    /// In memory (local runs and tests); a test can make every save fail.
+    Memory(Mutex<MemoryRecords>),
+}
+
+#[derive(Default)]
+pub(super) struct MemoryRecords {
+    fail: bool,
+    saved: HashMap<String, Vec<usize>>,
+}
+
+impl RecordStore {
+    async fn save(
+        &self,
+        epoch: &str,
+        partner: &str,
+        index: usize,
+        payload: &[u8],
+        ts: u64,
+    ) -> bool {
+        match self {
+            RecordStore::Firestore => {
+                transparency_persistence::save_record(epoch, partner, index, payload, ts).await
+            }
+            RecordStore::Memory(m) => {
+                let mut m = m.lock().unwrap();
+                if m.fail {
+                    return false;
+                }
+                m.saved.entry(partner.to_string()).or_default().push(index);
+                true
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ProtoState {
     pub(super) partners: Arc<Mutex<HashMap<String, PartnerLog>>>,
     pub(super) signer: Arc<Probe>,
     pub(super) epoch: Arc<str>,
+    pub(super) keys: Arc<PartnerKeys>,
+    store: Arc<RecordStore>,
+    /// One writer at a time per partner, from choosing a record's index until it is saved and in the tree.
+    writers: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Queued messages dropped because they can never be recorded, by class.
+    dropped: Arc<Mutex<HashMap<&'static str, u64>>>,
+}
+
+/// The stderr line for a dropped message: its class only, never any part of the message.
+pub(super) fn drop_log_line(class: &str) -> String {
+    format!("transparency: dropped a queued message that can never be recorded (class {class})")
+}
+
+#[derive(serde::Deserialize)]
+struct QueuedMessage {
+    partner: String,
+    payload: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+/// Decode one queued message (the ingest tier's JSON) into (partner, record). The error is the class of a message that can
+/// never be recorded, however often it is redelivered: `message` (not the queued JSON), `partner` (not a plain slug) or
+/// `too_large` (a field over the record limit).
+pub(crate) fn decode_queued(data: &[u8]) -> Result<(String, Vec<u8>), &'static str> {
+    let queued: QueuedMessage = serde_json::from_slice(data).map_err(|_| "message")?;
+    if !transparency_persistence::is_valid_partner_slug(&queued.partner) {
+        return Err("partner");
+    }
+    let record =
+        entropa_core::transparency_log::encode_record(&queued.payload, queued.label.as_deref())
+            .map_err(|_| "too_large")?;
+    Ok((queued.partner, record))
 }
 
 impl ProtoState {
@@ -70,7 +172,54 @@ impl ProtoState {
             partners: Arc::new(Mutex::new(HashMap::new())),
             signer: Arc::new(Probe::spawn()),
             epoch: Arc::from("local"),
+            keys: Arc::new(PartnerKeys::None),
+            store: Arc::new(RecordStore::Memory(Mutex::new(MemoryRecords::default()))),
+            writers: Arc::new(Mutex::new(HashMap::new())),
+            dropped: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Count and log one queued message dropped because it can never be recorded (`class` only, never the message).
+    pub(crate) fn record_drop(&self, class: &'static str) {
+        *self.dropped.lock().unwrap().entry(class).or_insert(0) += 1;
+        eprintln!("{}", drop_log_line(class));
+    }
+
+    /// How many queued messages of this class were dropped because they can never be recorded.
+    pub fn dropped_messages(&self, class: &str) -> u64 {
+        self.dropped
+            .lock()
+            .unwrap()
+            .get(class)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// For tests of an in-memory state: make every later save fail (`true`) or succeed again (`false`).
+    pub fn fail_saves(&self, fail: bool) {
+        if let RecordStore::Memory(m) = &*self.store {
+            m.lock().unwrap().fail = fail;
+        }
+    }
+
+    /// For tests of an in-memory state: how many records were saved for `partner`.
+    pub fn saved_records(&self, partner: &str) -> usize {
+        match &*self.store {
+            RecordStore::Memory(m) => m.lock().unwrap().saved.get(partner).map_or(0, Vec::len),
+            RecordStore::Firestore => 0,
+        }
+    }
+
+    /// Like [`ProtoState::new`], but `POST /api/tx` takes these (raw key, partner slug) pairs. For tests.
+    pub fn with_partner_keys(pairs: &[(&str, &str)]) -> Self {
+        let mut s = Self::new();
+        s.keys = Arc::new(PartnerKeys::Fixed(
+            pairs
+                .iter()
+                .map(|(k, slug)| (crate::admin::crypto::hash_key(k), (*slug).to_string()))
+                .collect(),
+        ));
+        s
     }
 
     /// Resume from Firestore: for every partner in the existing Admin CRM registry
@@ -117,6 +266,16 @@ impl ProtoState {
             partners: Arc::new(Mutex::new(partners)),
             signer,
             epoch: Arc::from(epoch),
+            keys: Arc::new(PartnerKeys::Directory(
+                crate::partner_directory::CachedPartnerDirectory::default(),
+            )),
+            store: Arc::new(if crate::persistence::project().is_some() {
+                RecordStore::Firestore
+            } else {
+                RecordStore::Memory(Mutex::new(MemoryRecords::default()))
+            }),
+            writers: Arc::new(Mutex::new(HashMap::new())),
+            dropped: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -168,28 +327,38 @@ impl ProtoState {
         // checkpoint or rate-tracking call.
         let submitted_at = now();
 
-        let index = {
+        // a partner name goes into storage paths: only a plain slug is accepted, before anything is built from it
+        if !transparency_persistence::is_valid_partner_slug(partner) {
+            return Err("the partner is not a valid slug".to_string());
+        }
+
+        // one writer per partner from here until the record is saved and in the tree
+        let writer = self
+            .writers
+            .lock()
+            .unwrap()
+            .entry(partner.to_string())
+            .or_default()
+            .clone();
+        let _writing = writer.lock().await;
+
+        // the record is saved durably FIRST; only a saved record joins the tree and its checkpoint
+        let index = self.len(partner);
+        if !self
+            .store
+            .save(&self.epoch, partner, index, payload, submitted_at)
+            .await
+        {
+            return Err("could not durably persist this submission".to_string());
+        }
+        {
             let mut partners = self.partners.lock().unwrap();
             let entry = partners
                 .entry(partner.to_string())
                 .or_insert_with(PartnerLog::new);
-            let index = entry.log.append(payload);
+            let appended = entry.log.append(payload);
             entry.submitted_at.push(submitted_at);
-            index
-        };
-
-        if crate::persistence::project().is_some() {
-            let persisted = transparency_persistence::save_record(
-                &self.epoch,
-                partner,
-                index,
-                payload,
-                submitted_at,
-            )
-            .await;
-            if !persisted {
-                return Err("could not durably persist this submission".to_string());
-            }
+            debug_assert_eq!(appended, index);
         }
 
         let crossing = {

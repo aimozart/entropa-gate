@@ -53,6 +53,15 @@ fn build_raw_email(from: &str, to: &str, subject: &str, body: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(message.as_bytes())
 }
 
+/// [`build_raw_email`], but refused (None) when the sender, recipient or subject holds a control character: a CR or LF
+/// there would end the header line and let the rest of the value add headers (a Bcc, say) to the message.
+fn build_checked_email(from: &str, to: &str, subject: &str, body: &str) -> Option<String> {
+    [from, to, subject]
+        .iter()
+        .all(|v| !v.chars().any(char::is_control))
+        .then(|| build_raw_email(from, to, subject, body))
+}
+
 const SENDER: &str = "aimozart@entropa.space";
 const SEND_SCOPE: &str = "https://www.googleapis.com/auth/gmail.send";
 const TOKEN_TTL_SECS: u64 = 3600;
@@ -124,6 +133,10 @@ async fn delegated_access_token(
 /// fails -- callers treat email delivery as best-effort, never blocking the
 /// underlying action (a login-code request, a support message) on it.
 pub async fn send_email(to: &str, subject: &str, body: &str) -> bool {
+    let Some(raw) = build_checked_email(SENDER, to, subject, body) else {
+        eprintln!("gmail: refused a message whose recipient or subject holds a control character");
+        return false;
+    };
     let Ok(sa_key_json) = std::env::var("ENTROPA_GMAIL_SA_KEY") else {
         eprintln!("gmail: ENTROPA_GMAIL_SA_KEY is unset, cannot send");
         return false;
@@ -132,7 +145,6 @@ pub async fn send_email(to: &str, subject: &str, body: &str) -> bool {
         eprintln!("gmail: failed to obtain a delegated access token");
         return false;
     };
-    let raw = build_raw_email(SENDER, to, subject, body);
     let client = reqwest::Client::new();
     let resp = client
         .post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send")
@@ -454,5 +466,56 @@ mod build_raw_email_tests {
         assert!(!raw.contains('='));
         assert!(!raw.contains('+'));
         assert!(!raw.contains('/'));
+    }
+}
+
+#[cfg(test)]
+mod header_injection_tests {
+    use super::*;
+
+    #[test]
+    fn h1_a_cr_or_lf_in_the_subject_or_a_header_address_is_refused() {
+        for bad in [
+            "Hi\r\nBcc: someone@example.com",
+            "Hi\nBcc: x@example.com",
+            "Hi\rX",
+            "Hi\u{0}X",
+            "Hé\nBcc: x@example.com",
+        ] {
+            assert!(
+                build_checked_email("a@example.com", "b@example.com", bad, "body").is_none(),
+                "{bad:?}"
+            );
+            assert!(
+                build_checked_email("a@example.com", bad, "Subject", "body").is_none(),
+                "{bad:?}"
+            );
+            assert!(
+                build_checked_email(bad, "b@example.com", "Subject", "body").is_none(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn h2_a_clean_message_is_built_exactly_as_before() {
+        let checked = build_checked_email(
+            "a@example.com",
+            "b@example.com",
+            "Your code — 1",
+            "line 1\r\nline 2",
+        );
+        assert_eq!(
+            checked.as_deref(),
+            Some(
+                build_raw_email(
+                    "a@example.com",
+                    "b@example.com",
+                    "Your code — 1",
+                    "line 1\r\nline 2"
+                )
+                .as_str()
+            )
+        );
     }
 }

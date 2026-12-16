@@ -156,6 +156,12 @@ async fn submit<P: Publisher + 'static, D: PartnerDirectory + 'static>(
         Ok(json) => json,
         Err(rejection) => return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response(),
     };
+    // refuse here what the sequencer could never record, rather than queue it
+    if let Err(e) =
+        entropa_core::transparency_log::encode_record(&req.payload, req.label.as_deref())
+    {
+        return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response();
+    }
     let submitted_at_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -185,11 +191,15 @@ async fn submit<P: Publisher + 'static, D: PartnerDirectory + 'static>(
             }),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("could not queue submission: {e}"),
-        )
-            .into_response(),
+        Err(e) => {
+            // the cause goes to the log, never to the caller
+            eprintln!("ingest: could not queue a submission: {e}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "could not queue submission, try again later",
+            )
+                .into_response()
+        }
     }
 }
 
@@ -538,5 +548,46 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(60)).await;
         }
         assert_eq!(publisher_ref.published.lock().unwrap().len(), 20);
+    }
+
+    // ---- a submission the sequencer could never record is refused here, never queued ----
+
+    #[tokio::test]
+    async fn q1_a_payload_or_label_over_the_record_field_limit_is_refused_with_413_and_never_published(
+    ) {
+        let over = "x".repeat(entropa_core::transparency_log::MAX_FIELD_BYTES + 1);
+        let publisher = FakePublisher::default();
+        let state = state_with(publisher, vec![test_partner()]);
+        for body in [
+            serde_json::json!({ "payload": over }).to_string(),
+            serde_json::json!({ "payload": "ok", "label": over }).to_string(),
+        ] {
+            let resp = router(state.clone())
+                .oneshot(authed_request(&body))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        assert!(state.publisher.published.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn e1_a_publisher_failure_answers_a_fixed_text_that_names_no_internal_error() {
+        let publisher = FakePublisher {
+            always_fail: true,
+            ..Default::default()
+        };
+        let state = state_with(publisher, vec![test_partner()]);
+        let resp = router(state)
+            .oneshot(authed_request(r#"{"payload":"doomed"}"#))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!text.contains("fake publisher"), "{text}");
+        assert_eq!(text, "could not queue submission, try again later");
     }
 }

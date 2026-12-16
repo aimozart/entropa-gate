@@ -22,11 +22,23 @@ use crate::persistence::{access_token, base_url, project};
 /// tree." `partner` (the partner's slug) scopes every record under its own
 /// subcollection, so deleting one partner's tree entirely (the account-cancellation
 /// wipe) never touches any other partner's data or proofs.
-fn partner_records_path(project: &str, epoch: &str, partner: &str) -> String {
-    format!(
-        "{}/transparency_log/{epoch}/partners/{partner}/records",
-        base_url(project)
-    )
+/// True for a plain partner slug: [a-z0-9-], 1 to 128 characters (what the admin registry's slugify makes). Anything else
+/// (a slash, query or fragment characters, percent escapes, dots, spaces) could change the storage path or URL it goes into.
+pub fn is_valid_partner_slug(partner: &str) -> bool {
+    (1..=128).contains(&partner.len())
+        && partner
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The partner's records collection; None for a partner name that is not a plain slug (no path is ever built from it).
+fn partner_records_path(project: &str, epoch: &str, partner: &str) -> Option<String> {
+    is_valid_partner_slug(partner).then(|| {
+        format!(
+            "{}/transparency_log/{epoch}/partners/{partner}/records",
+            base_url(project)
+        )
+    })
 }
 
 /// Persist one record, with a few retries on transient failure — the write IS the
@@ -46,6 +58,9 @@ pub async fn save_record(
     let Some(project) = project() else {
         return false;
     };
+    let Some(path) = partner_records_path(&project, epoch, partner) else {
+        return false;
+    };
     let client = reqwest::Client::new();
 
     const MAX_ATTEMPTS: u32 = 3;
@@ -53,7 +68,7 @@ pub async fn save_record(
         let Some(token) = access_token(&client).await else {
             continue;
         };
-        let url = format!("{}/{index}", partner_records_path(&project, epoch, partner));
+        let url = format!("{path}/{index}");
         let body = serde_json::json!({
             "fields": {
                 "index": { "integerValue": index.to_string() },
@@ -145,6 +160,9 @@ pub async fn load_all_records(epoch: &str, partner: &str) -> Vec<(Vec<u8>, u64)>
     let Some(project) = project() else {
         return Vec::new();
     };
+    let Some(path) = partner_records_path(&project, epoch, partner) else {
+        return Vec::new();
+    };
     let client = reqwest::Client::new();
     let Some(token) = access_token(&client).await else {
         return Vec::new();
@@ -160,10 +178,7 @@ pub async fn load_all_records(epoch: &str, partner: &str) -> Vec<(Vec<u8>, u64)>
         // persisted data existing. Ordering by an explicit `index` field (same
         // pattern `persistence/blocks.rs` already uses) is what Firestore actually
         // supports.
-        let mut url = format!(
-            "{}?pageSize=300&orderBy=index",
-            partner_records_path(&project, epoch, partner)
-        );
+        let mut url = format!("{path}?pageSize=300&orderBy=index");
         if let Some(pt) = &page_token {
             url.push_str(&format!("&pageToken={pt}"));
         }
@@ -228,6 +243,9 @@ pub async fn delete_all_records(epoch: &str, partner: &str) -> bool {
     let Some(project) = project() else {
         return false;
     };
+    let Some(path) = partner_records_path(&project, epoch, partner) else {
+        return false;
+    };
     let client = reqwest::Client::new();
     let mut all_ok = true;
     let mut page_token: Option<String> = None;
@@ -235,10 +253,7 @@ pub async fn delete_all_records(epoch: &str, partner: &str) -> bool {
         let Some(token) = access_token(&client).await else {
             return false;
         };
-        let mut url = format!(
-            "{}?pageSize=300&orderBy=index",
-            partner_records_path(&project, epoch, partner)
-        );
+        let mut url = format!("{path}?pageSize=300&orderBy=index");
         if let Some(pt) = &page_token {
             url.push_str(&format!("&pageToken={pt}"));
         }

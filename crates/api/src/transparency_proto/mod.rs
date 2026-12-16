@@ -19,4 +19,5 @@ mod rate_tier;
 mod state;
 
 pub use handlers::router;
+pub(crate) use state::decode_queued;
 pub use state::ProtoState;

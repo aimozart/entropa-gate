@@ -20,6 +20,40 @@ pub trait Subscriber: Send + Sync {
     ) -> impl std::future::Future<Output = Result<(), String>> + Send;
 }
 
+/// Decodes a Pub/Sub pull response into its messages, and the ack ids of messages whose data is not base64 (set aside, so
+/// one bad message never fails the rest of the batch).
+fn decode_pull_response(body: &[u8]) -> Result<(Vec<PulledMessage>, Vec<String>), String> {
+    #[derive(serde::Deserialize)]
+    struct PulledEnvelope {
+        #[serde(rename = "ackId")]
+        ack_id: String,
+        message: PubSubMessage,
+    }
+    #[derive(serde::Deserialize)]
+    struct PubSubMessage {
+        data: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct PullResponse {
+        #[serde(rename = "receivedMessages", default)]
+        received_messages: Vec<PulledEnvelope>,
+    }
+    use base64::Engine;
+    let parsed: PullResponse = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    let mut messages = Vec::new();
+    let mut undecodable = Vec::new();
+    for env in parsed.received_messages {
+        match base64::engine::general_purpose::STANDARD.decode(&env.message.data) {
+            Ok(data) => messages.push(PulledMessage {
+                ack_id: env.ack_id,
+                data,
+            }),
+            Err(_) => undecodable.push(env.ack_id),
+        }
+    }
+    Ok((messages, undecodable))
+}
+
 /// Real Pub/Sub subscriber, REST-based — same auth pattern as
 /// `pubsub::PubSubPublisher`. Not independently unit-tested (real network
 /// I/O), same posture as `persistence.rs`'s async functions.
@@ -50,36 +84,16 @@ impl Subscriber for PubSubSubscriber {
         if !resp.status().is_success() {
             return Err(format!("pull failed: HTTP {}", resp.status()));
         }
-        #[derive(serde::Deserialize)]
-        struct PulledEnvelope {
-            #[serde(rename = "ackId")]
-            ack_id: String,
-            message: PubSubMessage,
+        let body = resp.bytes().await.map_err(|e| e.to_string())?;
+        let (messages, undecodable) = decode_pull_response(&body)?;
+        if !undecodable.is_empty() {
+            // a message that is not base64 can never be recorded: acknowledge it rather than have it redelivered forever
+            for _ in &undecodable {
+                eprintln!("transparency: dropped a queued message that can never be recorded (class base64)");
+            }
+            self.ack(&undecodable).await?;
         }
-        #[derive(serde::Deserialize)]
-        struct PubSubMessage {
-            data: String,
-        }
-        #[derive(serde::Deserialize)]
-        struct PullResponse {
-            #[serde(rename = "receivedMessages", default)]
-            received_messages: Vec<PulledEnvelope>,
-        }
-        let parsed: PullResponse = resp.json().await.map_err(|e| e.to_string())?;
-        parsed
-            .received_messages
-            .into_iter()
-            .map(|env| {
-                use base64::Engine;
-                base64::engine::general_purpose::STANDARD
-                    .decode(&env.message.data)
-                    .map(|data| PulledMessage {
-                        ack_id: env.ack_id,
-                        data,
-                    })
-                    .map_err(|e| e.to_string())
-            })
-            .collect()
+        Ok(messages)
     }
 
     async fn ack(&self, ack_ids: &[String]) -> Result<(), String> {
@@ -175,5 +189,46 @@ mod tests {
             *s.acked.lock().unwrap(),
             vec!["x".to_string(), "y".to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    //! One message whose data is not base64 does not fail the whole pulled batch.
+    use super::*;
+
+    fn response(datas: &[(&str, &str)]) -> Vec<u8> {
+        serde_json::json!({
+            "receivedMessages": datas
+                .iter()
+                .map(|(ack, data)| serde_json::json!({ "ackId": ack, "message": { "data": data } }))
+                .collect::<Vec<_>>()
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn b1_a_bad_message_is_set_aside_and_the_rest_of_the_batch_is_kept() {
+        use base64::Engine;
+        let good = base64::engine::general_purpose::STANDARD.encode(b"{}");
+        let body = response(&[("a1", &good), ("a2", "!!not base64!!"), ("a3", &good)]);
+        let (messages, undecodable) = decode_pull_response(&body).unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| m.ack_id.as_str())
+                .collect::<Vec<_>>(),
+            ["a1", "a3"]
+        );
+        assert_eq!(messages[0].data, b"{}");
+        assert_eq!(undecodable, ["a2"]);
+    }
+
+    #[test]
+    fn b2_an_empty_or_broken_response() {
+        let (m, u) = decode_pull_response(b"{}").unwrap();
+        assert!(m.is_empty() && u.is_empty());
+        assert!(decode_pull_response(b"not json").is_err());
     }
 }
