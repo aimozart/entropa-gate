@@ -177,3 +177,44 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod batch_tests {
+    //! One message whose data is not base64 does not fail the whole pulled batch.
+    use super::*;
+
+    fn response(datas: &[(&str, &str)]) -> Vec<u8> {
+        serde_json::json!({
+            "receivedMessages": datas
+                .iter()
+                .map(|(ack, data)| serde_json::json!({ "ackId": ack, "message": { "data": data } }))
+                .collect::<Vec<_>>()
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn b1_a_bad_message_is_set_aside_and_the_rest_of_the_batch_is_kept() {
+        use base64::Engine;
+        let good = base64::engine::general_purpose::STANDARD.encode(b"{}");
+        let body = response(&[("a1", &good), ("a2", "!!not base64!!"), ("a3", &good)]);
+        let (messages, undecodable) = decode_pull_response(&body).unwrap();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| m.ack_id.as_str())
+                .collect::<Vec<_>>(),
+            ["a1", "a3"]
+        );
+        assert_eq!(messages[0].data, b"{}");
+        assert_eq!(undecodable, ["a2"]);
+    }
+
+    #[test]
+    fn b2_an_empty_or_broken_response() {
+        let (m, u) = decode_pull_response(b"{}").unwrap();
+        assert!(m.is_empty() && u.is_empty());
+        assert!(decode_pull_response(b"not json").is_err());
+    }
+}
