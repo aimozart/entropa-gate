@@ -18,6 +18,7 @@ use entropa_ledger::{decode_event, plain_english, EventFields, FileStore, Kind, 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+pub mod lease;
 pub mod serve;
 mod witnesses;
 pub use witnesses::{kept_statements, sync_witnesses};
