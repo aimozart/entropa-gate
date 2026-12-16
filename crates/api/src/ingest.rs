@@ -191,11 +191,15 @@ async fn submit<P: Publisher + 'static, D: PartnerDirectory + 'static>(
             }),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("could not queue submission: {e}"),
-        )
-            .into_response(),
+        Err(e) => {
+            // the cause goes to the log, never to the caller
+            eprintln!("ingest: could not queue a submission: {e}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "could not queue submission, try again later",
+            )
+                .into_response()
+        }
     }
 }
 
