@@ -21,6 +21,9 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
     if args.first().map(String::as_str) == Some("licence") {
         return licence_cmd(args, out, err);
     }
+    if args.first().map(String::as_str) == Some("pack") {
+        return crate::pack_cmd::run(args, out, err);
+    }
     if matches!(args.first().map(String::as_str), Some("check" | "anchor")) {
         return crate::check::run(args, out, err);
     }

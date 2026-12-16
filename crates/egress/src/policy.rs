@@ -1,7 +1,7 @@
 //! The rule language: a closed, total, hashed policy document. No scripting, no client patterns, no includes, no network fetch. An invalid or
 //! unverifiable policy is fail closed (F3).
 use crate::detect::{Det, DetectCfg, Term};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -218,6 +218,25 @@ struct RawTier {
     detector: Option<RawPin>,
     #[serde(default)]
     output_guard: bool,
+    /// Any value that is present, `null` included, is `Some`: only a 64 hex string is accepted later.
+    #[serde(default, deserialize_with = "present")]
+    detector_pack: Option<Value>,
+}
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+/// A detector pack pin: the sha256 of the pack's signed manifest, 64 lowercase hex.
+fn pack_pin_of(v: &Value) -> Result<String, PolicyError> {
+    match v.as_str() {
+        Some(s)
+            if s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+        {
+            Ok(s.to_string())
+        }
+        _ => bad("detector_pack"),
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -411,6 +430,7 @@ pub struct Policy {
     engines: BTreeMap<Tier, Engine>,
     names: Vec<String>,
     pins: BTreeMap<Tier, DetectorPin>,
+    packs: BTreeMap<Tier, String>,
     canaries: Vec<String>,
     output_guards: BTreeMap<Tier, bool>,
     cfg: DetectCfg,
@@ -496,6 +516,7 @@ impl Policy {
         let mut egress = BTreeMap::new();
         let mut engines = BTreeMap::new();
         let mut pins = BTreeMap::new();
+        let mut packs = BTreeMap::new();
         let mut output_guards = BTreeMap::new();
         for (k, t) in &raw.tiers {
             let Ok(tier) = k.parse::<Tier>() else {
@@ -513,6 +534,13 @@ impl Policy {
             }
             if let Some(p) = &t.detector {
                 pins.insert(tier, pin_of(p)?);
+            }
+            if let Some(v) = &t.detector_pack {
+                // a pack runs a model: the policy must pin that model too
+                if t.detector.is_none() {
+                    return bad("detector_pack without detector");
+                }
+                packs.insert(tier, pack_pin_of(v)?);
             }
             output_guards.insert(tier, t.output_guard);
         }
@@ -572,6 +600,7 @@ impl Policy {
             engines,
             names,
             pins,
+            packs,
             canaries,
             output_guards,
             cfg,
@@ -624,6 +653,10 @@ impl Policy {
     /// The pinned detector model of a tier, if the signed policy names one.
     pub fn detector_pin(&self, tier: Tier) -> Option<&DetectorPin> {
         self.pins.get(&tier)
+    }
+    /// The pinned detector pack of a tier (the sha256 of its signed manifest), if the signed policy names one.
+    pub fn detector_pack(&self, tier: Tier) -> Option<&str> {
+        self.packs.get(&tier).map(String::as_str)
     }
     /// The detector configuration.
     pub fn detect_cfg(&self) -> &DetectCfg {

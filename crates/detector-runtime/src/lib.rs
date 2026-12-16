@@ -402,6 +402,29 @@ impl SupervisedDetector {
     ) -> Result<SupervisedDetector, &'static str> {
         SupervisedDetector::make(cfg, model_path, pin, Some(program_sha256))
     }
+    /// The detector of a verified pack: its first stage's model, which must be the model the policy pins, and its child program,
+    /// pinned to the program hash of the signed manifest.
+    pub fn from_pack(
+        mut cfg: Config,
+        pack: &entropa_pack::Pack,
+        pin: &DetectorPin,
+    ) -> Result<SupervisedDetector, &'static str> {
+        let model = pack
+            .chain
+            .first()
+            .and_then(|s| pack.components.iter().find(|c| c.id == s.component))
+            .ok_or("pack_no_stage")?;
+        if model.sha256 != pin.sha256 {
+            return Err("pack_model_unpinned");
+        }
+        cfg.program = pack.dir.join(&pack.program);
+        SupervisedDetector::make(
+            cfg,
+            &pack.dir.join(&model.file),
+            pin,
+            Some(&pack.program_sha256),
+        )
+    }
     fn make(
         mut cfg: Config,
         model_path: &Path,
