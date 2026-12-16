@@ -1,15 +1,22 @@
 //! Key loading: the key file is opened once without following a link, checked on the open file (a regular file, owner-only
 //! mode), and a running server loads its keys once at start. Unix only. Synthetic keys only.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[cfg(unix)]
 use entropa_platinum::{init, load_probe_for, Ledger};
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::net::TcpStream;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 fn node(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -21,6 +28,7 @@ fn node(tag: &str) -> PathBuf {
 }
 
 /// Load the decisions key in a thread; None if it did not answer within 5 seconds (a load that blocks).
+#[cfg(unix)]
 fn load_within(dir: &Path) -> Option<bool> {
     let d = dir.to_path_buf();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -30,7 +38,9 @@ fn load_within(dir: &Path) -> Option<bool> {
     rx.recv_timeout(Duration::from_secs(5)).ok()
 }
 
+#[cfg(unix)]
 #[test]
+#[cfg(unix)]
 fn k1_a_key_path_that_is_a_link_is_refused_even_to_an_owner_only_file() {
     let d = node("k1");
     let key = d.join("decisions.key");
@@ -44,7 +54,9 @@ fn k1_a_key_path_that_is_a_link_is_refused_even_to_an_owner_only_file() {
     assert_eq!(load_within(&d), Some(false), "a linked key file was loaded");
 }
 
+#[cfg(unix)]
 #[test]
+#[cfg(unix)]
 fn k2_a_key_path_that_is_not_a_regular_file_is_refused_without_blocking() {
     let d = node("k2");
     let key = d.join("decisions.key");
@@ -62,7 +74,9 @@ fn k2_a_key_path_that_is_not_a_regular_file_is_refused_without_blocking() {
     );
 }
 
+#[cfg(unix)]
 #[test]
+#[cfg(unix)]
 fn k3_a_regular_owner_only_key_still_loads_and_a_group_readable_one_does_not() {
     let d = node("k3");
     assert_eq!(load_within(&d), Some(true));
@@ -74,7 +88,9 @@ fn k3_a_regular_owner_only_key_still_loads_and_a_group_readable_one_does_not() {
     assert_eq!(load_within(&d), Some(false));
 }
 
+#[cfg(unix)]
 struct Server(Child);
+#[cfg(unix)]
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -82,6 +98,7 @@ impl Drop for Server {
     }
 }
 
+#[cfg(unix)]
 fn http(port: u16, method: &str, path: &str, body: &str) -> Option<(u16, String)> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
@@ -101,9 +118,12 @@ fn http(port: u16, method: &str, path: &str, body: &str) -> Option<(u16, String)
     Some((code, body))
 }
 
+#[cfg(unix)]
 const REQ: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"a","run_id":"run-1","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
 
+#[cfg(unix)]
 #[test]
+#[cfg(unix)]
 fn k4_a_running_server_keeps_the_key_it_loaded_at_start() {
     let d = node("k4");
     let mut started = None;
