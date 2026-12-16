@@ -479,6 +479,13 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         report.records += 1;
         raw.push(bytes);
     }
+    // every record the signed head covers must be here: each receipt proves only its own record, so records taken off
+    // the end (or all of them) would otherwise leave a bundle that verifies with fewer records
+    if raw.len() != head.size {
+        return Err(verify_err(
+            "the bundle does not hold every record its head covers",
+        ));
+    }
     // receipts
     let receipts = array(&top["receipts"])?;
     if receipts.len() != raw.len() {
