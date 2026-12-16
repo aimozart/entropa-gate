@@ -88,6 +88,11 @@ impl Lease {
         }
     }
 
+    /// The id this process holds the lease under.
+    pub fn holder(&self) -> &str {
+        &self.holder
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
         self.held
             .lock()

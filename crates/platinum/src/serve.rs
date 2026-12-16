@@ -1,7 +1,8 @@
 //! The serverless ingest: the same operations over HTTP, for Cloud Run (one instance, one writer).
 //! Access control is the platform's (private service, caller identity); the body is never echoed.
 
-use crate::lease::Lease;
+use crate::lease::{Lease, LeaseConfig, SystemClock};
+use crate::lease_gcs::GcsStore;
 use crate::{
     export_built, shared_signer_for, snapshot, sync_witnesses_from_env, verify_council_with,
     verify_evidence_with, verify_with, write_checked, Ledger, SharedSigner, WriteError,
@@ -302,6 +303,46 @@ pub fn router_with_lease(
         }))
 }
 
+/// The writer lease's object in the bucket, and how long a lease lasts and how much must be left to write.
+pub const LEASE_OBJECT: &str = "ledger/writer-lease";
+/// Lease timing: 30 s from the last renewal, writes stop with 10 s left; renewed every 10 s.
+pub const LEASE: LeaseConfig = LeaseConfig {
+    ttl: 30,
+    margin: 10,
+};
+const LEASE_TICK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The writer lease from the settings: PLATINUM_LEASE_BUCKET unset or empty means none (one machine, where the operating
+/// system's lock is enough); otherwise a lease on that bucket under a fresh random holder id, not yet held.
+pub fn lease_from_vars(get: impl Fn(&str) -> Option<String>) -> Result<Option<Arc<Lease>>, String> {
+    let Some(bucket) = get("PLATINUM_LEASE_BUCKET")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(None);
+    };
+    let store = GcsStore::new(&bucket)?;
+    let mut id = [0u8; 16];
+    getrandom::getrandom(&mut id).map_err(|_| "no random holder id".to_string())?;
+    Ok(Some(Arc::new(Lease::new(
+        Arc::new(store),
+        Arc::new(SystemClock),
+        LEASE_OBJECT,
+        &hex::encode(id),
+        LEASE,
+    ))))
+}
+
+/// Keep the lease: take it when free, renew it while held, on a thread of its own (the store calls block).
+fn keep_lease(lease: Arc<Lease>) {
+    std::thread::spawn(move || loop {
+        if let Err(e) = lease.tick() {
+            eprintln!("writer lease: {e}");
+        }
+        std::thread::sleep(LEASE_TICK);
+    });
+}
+
 /// Serve until the process is stopped. A stale `.lock` left by a crashed instance is cleared first:
 /// the service runs with one instance, so no other writer exists.
 pub fn run(dir: PathBuf) -> Result<(), String> {
@@ -312,11 +353,16 @@ pub fn run(dir: PathBuf) -> Result<(), String> {
     // loopback unless told otherwise: the deploy script sets BIND=0.0.0.0 itself
     let bind = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
     let limits = Limits::from_env();
-    let app = router_with(
+    let lease = lease_from_vars(|k| std::env::var(k).ok())?;
+    if let Some(l) = &lease {
+        keep_lease(l.clone());
+    }
+    let app = router_with_lease(
         dir.clone(),
         shared_signer_for(&dir, Ledger::Decisions),
         shared_signer_for(&dir, Ledger::Evidence),
         shared_signer_for(&dir, Ledger::Council),
+        lease,
     )
     .layer(RequestBodyTimeoutLayer::new(limits.body));
     let rt = tokio::runtime::Builder::new_multi_thread()
