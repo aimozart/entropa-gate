@@ -167,3 +167,41 @@ pub(crate) async fn contact(
             .into_response()
     }
 }
+
+#[cfg(test)]
+mod login_timing_tests {
+    //! The login request's answer never waits on the account lookup, the code save or the email, so its timing and body
+    //! are the same for a known and an unknown email.
+    use super::*;
+
+    #[tokio::test]
+    async fn t1_the_answer_does_not_wait_for_the_work() {
+        let started = std::time::Instant::now();
+        let answer = answer_then_run(std::future::pending::<()>()).await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(answer.0, login_request_answer().0);
+    }
+
+    #[tokio::test]
+    async fn t2_the_work_still_runs_after_the_answer() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = answer_then_run(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = tx.send(());
+        })
+        .await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+            .await
+            .expect("the work ran")
+            .unwrap();
+    }
+
+    #[test]
+    fn t3_the_answer_names_no_outcome() {
+        let body = login_request_answer().0.to_string();
+        assert!(
+            body.contains("If that email has an Entropa account"),
+            "{body}"
+        );
+    }
+}
