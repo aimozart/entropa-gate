@@ -53,9 +53,8 @@ struct QueuedMessage {
 }
 
 /// Pure: does the request's token match the configured push secret? `None`
-/// (push not configured at all) always rejects -- there is no "open" default
-/// the way `/api/tx`'s bearer auth has for local/dev convenience, since a
-/// misconfigured push endpoint would let anyone forge submissions into a
+/// (push not configured at all) always rejects -- there is no "open" default,
+/// since a misconfigured push endpoint would let anyone forge submissions into a
 /// customer's tree.
 pub(super) fn push_token_is_valid(provided: &str, expected: Option<&str>) -> bool {
     expected.is_some_and(|e| {

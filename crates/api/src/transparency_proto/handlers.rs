@@ -18,29 +18,49 @@ use super::state::ProtoState;
 
 #[derive(Deserialize)]
 struct SubmitRequest {
-    partner: String,
+    /// Optional: the partner is the key's. A different partner named here is refused.
+    #[serde(default)]
+    partner: Option<String>,
     payload: String,
     #[serde(default)]
     label: Option<String>,
 }
 
+/// `POST /api/tx`: a partner's own API key (`Authorization: Bearer <key>`) adds one record to that partner's tree. The
+/// partner is the key's; a body that names another partner is refused.
 async fn submit_tx(
     State(state): State<ProtoState>,
+    headers: axum::http::HeaderMap,
     body: Result<Json<SubmitRequest>, axum::extract::rejection::JsonRejection>,
 ) -> axum::response::Response {
+    let key = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    let partner = match key {
+        Some(k) => state.keys.slug_for(k).await,
+        None => None,
+    };
+    let Some(partner) = partner else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
     let Json(req) = match body {
         Ok(json) => json,
         Err(rejection) => return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response(),
     };
-    if req.partner.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, "partner is required").into_response();
+    if req.partner.as_deref().is_some_and(|p| p != partner) {
+        return (
+            StatusCode::FORBIDDEN,
+            "this key can only submit to its own partner",
+        )
+            .into_response();
     }
 
     let record = match encode_record(&req.payload, req.label.as_deref()) {
         Ok(record) => record,
         Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
-    match state.ingest(&req.partner, &record).await {
+    match state.ingest(&partner, &record).await {
         Ok(index) => Json(serde_json::json!({ "index": index })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }

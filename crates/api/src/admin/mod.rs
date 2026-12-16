@@ -2,20 +2,16 @@
 //! new Firestore `partners/{slug}` collection, replacing `PARTNER_KEYS.md`'s
 //! fully-manual "hand-edit an env var and redeploy" process.
 //!
-//! **Fail-closed auth**, the deliberate opposite of `/api/tx`'s fail-open default:
-//! if `ENTROPA_ADMIN_SECRET` isn't set, every route here 404s unconditionally. This
+//! **Fail-closed auth**: if `ENTROPA_ADMIN_SECRET` isn't set, every route here 404s unconditionally. This
 //! is the one place in the codebase where "fails soft with zero config" would be
 //! actively dangerous — this panel exposes real customer data and API key hashes.
 //!
 //! **Private-only** — never mirrored to `entropa-public`, same standing exception as
 //! `outreach.rs` (see `ARCHITECTURE.md` § Repo split).
 //!
-//! **Deliberately doesn't yet control live `/api/tx` auth.** `AppState.api_keys`
-//! still reads `ENTROPA_API_KEYS` at startup exactly as before — this panel is the
-//! first step (a real persistent partner registry to manage and pre-generate keys
-//! in), not a live auth cutover. Wiring the two together is a separate, explicitly
-//! deferred follow-up, so the riskiest change (swapping the live auth source)
-//! doesn't happen at the same time as building a brand-new internal tool.
+//! **The partner keys managed here are what the ingest tier and the transparency
+//! service's `POST /api/tx` accept** (cached for 30 seconds; see
+//! `partner_directory`).
 
 mod auth;
 pub(crate) mod crypto;

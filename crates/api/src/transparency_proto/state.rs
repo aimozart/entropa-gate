@@ -55,11 +55,42 @@ impl PartnerLog {
 /// partners is a deliberate simplicity choice at this traffic scale, not a
 /// performance-tuned design -- correct first, matching this project's own standing
 /// practice of proving correctness before optimizing for concurrency nobody's hit yet.
+/// Who may submit over HTTP (`POST /api/tx`): a partner's own API key, and the partner is the key's.
+pub(super) enum PartnerKeys {
+    /// No keys: every submission is refused (local runs and tests that never submit over HTTP).
+    None,
+    /// The Admin CRM's partner registry, cached like the ingest tier's (production).
+    Directory(crate::partner_directory::CachedPartnerDirectory),
+    /// Fixed (key hash, slug) pairs (tests).
+    Fixed(Vec<(String, String)>),
+}
+
+impl PartnerKeys {
+    /// The slug of the partner whose key this is, if any.
+    pub(super) async fn slug_for(&self, raw_key: &str) -> Option<String> {
+        match self {
+            PartnerKeys::None => None,
+            PartnerKeys::Directory(d) => {
+                use crate::partner_directory::PartnerDirectory;
+                d.authenticate(raw_key).await.map(|p| p.slug)
+            }
+            PartnerKeys::Fixed(pairs) => {
+                let h = crate::admin::crypto::hash_key(raw_key);
+                pairs
+                    .iter()
+                    .find(|(kh, _)| crate::secret::secret_eq(kh.as_bytes(), h.as_bytes()))
+                    .map(|(_, slug)| slug.clone())
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ProtoState {
     pub(super) partners: Arc<Mutex<HashMap<String, PartnerLog>>>,
     pub(super) signer: Arc<Probe>,
     pub(super) epoch: Arc<str>,
+    pub(super) keys: Arc<PartnerKeys>,
 }
 
 impl ProtoState {
@@ -70,7 +101,20 @@ impl ProtoState {
             partners: Arc::new(Mutex::new(HashMap::new())),
             signer: Arc::new(Probe::spawn()),
             epoch: Arc::from("local"),
+            keys: Arc::new(PartnerKeys::None),
         }
+    }
+
+    /// Like [`ProtoState::new`], but `POST /api/tx` takes these (raw key, partner slug) pairs. For tests.
+    pub fn with_partner_keys(pairs: &[(&str, &str)]) -> Self {
+        let mut s = Self::new();
+        s.keys = Arc::new(PartnerKeys::Fixed(
+            pairs
+                .iter()
+                .map(|(k, slug)| (crate::admin::crypto::hash_key(k), (*slug).to_string()))
+                .collect(),
+        ));
+        s
     }
 
     /// Resume from Firestore: for every partner in the existing Admin CRM registry
@@ -117,6 +161,9 @@ impl ProtoState {
             partners: Arc::new(Mutex::new(partners)),
             signer,
             epoch: Arc::from(epoch),
+            keys: Arc::new(PartnerKeys::Directory(
+                crate::partner_directory::CachedPartnerDirectory::default(),
+            )),
         }
     }
 

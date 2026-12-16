@@ -1,5 +1,4 @@
-//! Fail-closed auth for every `/admin/*` route — the deliberate opposite of
-//! `/api/tx`'s fail-open default (see `admin/mod.rs`'s module doc for why).
+//! Fail-closed auth for every `/admin/*` route (see `admin/mod.rs`'s module doc for why).
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
