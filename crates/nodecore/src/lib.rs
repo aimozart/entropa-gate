@@ -115,14 +115,12 @@ fn parse(request: &str, allowed: &[&str]) -> Result<Value, NodeError> {
     let obj = v
         .as_object()
         .ok_or_else(|| NodeError::Invalid("request must be an object".into()))?;
-    if let Some(k) = obj
+    // the caller's own text never comes back in a refusal
+    if obj
         .keys()
-        .find(|k| !allowed.contains(&k.as_str()) && k.as_str() != "ts")
+        .any(|k| !allowed.contains(&k.as_str()) && k.as_str() != "ts")
     {
-        return invalid(format!(
-            "unknown field: {}",
-            k.chars().take(32).collect::<String>()
-        ));
+        return invalid("unknown field");
     }
     Ok(v)
 }
