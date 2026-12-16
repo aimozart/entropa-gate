@@ -53,6 +53,15 @@ fn build_raw_email(from: &str, to: &str, subject: &str, body: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(message.as_bytes())
 }
 
+/// [`build_raw_email`], but refused (None) when the sender, recipient or subject holds a control character: a CR or LF
+/// there would end the header line and let the rest of the value add headers (a Bcc, say) to the message.
+fn build_checked_email(from: &str, to: &str, subject: &str, body: &str) -> Option<String> {
+    [from, to, subject]
+        .iter()
+        .all(|v| !v.chars().any(char::is_control))
+        .then(|| build_raw_email(from, to, subject, body))
+}
+
 const SENDER: &str = "aimozart@entropa.space";
 const SEND_SCOPE: &str = "https://www.googleapis.com/auth/gmail.send";
 const TOKEN_TTL_SECS: u64 = 3600;
@@ -124,6 +133,10 @@ async fn delegated_access_token(
 /// fails -- callers treat email delivery as best-effort, never blocking the
 /// underlying action (a login-code request, a support message) on it.
 pub async fn send_email(to: &str, subject: &str, body: &str) -> bool {
+    let Some(raw) = build_checked_email(SENDER, to, subject, body) else {
+        eprintln!("gmail: refused a message whose recipient or subject holds a control character");
+        return false;
+    };
     let Ok(sa_key_json) = std::env::var("ENTROPA_GMAIL_SA_KEY") else {
         eprintln!("gmail: ENTROPA_GMAIL_SA_KEY is unset, cannot send");
         return false;
@@ -132,7 +145,6 @@ pub async fn send_email(to: &str, subject: &str, body: &str) -> bool {
         eprintln!("gmail: failed to obtain a delegated access token");
         return false;
     };
-    let raw = build_raw_email(SENDER, to, subject, body);
     let client = reqwest::Client::new();
     let resp = client
         .post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send")
