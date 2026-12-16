@@ -30,7 +30,9 @@ function check(bytes){
   return load().then(function(x){
     var pin=new TextEncoder().encode(pinInput.value.trim());
     if(pin.length>64){show(1,null);return;}
+    if(bytes.length>5242880){show(3,null);return;}
     var p=x.input_reserve(bytes.length);
+    if(p===0){show(3,null);return;}
     new Uint8Array(x.memory.buffer,p,bytes.length).set(bytes);
     var code;
     if(pin.length>0){

@@ -9,17 +9,33 @@ thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static PIN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static OVER_LIMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The verdict for an input over the limit, made without the input.
+fn too_large() -> (i32, String) {
+    (
+        crate::LIMIT,
+        format!("{{\"code\":{},\"reason\":\"limit\"}}", crate::LIMIT),
+    )
 }
 
 /// The longest pin kept (a fingerprint is 16 bytes; anything longer is refused as not a fingerprint anyway).
 const MAX_PIN: usize = 64;
 
-/// Make the input buffer exactly `n` bytes (zeroed) and return its address.
+/// Make the input buffer exactly `n` bytes (zeroed) and return its address. Over the limit nothing is reserved, the
+/// address is 0, and the next verify answers "too large" (a huge size never stops the module).
 #[no_mangle]
 pub extern "C" fn input_reserve(n: usize) -> usize {
+    let over = n > entropa_ledger::MAX_BUNDLE_BYTES;
+    OVER_LIMIT.with(|o| o.set(over));
     INPUT.with(|b| {
         let mut b = b.borrow_mut();
         b.clear();
+        if over {
+            b.shrink_to_fit();
+            return 0;
+        }
         b.resize(n, 0);
         b.as_ptr() as usize
     })
@@ -28,7 +44,11 @@ pub extern "C" fn input_reserve(n: usize) -> usize {
 /// Verify the bytes in the input buffer; returns the closed code (0 ok, 1 invalid, 2 verify, 3 limit, 4 other) and stores the JSON verdict for `output_ptr`/`output_len`.
 #[no_mangle]
 pub extern "C" fn verify() -> i32 {
-    let (code, json) = INPUT.with(|b| crate::verify_bytes(&b.borrow()));
+    let (code, json) = if OVER_LIMIT.with(std::cell::Cell::get) {
+        too_large()
+    } else {
+        INPUT.with(|b| crate::verify_bytes(&b.borrow()))
+    };
     OUTPUT.with(|o| *o.borrow_mut() = json.into_bytes());
     code
 }
@@ -49,7 +69,11 @@ pub extern "C" fn pin_reserve(n: usize) -> usize {
 #[no_mangle]
 pub extern "C" fn verify_pinned() -> i32 {
     let pin = PIN.with(|p| p.borrow().clone());
-    let (code, json) = INPUT.with(|b| crate::verify_bytes_pinned(&b.borrow(), &pin));
+    let (code, json) = if OVER_LIMIT.with(std::cell::Cell::get) {
+        too_large()
+    } else {
+        INPUT.with(|b| crate::verify_bytes_pinned(&b.borrow(), &pin))
+    };
     OUTPUT.with(|o| *o.borrow_mut() = json.into_bytes());
     code
 }
