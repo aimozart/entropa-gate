@@ -566,4 +566,24 @@ mod tests {
         }
         assert!(state.publisher.published.lock().unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn e1_a_publisher_failure_answers_a_fixed_text_that_names_no_internal_error() {
+        let publisher = FakePublisher {
+            always_fail: true,
+            ..Default::default()
+        };
+        let state = state_with(publisher, vec![test_partner()]);
+        let resp = router(state)
+            .oneshot(authed_request(r#"{"payload":"doomed"}"#))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!text.contains("fake publisher"), "{text}");
+        assert_eq!(text, "could not queue submission, try again later");
+    }
 }
