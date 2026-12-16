@@ -169,4 +169,81 @@ mod tests {
         .to_string();
         assert!(decode_push_body(body.as_bytes()).is_err());
     }
+
+    // ---- a message that can never be recorded is acknowledged, dropped, counted and logged by class; never redelivered forever ----
+
+    fn envelope_of(inner: &[u8]) -> Vec<u8> {
+        use base64::Engine;
+        serde_json::json!({
+            "message": { "data": base64::engine::general_purpose::STANDARD.encode(inner) }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn q2_an_oversize_payload_is_acknowledged_dropped_and_counted() {
+        let s = ProtoState::new();
+        let inner = serde_json::json!({
+            "partner": "acme",
+            "payload": "x".repeat(entropa_core::transparency_log::MAX_FIELD_BYTES + 1),
+        })
+        .to_string();
+        assert_eq!(
+            handle_push(&s, &envelope_of(inner.as_bytes())).await,
+            StatusCode::OK
+        );
+        assert_eq!(s.len("acme"), 0);
+        assert_eq!(s.dropped_messages("too_large"), 1);
+    }
+
+    #[tokio::test]
+    async fn q3_each_kind_of_permanently_malformed_message_is_acknowledged_and_counted_by_class() {
+        let s = ProtoState::new();
+        let cases: [(Vec<u8>, &str); 4] = [
+            (b"not json".to_vec(), "envelope"),
+            (
+                br#"{"message":{"data":"!!not base64!!"}}"#.to_vec(),
+                "base64",
+            ),
+            (envelope_of(b"not json either"), "message"),
+            (
+                envelope_of(br#"{"partner":"a/b","payload":"x"}"#),
+                "partner",
+            ),
+        ];
+        for (body, class) in cases {
+            assert_eq!(handle_push(&s, &body).await, StatusCode::OK, "{class}");
+            assert_eq!(s.dropped_messages(class), 1, "{class}");
+        }
+        assert_eq!(s.partner_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn q4_a_failed_save_is_a_server_error_so_the_message_is_redelivered_and_it_is_not_counted_as_dropped(
+    ) {
+        let s = ProtoState::new();
+        s.fail_saves(true);
+        let body = envelope_of(br#"{"partner":"acme","payload":"real"}"#);
+        assert_eq!(
+            handle_push(&s, &body).await,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        for class in ["envelope", "base64", "message", "partner", "too_large"] {
+            assert_eq!(s.dropped_messages(class), 0, "{class}");
+        }
+        s.fail_saves(false);
+        assert_eq!(handle_push(&s, &body).await, StatusCode::OK);
+        assert_eq!(s.len("acme"), 1);
+    }
+
+    #[test]
+    fn q6_the_drop_log_line_names_the_class_and_never_the_message() {
+        let line = super::super::state::drop_log_line("too_large");
+        assert!(
+            line.contains("dropped") && line.contains("too_large"),
+            "{line}"
+        );
+        assert!(!line.contains('\n'), "{line}");
+    }
 }

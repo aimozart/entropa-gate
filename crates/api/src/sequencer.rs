@@ -110,4 +110,35 @@ mod tests {
         let processed = drain_and_process(&state, &sub, 10).await.unwrap();
         assert_eq!(processed, 0);
     }
+
+    #[tokio::test]
+    async fn q5_a_malformed_message_is_acknowledged_and_counted_so_it_is_never_redelivered_forever()
+    {
+        let state = ProtoState::new();
+        let sub = FakeSubscriber::default();
+        sub.push("ack-bad", b"not valid json at all");
+        sub.push(
+            "ack-big",
+            format!(
+                r#"{{"partner":"acme","payload":"{}"}}"#,
+                "x".repeat(entropa_core::transparency_log::MAX_FIELD_BYTES + 1)
+            )
+            .as_bytes(),
+        );
+        sub.push("ack-good", br#"{"partner":"acme","payload":"real"}"#);
+        let processed = drain_and_process(&state, &sub, 10).await.unwrap();
+        assert_eq!(processed, 1);
+        let mut acked = sub.acked.lock().unwrap().clone();
+        acked.sort();
+        assert_eq!(
+            acked,
+            vec![
+                "ack-bad".to_string(),
+                "ack-big".to_string(),
+                "ack-good".to_string()
+            ]
+        );
+        assert_eq!(state.dropped_messages("message"), 1);
+        assert_eq!(state.dropped_messages("too_large"), 1);
+    }
 }

@@ -539,4 +539,25 @@ mod tests {
         }
         assert_eq!(publisher_ref.published.lock().unwrap().len(), 20);
     }
+
+    // ---- a submission the sequencer could never record is refused here, never queued ----
+
+    #[tokio::test]
+    async fn q1_a_payload_or_label_over_the_record_field_limit_is_refused_with_413_and_never_published(
+    ) {
+        let over = "x".repeat(entropa_core::transparency_log::MAX_FIELD_BYTES + 1);
+        let publisher = FakePublisher::default();
+        let state = state_with(publisher, vec![test_partner()]);
+        for body in [
+            serde_json::json!({ "payload": over }).to_string(),
+            serde_json::json!({ "payload": "ok", "label": over }).to_string(),
+        ] {
+            let resp = router(state.clone())
+                .oneshot(authed_request(&body))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        assert!(state.publisher.published.lock().unwrap().is_empty());
+    }
 }
