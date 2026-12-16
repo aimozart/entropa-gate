@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 pub mod lease;
+pub mod lease_gcs;
 pub mod serve;
 mod witnesses;
 pub use witnesses::{kept_statements, sync_witnesses};
