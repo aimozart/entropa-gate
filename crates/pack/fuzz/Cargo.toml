@@ -1,0 +1,24 @@
+[package]
+name = "entropa-pack-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+entropa-core = { path = "../../core" }
+entropa-pack = { path = ".." }
+sha2 = "0.10"
+hex = "0.4"
+tempfile = "3"
+
+[workspace]
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
