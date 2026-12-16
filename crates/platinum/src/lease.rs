@@ -184,6 +184,15 @@ impl Lease {
         }
     }
 
+    /// One step of keeping the lease: renew it when held, else try to take it. Ok(true): held after the step.
+    pub fn tick(&self) -> Result<bool, String> {
+        if self.state().is_some() {
+            self.renew().map(|()| true)
+        } else {
+            self.try_acquire()
+        }
+    }
+
     /// Give the lease up (after the last write): deleted only if it is still this holder's.
     pub fn release(&self) {
         if let Some(h) = self.state().take() {
