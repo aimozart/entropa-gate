@@ -20,11 +20,43 @@ fn login_code_fields(code_hash: &str, slug: &str, created_at_secs: u64, attempts
     })
 }
 
-struct LoginCodeDoc {
+/// One email's login-code document. A used, expired or exhausted code is cleared (empty `code_hash`), not deleted, so the
+/// per-email count of new codes survives it.
+#[derive(Clone)]
+pub(crate) struct LoginCodeDoc {
     code_hash: String,
     slug: String,
     created_at_secs: u64,
     attempts: u32,
+    /// New codes issued for this email since `window_start_secs`.
+    issued_in_window: u32,
+    window_start_secs: u64,
+}
+
+impl LoginCodeDoc {
+    fn cleared(&self) -> Self {
+        Self {
+            code_hash: String::new(),
+            slug: String::new(),
+            attempts: 0,
+            ..self.clone()
+        }
+    }
+}
+
+fn doc_fields(d: &LoginCodeDoc) -> Value {
+    let mut v = login_code_fields(&d.code_hash, &d.slug, d.created_at_secs, d.attempts);
+    v["fields"]["issued_in_window"] = json!({"integerValue": d.issued_in_window.to_string()});
+    v["fields"]["window_start"] = json!({"integerValue": d.window_start_secs.to_string()});
+    v
+}
+
+fn optional_integer<T: std::str::FromStr + Default>(f: &Value, name: &str) -> T {
+    f.get(name)
+        .and_then(|v| v.get("integerValue"))
+        .and_then(|v| v.as_str())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_default()
 }
 
 fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
@@ -41,17 +73,13 @@ fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
         .as_str()?
         .parse()
         .ok()?;
-    let attempts = f
-        .get("attempts")
-        .and_then(|v| v.get("integerValue"))
-        .and_then(|v| v.as_str())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
     Some(LoginCodeDoc {
         code_hash,
         slug,
         created_at_secs,
-        attempts,
+        attempts: optional_integer(f, "attempts"),
+        issued_in_window: optional_integer(f, "issued_in_window"),
+        window_start_secs: optional_integer(f, "window_start"),
     })
 }
 
@@ -60,87 +88,209 @@ fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
 /// within the 10-minute window.
 const MAX_ATTEMPTS: u32 = 5;
 
+/// New login codes per email per hour; with [`MAX_ATTEMPTS`], this bounds guesses per email per hour.
+pub(crate) const MAX_CODES_PER_HOUR: u32 = 3;
+const CODE_WINDOW_SECS: u64 = 3600;
+
+/// How many times a check or an issue re-reads after losing a race to another writer before it refuses.
+const MAX_RACE_RETRIES: usize = 8;
+
+/// Login-code documents with versioned writes: a write or delete applies only while the document is still at the version
+/// that was read (`None`: only while it does not exist).
+pub(crate) trait CodeDocs {
+    async fn get(&self, id: &str) -> Result<Option<(LoginCodeDoc, String)>, ()>;
+    async fn put_if(&self, id: &str, doc: &LoginCodeDoc, version: Option<&str>) -> bool;
+    #[allow(dead_code)]
+    async fn delete_if(&self, id: &str, version: &str) -> bool;
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum CodeCheck {
+    Correct(String),
+    Wrong,
+    NoCode,
+}
+
+/// Issues a new code for `email` unless it already had [`MAX_CODES_PER_HOUR`] this hour. The count and the code are
+/// written together with a version precondition, so concurrent requests cannot exceed the limit.
+pub(crate) async fn issue_login_code<D: CodeDocs>(
+    docs: &D,
+    email: &str,
+    code_hash: &str,
+    slug: &str,
+    now_secs: u64,
+) -> bool {
+    let id = doc_id(email);
+    for _ in 0..MAX_RACE_RETRIES {
+        let Ok(current) = docs.get(&id).await else {
+            return false;
+        };
+        let (issued, window_start, version) = match &current {
+            Some((d, v)) if now_secs.saturating_sub(d.window_start_secs) < CODE_WINDOW_SECS => {
+                (d.issued_in_window, d.window_start_secs, Some(v.as_str()))
+            }
+            Some((_, v)) => (0, now_secs, Some(v.as_str())),
+            None => (0, now_secs, None),
+        };
+        if issued >= MAX_CODES_PER_HOUR {
+            return false;
+        }
+        let doc = LoginCodeDoc {
+            code_hash: code_hash.to_string(),
+            slug: slug.to_string(),
+            created_at_secs: now_secs,
+            attempts: 0,
+            issued_in_window: issued + 1,
+            window_start_secs: window_start,
+        };
+        if docs.put_if(&id, &doc, version).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks `code` against `email`'s code. A guess counts only once its attempt is recorded (or, when correct, the code is
+/// cleared) by a write that applies only to the version that was read, so concurrent guesses cannot exceed
+/// [`MAX_ATTEMPTS`] and a correct code is accepted once.
+pub(crate) async fn check_login_code<D: CodeDocs>(
+    docs: &D,
+    email: &str,
+    code: &str,
+    now_secs: u64,
+) -> CodeCheck {
+    let id = doc_id(email);
+    let code_hash = crate::admin::crypto::hash_key(code);
+    for _ in 0..MAX_RACE_RETRIES {
+        let Ok(Some((doc, version))) = docs.get(&id).await else {
+            return CodeCheck::NoCode;
+        };
+        if doc.code_hash.is_empty() {
+            return CodeCheck::NoCode;
+        }
+        if !super::auth::is_code_within_ttl(doc.created_at_secs, now_secs)
+            || doc.attempts >= MAX_ATTEMPTS
+        {
+            let _ = docs.put_if(&id, &doc.cleared(), Some(&version)).await;
+            return CodeCheck::NoCode;
+        }
+        let correct = crate::secret::secret_eq(code_hash.as_bytes(), doc.code_hash.as_bytes());
+        let next = if correct || doc.attempts + 1 >= MAX_ATTEMPTS {
+            doc.cleared()
+        } else {
+            LoginCodeDoc {
+                attempts: doc.attempts + 1,
+                ..doc.clone()
+            }
+        };
+        if docs.put_if(&id, &next, Some(&version)).await {
+            return if correct {
+                CodeCheck::Correct(doc.slug)
+            } else {
+                CodeCheck::Wrong
+            };
+        }
+    }
+    CodeCheck::NoCode
+}
+
+/// The `login_codes` collection in Firestore, with `currentDocument` preconditions on every write.
+struct FirestoreCodeDocs {
+    client: reqwest::Client,
+    token: String,
+    base: String,
+}
+
+impl FirestoreCodeDocs {
+    async fn connect() -> Option<Self> {
+        let proj = crate::persistence::project()?;
+        let client = reqwest::Client::new();
+        let token = crate::persistence::access_token(&client).await?;
+        Some(Self {
+            base: format!("{}/{COLLECTION}", crate::persistence::base_url(&proj)),
+            client,
+            token,
+        })
+    }
+}
+
+impl CodeDocs for FirestoreCodeDocs {
+    async fn get(&self, id: &str) -> Result<Option<(LoginCodeDoc, String)>, ()> {
+        let resp = self
+            .client
+            .get(format!("{}/{id}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(());
+        }
+        let doc: Value = resp.json().await.map_err(|_| ())?;
+        let version = doc
+            .get("updateTime")
+            .and_then(Value::as_str)
+            .ok_or(())?
+            .to_string();
+        Ok(Some((parse_login_code_fields(&doc).ok_or(())?, version)))
+    }
+
+    async fn put_if(&self, id: &str, doc: &LoginCodeDoc, version: Option<&str>) -> bool {
+        let precondition = match version {
+            Some(v) => ("currentDocument.updateTime", v.to_string()),
+            None => ("currentDocument.exists", "false".to_string()),
+        };
+        self.client
+            .patch(format!("{}/{id}", self.base))
+            .query(&[precondition])
+            .bearer_auth(&self.token)
+            .json(&doc_fields(doc))
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false)
+    }
+
+    async fn delete_if(&self, id: &str, version: &str) -> bool {
+        self.client
+            .delete(format!("{}/{id}", self.base))
+            .query(&[("currentDocument.updateTime", version)])
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false)
+    }
+}
+
+/// Issues and saves a new login code for `email` (see [`issue_login_code`]); false when the per-email limit is reached or
+/// Firestore is unavailable.
 pub(crate) async fn save_login_code(
     email: &str,
     code_hash: &str,
     slug: &str,
     created_at_secs: u64,
 ) -> bool {
-    let Some(proj) = crate::persistence::project() else {
+    let Some(docs) = FirestoreCodeDocs::connect().await else {
         return false;
     };
-    let client = reqwest::Client::new();
-    let Some(token) = crate::persistence::access_token(&client).await else {
-        return false;
-    };
-    let url = format!(
-        "{}/{COLLECTION}/{}",
-        crate::persistence::base_url(&proj),
-        doc_id(email)
-    );
-    client
-        .patch(&url)
-        .bearer_auth(token)
-        .header("Content-Type", "application/json")
-        .json(&login_code_fields(code_hash, slug, created_at_secs, 0))
-        .send()
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false)
+    issue_login_code(&docs, email, code_hash, slug, created_at_secs).await
 }
 
-/// Checks `code` against the stored code for `email`. On a correct code,
-/// deletes the doc (one-time use) and returns the slug. On a wrong code,
-/// increments the attempt counter (deleting the doc outright once
-/// `MAX_ATTEMPTS` is reached) and returns `None`.
+/// Checks `code` for `email` (see [`check_login_code`]); the slug for a correct, unused, unexpired code.
 pub(crate) async fn verify_and_consume_login_code(
     email: &str,
     code: &str,
     now_secs: u64,
 ) -> Option<String> {
-    let proj = crate::persistence::project()?;
-    let client = reqwest::Client::new();
-    let token = crate::persistence::access_token(&client).await?;
-    let url = format!(
-        "{}/{COLLECTION}/{}",
-        crate::persistence::base_url(&proj),
-        doc_id(email)
-    );
-    let resp = client.get(&url).bearer_auth(&token).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
+    let docs = FirestoreCodeDocs::connect().await?;
+    match check_login_code(&docs, email, code, now_secs).await {
+        CodeCheck::Correct(slug) => Some(slug),
+        CodeCheck::Wrong | CodeCheck::NoCode => None,
     }
-    let doc: Value = resp.json().await.ok()?;
-    let parsed = parse_login_code_fields(&doc)?;
-
-    if !super::auth::is_code_within_ttl(parsed.created_at_secs, now_secs) {
-        let _ = client.delete(&url).bearer_auth(&token).send().await;
-        return None;
-    }
-
-    let code_hash = crate::admin::crypto::hash_key(code);
-    if code_hash == parsed.code_hash {
-        let _ = client.delete(&url).bearer_auth(&token).send().await;
-        return Some(parsed.slug);
-    }
-
-    if parsed.attempts + 1 >= MAX_ATTEMPTS {
-        let _ = client.delete(&url).bearer_auth(&token).send().await;
-    } else {
-        let _ = client
-            .patch(&url)
-            .bearer_auth(&token)
-            .header("Content-Type", "application/json")
-            .json(&login_code_fields(
-                &parsed.code_hash,
-                &parsed.slug,
-                parsed.created_at_secs,
-                parsed.attempts + 1,
-            ))
-            .send()
-            .await;
-    }
-    None
 }
 
 #[cfg(test)]
