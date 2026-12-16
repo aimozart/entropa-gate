@@ -5,9 +5,9 @@ use entropa_core::merkle::{leaf_hash, root as merkle_root};
 use entropa_core::transparency_log::{decode_record, encode_record, TransparencyLog};
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_ledger::{
-    council_fields, encode_event, evidence_fields, platinum_fields, sign_event, verify_event,
-    AgentMeta, ControlCode, CouncilStep, Decision, EventFields, EvidenceRecord, FileStore, Handle,
-    Kind, LabelCode, LedgerStore, PlatinumDecision, Provider, ReasonCode,
+    council_fields, decode_event, encode_event, evidence_fields, platinum_fields, sign_event,
+    verify_event, AgentMeta, ControlCode, CouncilStep, Decision, EventFields, EvidenceRecord,
+    FileStore, Handle, Kind, LabelCode, LedgerStore, PlatinumDecision, Provider, ReasonCode,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -375,6 +375,10 @@ pub fn verify_ledger(
         let Ok((payload, label)) = decode_record(&rec) else {
             return v(format!("record {i}: undecodable"));
         };
+        // a record that is not an event is not a forgery: say which of the two it is
+        if decode_event(&payload).is_err() {
+            return v(format!("record {i}: the event does not decode"));
+        }
         let Ok(ev) = verify_event(&payload, pubkey_hex) else {
             return v(format!("record {i}: signature does not verify"));
         };
