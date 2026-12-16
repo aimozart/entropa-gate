@@ -5,7 +5,7 @@ use entropa_core::transparency_log::{encode_record, TransparencyLog};
 use entropa_core::Probe;
 use entropa_ledger::{FileStore, LedgerStore};
 use entropa_nodecore::{append, decision_fields, verify_ledger, NodeError};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn probe(b: u8) -> Probe {
     Probe::from_signing_key_hex(&format!("{b:02x}").repeat(32)).unwrap()
@@ -20,7 +20,7 @@ fn dir(tag: &str) -> PathBuf {
 }
 const REQ: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"a","run_id":"run-1","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":1,"output_tokens":1,"cost_micro_usd":1,"ts":1800000000}"#;
 
-fn verify_text(d: &PathBuf, pubkey: &str) -> String {
+fn verify_text(d: &Path, pubkey: &str) -> String {
     match verify_ledger(d, "decisions", |_| true, pubkey) {
         Err(NodeError::Verify(m)) => m,
         other => panic!("expected a verification failure, got {other:?}"),
