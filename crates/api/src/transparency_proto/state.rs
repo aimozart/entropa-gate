@@ -85,12 +85,54 @@ impl PartnerKeys {
     }
 }
 
+/// Where records are saved durably before they join a partner's tree.
+pub(super) enum RecordStore {
+    /// Firestore (a deployment with a GCP project).
+    Firestore,
+    /// In memory (local runs and tests); a test can make every save fail.
+    Memory(Mutex<MemoryRecords>),
+}
+
+#[derive(Default)]
+pub(super) struct MemoryRecords {
+    fail: bool,
+    saved: HashMap<String, Vec<usize>>,
+}
+
+impl RecordStore {
+    async fn save(
+        &self,
+        epoch: &str,
+        partner: &str,
+        index: usize,
+        payload: &[u8],
+        ts: u64,
+    ) -> bool {
+        match self {
+            RecordStore::Firestore => {
+                transparency_persistence::save_record(epoch, partner, index, payload, ts).await
+            }
+            RecordStore::Memory(m) => {
+                let mut m = m.lock().unwrap();
+                if m.fail {
+                    return false;
+                }
+                m.saved.entry(partner.to_string()).or_default().push(index);
+                true
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ProtoState {
     pub(super) partners: Arc<Mutex<HashMap<String, PartnerLog>>>,
     pub(super) signer: Arc<Probe>,
     pub(super) epoch: Arc<str>,
     pub(super) keys: Arc<PartnerKeys>,
+    store: Arc<RecordStore>,
+    /// One writer at a time per partner, from choosing a record's index until it is saved and in the tree.
+    writers: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl ProtoState {
@@ -102,6 +144,23 @@ impl ProtoState {
             signer: Arc::new(Probe::spawn()),
             epoch: Arc::from("local"),
             keys: Arc::new(PartnerKeys::None),
+            store: Arc::new(RecordStore::Memory(Mutex::new(MemoryRecords::default()))),
+            writers: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// For tests of an in-memory state: make every later save fail (`true`) or succeed again (`false`).
+    pub fn fail_saves(&self, fail: bool) {
+        if let RecordStore::Memory(m) = &*self.store {
+            m.lock().unwrap().fail = fail;
+        }
+    }
+
+    /// For tests of an in-memory state: how many records were saved for `partner`.
+    pub fn saved_records(&self, partner: &str) -> usize {
+        match &*self.store {
+            RecordStore::Memory(m) => m.lock().unwrap().saved.get(partner).map_or(0, Vec::len),
+            RecordStore::Firestore => 0,
         }
     }
 
@@ -164,6 +223,12 @@ impl ProtoState {
             keys: Arc::new(PartnerKeys::Directory(
                 crate::partner_directory::CachedPartnerDirectory::default(),
             )),
+            store: Arc::new(if crate::persistence::project().is_some() {
+                RecordStore::Firestore
+            } else {
+                RecordStore::Memory(Mutex::new(MemoryRecords::default()))
+            }),
+            writers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -215,28 +280,33 @@ impl ProtoState {
         // checkpoint or rate-tracking call.
         let submitted_at = now();
 
-        let index = {
+        // one writer per partner from here until the record is saved and in the tree
+        let writer = self
+            .writers
+            .lock()
+            .unwrap()
+            .entry(partner.to_string())
+            .or_default()
+            .clone();
+        let _writing = writer.lock().await;
+
+        // the record is saved durably FIRST; only a saved record joins the tree and its checkpoint
+        let index = self.len(partner);
+        if !self
+            .store
+            .save(&self.epoch, partner, index, payload, submitted_at)
+            .await
+        {
+            return Err("could not durably persist this submission".to_string());
+        }
+        {
             let mut partners = self.partners.lock().unwrap();
             let entry = partners
                 .entry(partner.to_string())
                 .or_insert_with(PartnerLog::new);
-            let index = entry.log.append(payload);
+            let appended = entry.log.append(payload);
             entry.submitted_at.push(submitted_at);
-            index
-        };
-
-        if crate::persistence::project().is_some() {
-            let persisted = transparency_persistence::save_record(
-                &self.epoch,
-                partner,
-                index,
-                payload,
-                submitted_at,
-            )
-            .await;
-            if !persisted {
-                return Err("could not durably persist this submission".to_string());
-            }
+            debug_assert_eq!(appended, index);
         }
 
         let crossing = {
