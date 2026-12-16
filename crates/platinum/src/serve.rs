@@ -2,8 +2,9 @@
 //! Access control is the platform's (private service, caller identity); the body is never echoed.
 
 use crate::{
-    export_council, export_decisions, export_evidence, log, log_council, log_evidence, node_signer,
-    verify, verify_council, verify_evidence,
+    export_council_with, export_decisions_with, export_evidence_with, log_council_with,
+    log_evidence_with, log_with, shared_signer_for, verify_council_with, verify_evidence_with,
+    verify_with, Ledger, SharedSigner,
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
@@ -14,12 +15,23 @@ use std::sync::Arc;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
-type Shared = Arc<(PathBuf, tokio::sync::Mutex<()>)>;
+/// The node directory, the one-writer mutex and each ledger's signer, loaded once at start (a key that could not be
+/// loaded answers every request of its ledger with the load error).
+struct Node {
+    dir: PathBuf,
+    write: tokio::sync::Mutex<()>,
+    decisions: Result<SharedSigner, String>,
+    evidence: Result<SharedSigner, String>,
+    council: Result<SharedSigner, String>,
+}
+
+type Shared = Arc<Node>;
 
 async fn decision(State(s): State<Shared>, body: String) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || log(&dir, &body)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let signer = s.decisions.clone();
+    match tokio::task::spawn_blocking(move || log_with(&dir, &*signer?, &body)).await {
         Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
         Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
@@ -33,9 +45,10 @@ async fn decision(State(s): State<Shared>, body: String) -> (StatusCode, String)
 }
 
 async fn evidence(State(s): State<Shared>, body: String) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || log_evidence(&dir, &body)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let signer = s.evidence.clone();
+    match tokio::task::spawn_blocking(move || log_evidence_with(&dir, &*signer?, &body)).await {
         Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
         Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
@@ -49,9 +62,14 @@ async fn evidence(State(s): State<Shared>, body: String) -> (StatusCode, String)
 }
 
 async fn verify_evidence_all(State(s): State<Shared>) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || verify_evidence(&dir)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let pubkey = s
+        .evidence
+        .as_ref()
+        .map(|k| k.pubkey_hex())
+        .map_err(Clone::clone);
+    match tokio::task::spawn_blocking(move || verify_evidence_with(&dir, &pubkey?)).await {
         Ok(Ok(t)) => (StatusCode::OK, t),
         Ok(Err(e)) => (StatusCode::CONFLICT, e),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
@@ -59,9 +77,14 @@ async fn verify_evidence_all(State(s): State<Shared>) -> (StatusCode, String) {
 }
 
 async fn export_ai(State(s): State<Shared>) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || export_decisions(&dir)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let pubkey = s
+        .decisions
+        .as_ref()
+        .map(|k| k.pubkey_hex())
+        .map_err(Clone::clone);
+    match tokio::task::spawn_blocking(move || export_decisions_with(&dir, &pubkey?)).await {
         Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
         Ok(Err(e)) => (StatusCode::CONFLICT, e),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
@@ -69,9 +92,10 @@ async fn export_ai(State(s): State<Shared>) -> (StatusCode, String) {
 }
 
 async fn council(State(s): State<Shared>, body: String) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || log_council(&dir, &body)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let signer = s.council.clone();
+    match tokio::task::spawn_blocking(move || log_council_with(&dir, &*signer?, &body)).await {
         Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
         Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
@@ -85,9 +109,14 @@ async fn council(State(s): State<Shared>, body: String) -> (StatusCode, String) 
 }
 
 async fn verify_council_all(State(s): State<Shared>) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || verify_council(&dir)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let pubkey = s
+        .council
+        .as_ref()
+        .map(|k| k.pubkey_hex())
+        .map_err(Clone::clone);
+    match tokio::task::spawn_blocking(move || verify_council_with(&dir, &pubkey?)).await {
         Ok(Ok(v)) => (StatusCode::OK, v),
         Ok(Err(e)) => (StatusCode::CONFLICT, e),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
@@ -95,9 +124,14 @@ async fn verify_council_all(State(s): State<Shared>) -> (StatusCode, String) {
 }
 
 async fn export_co(State(s): State<Shared>) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || export_council(&dir)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let pubkey = s
+        .council
+        .as_ref()
+        .map(|k| k.pubkey_hex())
+        .map_err(Clone::clone);
+    match tokio::task::spawn_blocking(move || export_council_with(&dir, &pubkey?)).await {
         Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
         Ok(Err(e)) => (StatusCode::CONFLICT, e),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
@@ -105,9 +139,14 @@ async fn export_co(State(s): State<Shared>) -> (StatusCode, String) {
 }
 
 async fn export_ev(State(s): State<Shared>) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || export_evidence(&dir)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let pubkey = s
+        .evidence
+        .as_ref()
+        .map(|k| k.pubkey_hex())
+        .map_err(Clone::clone);
+    match tokio::task::spawn_blocking(move || export_evidence_with(&dir, &pubkey?)).await {
         Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
         Ok(Err(e)) => (StatusCode::CONFLICT, e),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
@@ -115,16 +154,21 @@ async fn export_ev(State(s): State<Shared>) -> (StatusCode, String) {
 }
 
 async fn pubkey(State(s): State<Shared>) -> (StatusCode, String) {
-    match node_signer(&s.0) {
+    match &s.decisions {
         Ok(p) => (StatusCode::OK, p.pubkey_hex()),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "no key".to_string()),
     }
 }
 
 async fn verify_all(State(s): State<Shared>) -> (StatusCode, String) {
-    let _guard = s.1.lock().await;
-    let dir = s.0.clone();
-    match tokio::task::spawn_blocking(move || verify(&dir)).await {
+    let _guard = s.write.lock().await;
+    let dir = s.dir.clone();
+    let pubkey = s
+        .decisions
+        .as_ref()
+        .map(|k| k.pubkey_hex())
+        .map_err(Clone::clone);
+    match tokio::task::spawn_blocking(move || verify_with(&dir, &pubkey?)).await {
         Ok(Ok(t)) => (StatusCode::OK, t),
         Ok(Err(e)) => (StatusCode::CONFLICT, e),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
@@ -153,7 +197,13 @@ pub fn run(dir: PathBuf) -> Result<(), String> {
         .route("/v1/council/verify", get(verify_council_all))
         .route("/v1/council/export", get(export_co))
         .layer(DefaultBodyLimit::max(MAX_BODY))
-        .with_state(Arc::new((dir, tokio::sync::Mutex::new(()))));
+        .with_state(Arc::new(Node {
+            decisions: shared_signer_for(&dir, Ledger::Decisions),
+            evidence: shared_signer_for(&dir, Ledger::Evidence),
+            council: shared_signer_for(&dir, Ledger::Council),
+            write: tokio::sync::Mutex::new(()),
+            dir,
+        }));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

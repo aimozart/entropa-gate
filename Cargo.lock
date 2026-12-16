@@ -1383,9 +1383,12 @@ dependencies = [
  "entropa-witnessd",
  "getrandom 0.2.17",
  "hex",
+ "libc",
  "reqwest",
+ "rustix",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
