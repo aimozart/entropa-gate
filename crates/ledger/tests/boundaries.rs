@@ -436,7 +436,7 @@ fn x11_event_decoder_edges() {
     let refused = |f: &dyn Fn(&mut EventFields)| {
         let mut x = dir.clone();
         f(&mut x);
-        decode_event(&must(encode_event(&must(sign_event(&probe, &x))))).is_err()
+        decode_event(&unchecked_payload(&probe, &x)).is_err()
     };
     assert!(refused(&|x| x.role = None), "fingerprint without a role");
     assert!(
@@ -465,6 +465,6 @@ fn x11_event_decoder_edges() {
     ] {
         let mut x = plain.clone();
         f(&mut x);
-        assert!(decode_event(&must(encode_event(&must(sign_event(&probe, &x))))).is_err());
+        assert!(decode_event(&unchecked_payload(&probe, &x)).is_err());
     }
 }

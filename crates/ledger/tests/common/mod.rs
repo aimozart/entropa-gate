@@ -85,6 +85,17 @@ pub fn run_mem(seed: u64, scenarios: usize) -> (Generator, MemoryStore, RunSumma
     (g, store, summary, bundle)
 }
 
+/// A signed event payload built without `encode_event`'s check that the reader accepts it: for tests that must show the
+/// reader refusing what a careless writer could produce.
+pub fn unchecked_payload(probe: &Probe, f: &EventFields) -> String {
+    use entropa_core::CheckpointSigner;
+    let canonical = event_canonical_bytes(f);
+    let sig = probe.try_sign_hex(&event_digest(&canonical)).unwrap();
+    let mut v: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+    v["sig"] = serde_json::Value::String(sig);
+    v.to_string()
+}
+
 pub fn sample_fields(probe: &Probe) -> EventFields {
     EventFields {
         kind: Kind::TxScreened,
