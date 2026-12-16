@@ -81,8 +81,8 @@
       "b": "invalid: request must be an object"
     },
     "unknown_field": {
-      "a": "unknown field: zzz",
-      "b": "invalid: unknown field: zzz"
+      "a": "unknown field",
+      "b": "invalid: unknown field"
     },
     "bad_label": {
       "a": "label: not in the closed list",
