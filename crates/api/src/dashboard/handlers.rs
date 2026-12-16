@@ -31,12 +31,30 @@ pub(crate) struct LoginRequestBody {
     email: String,
 }
 
-/// `POST /api/dashboard/login/request` -- always returns the same response
-/// whether or not the email belongs to a real customer, so this endpoint
-/// can't be used to enumerate registered customers.
+/// The one answer to every login request, whatever happens to it.
+fn login_request_answer() -> Json<serde_json::Value> {
+    Json(json!({"ok": true, "message": "If that email has an Entropa account, a code was sent."}))
+}
+
+/// Starts `work` in the background and answers at once with [`login_request_answer`], so the answer's timing does not
+/// depend on the work.
+async fn answer_then_run<F>(work: F) -> Json<serde_json::Value>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    tokio::spawn(work);
+    login_request_answer()
+}
+
+/// `POST /api/dashboard/login/request` -- always returns the same response, at once, whether or not the email belongs to
+/// a real customer: the account lookup, the code save and the email run after the answer, so neither the body nor the
+/// timing can be used to enumerate registered customers.
 pub(crate) async fn login_request(Json(body): Json<LoginRequestBody>) -> impl IntoResponse {
     let email = body.email.trim().to_string();
-    if let Some(partner) = crate::admin::store::find_partner_by_email(&email).await {
+    answer_then_run(async move {
+        let Some(partner) = crate::admin::store::find_partner_by_email(&email).await else {
+            return;
+        };
         let code = generate_login_code();
         let code_hash = crate::admin::crypto::hash_key(&code);
         if save_login_code(&email, &code_hash, &partner.slug, now_secs()).await {
@@ -50,8 +68,8 @@ pub(crate) async fn login_request(Json(body): Json<LoginRequestBody>) -> impl In
             )
             .await;
         }
-    }
-    Json(json!({"ok": true, "message": "If that email has an Entropa account, a code was sent."}))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
