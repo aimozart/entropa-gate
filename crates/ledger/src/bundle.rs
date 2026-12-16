@@ -440,8 +440,7 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         ..BundleReport::default()
     };
     for c in array(&top["checkpoints"])? {
-        let cp: Checkpoint =
-            serde_json::from_value(c.clone()).map_err(|_| invalid("checkpoint"))?;
+        let cp = crate::raw::checkpoint_v1_value(c).ok_or_else(|| invalid("checkpoint"))?;
         if !cp.verify_signature(&log_pub) {
             return Err(verify_err("checkpoint signature"));
         }
@@ -452,9 +451,7 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         report.checkpoints += 1;
     }
     let head = cps.last().ok_or_else(|| invalid("no checkpoints"))?.clone();
-    if serde_json::from_value::<Checkpoint>(top["head"].clone()).map_err(|_| invalid("head"))?
-        != head
-    {
+    if crate::raw::checkpoint_v1_value(&top["head"]).ok_or_else(|| invalid("head"))? != head {
         return Err(invalid("head is not the last checkpoint"));
     }
     // records
