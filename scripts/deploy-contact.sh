@@ -15,6 +15,8 @@ if [ "$step" = build ] || [ "$step" = all ]; then
   gcloud builds submit "$src" --project $P --region $R --tag "$IMG"
 fi
 if [ "$step" = deploy ] || [ "$step" = all ]; then
+  # The client of a request is the rightmost X-Forwarded-For entry outside Google's own address ranges (embedded in the
+  # service, with its date and how to refresh it), on the direct run.app path and through the site alike; no proxy count.
   gcloud run deploy $SVC --project $P --region $R --image "$IMG" \
     --service-account "entropa-gmail-ops@$P.iam.gserviceaccount.com" \
     --min-instances 0 --max-instances 1 --concurrency 10 --cpu 1 --memory 256Mi --timeout 30 \

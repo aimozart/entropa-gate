@@ -1186,11 +1186,14 @@ version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "hyper",
+ "hyper-util",
  "jsonwebtoken",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "tower-service",
 ]
 
 [[package]]

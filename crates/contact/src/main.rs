@@ -1,6 +1,6 @@
-//! `entropa-contact`: the contact-form service. Needs `GMAIL_SA_KEY`, `GMAIL_SENDER` and `CONTACT_TO`.
-use entropa_contact::{app, GmailMailer, Limits};
-use std::net::SocketAddr;
+//! `entropa-contact`: the contact-form service. Needs `GMAIL_SA_KEY`, `GMAIL_SENDER` and `CONTACT_TO`. The client of a
+//! request is the rightmost X-Forwarded-For entry outside Google's own address ranges (embedded; see the library).
+use entropa_contact::{serve, GmailMailer, Guard, Limits};
 use std::sync::Arc;
 
 fn main() {
@@ -26,11 +26,7 @@ fn main() {
     };
     let result = rt.block_on(async move {
         let l = tokio::net::TcpListener::bind((bind.as_str(), port)).await?;
-        axum::serve(
-            l,
-            app(Arc::new(mailer), limits).into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
+        serve(l, Arc::new(mailer), limits, Guard::default()).await
     });
     if result.is_err() {
         std::process::exit(1);
