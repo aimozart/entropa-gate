@@ -1,0 +1,74 @@
+//! A key file is opened once: its mode is checked on the OPEN handle and the key is read from that same handle, so a file
+//! swapped in at the path between the check and the read is never the one used.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use entropa_core::key_read::{read_checked, KeyRead};
+use std::path::PathBuf;
+
+fn dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("keyread-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn k1_a_missing_file_and_a_directory_are_refused() {
+    let d = dir("k1");
+    assert_eq!(read_checked(&d.join("absent"), |_| true), KeyRead::Missing);
+    assert_eq!(read_checked(&d, |_| true), KeyRead::NotAFile);
+}
+
+#[test]
+fn k2_the_check_decides_and_a_private_file_is_read() {
+    let d = dir("k2");
+    let p = d.join("key");
+    std::fs::write(&p, "seed-one\n").unwrap();
+    assert_eq!(read_checked(&p, |_| false), KeyRead::NotPrivate);
+    assert_eq!(
+        read_checked(&p, |_| true),
+        KeyRead::Text("seed-one\n".to_string())
+    );
+}
+
+#[test]
+fn k3_a_file_swapped_in_during_the_check_is_never_read() {
+    let d = dir("k3");
+    let p = d.join("key");
+    let other = d.join("other");
+    std::fs::write(&p, "the-checked-key\n").unwrap();
+    std::fs::write(&other, "a-swapped-in-key\n").unwrap();
+    // the check runs on the open file; while it runs, someone replaces the file at the path
+    let got = read_checked(&p, |_| {
+        std::fs::rename(&other, &p).unwrap();
+        true
+    });
+    assert_eq!(
+        got,
+        KeyRead::Text("the-checked-key\n".to_string()),
+        "the key was read again by its path"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "a-swapped-in-key\n",
+        "the swap happened"
+    );
+}
+
+#[test]
+fn k4_the_three_key_loads_use_the_one_open() {
+    for (file, src) in [
+        ("gate/src/keys.rs", include_str!("../../gate/src/keys.rs")),
+        (
+            "platinum/src/lib.rs",
+            include_str!("../../platinum/src/lib.rs"),
+        ),
+        (
+            "release/src/lib.rs",
+            include_str!("../../release/src/lib.rs"),
+        ),
+    ] {
+        assert!(
+            src.contains("read_checked("),
+            "{file} does not load its key through read_checked"
+        );
+    }
+}

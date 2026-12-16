@@ -1,6 +1,8 @@
 //! `entropa-witnessd`: the witness service. Environment: `WITNESS_KEY_FILE` (hex seed of the witness key),
 //! `WITNESS_LOGS` or `WITNESS_LOGS_FILE` (JSON: `[{"pubkey_hex":"...","allow_first":true}]`), `WITNESS_STATE_DIR` (default `/data/witness`),
-//! `PORT` (default 8080), `BIND` (default 0.0.0.0). With the `aws` feature: `ENTROPA_KMS_KEY_ID` (sign with an AWS KMS ML-DSA-65
+//! `PORT` (default 8080), `BIND` (default 0.0.0.0). The key file must be owner-only (on Unix; off Unix key files are refused),
+//! unless `WITNESS_KEY_MOUNT=secret-volume` says it comes from a platform secret volume, whose mode is then not checked (logged
+//! at start); any other value of that variable is refused. With the `aws` feature: `ENTROPA_KMS_KEY_ID` (sign with an AWS KMS ML-DSA-65
 //! key instead of a key file) and `WITNESS_S3_BUCKET` (+ optional `WITNESS_S3_PREFIX`, `AWS_REGION`) for S3-backed state.
 use entropa_core::Probe;
 use entropa_witnessd::{app, FileStateStore, WitnessConfig};
@@ -12,9 +14,23 @@ fn die(m: &str) -> ! {
     std::process::exit(1)
 }
 
+/// On Unix: neither group nor others can read the file.
+#[cfg(unix)]
+fn key_file_private(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o077 == 0
+}
+
+/// Off Unix there is no owner-only access check yet; the file is refused before this matters.
+#[cfg(not(unix))]
+fn key_file_private(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn signer() -> Box<dyn entropa_core::CheckpointSigner + Send + Sync> {
     #[cfg(feature = "aws")]
-    if std::env::var("ENTROPA_KMS_KEY_ID").is_ok() {
+    // set at all (even as a value that is not text) selects KMS; its config then refuses a bad value
+    if std::env::var_os("ENTROPA_KMS_KEY_ID").is_some() {
         use entropa_kms::aws::{AwsKmsClient, AwsKmsConfig};
         use entropa_kms::{KeySpec, KmsSigner};
         let cfg = AwsKmsConfig::from_vars(|k| std::env::var(k).ok())
@@ -25,8 +41,29 @@ fn signer() -> Box<dyn entropa_core::CheckpointSigner + Send + Sync> {
     }
     let key_file =
         std::env::var("WITNESS_KEY_FILE").unwrap_or_else(|_| die("WITNESS_KEY_FILE is not set"));
-    let seed =
-        std::fs::read_to_string(&key_file).unwrap_or_else(|_| die("cannot read the witness key"));
+    // read as raw bytes: a value that is not text refuses like any other value, never counting as unset
+    let raw_mount = std::env::var_os("WITNESS_KEY_MOUNT");
+    let mount = entropa_core::env_text::env_text("WITNESS_KEY_MOUNT", raw_mount.as_deref())
+        .and_then(entropa_witnessd::key_mount)
+        .unwrap_or_else(|e| die(&e));
+    // opened once: the rule is applied to the open file and the key is read from it (never checked by path and read again)
+    use entropa_core::key_read::{read_checked, KeyRead};
+    let mut decision = None;
+    let read = read_checked(std::path::Path::new(&key_file), |meta| {
+        let d = entropa_witnessd::key_file_allowed(key_file_private(meta), cfg!(unix), mount);
+        let ok = d.is_ok();
+        decision = Some(d);
+        ok
+    });
+    match decision {
+        Some(Ok(Some(line))) => eprintln!("{line}"),
+        Some(Err(e)) => die(&e),
+        Some(Ok(None)) | None => {}
+    }
+    let seed = match read {
+        KeyRead::Text(t) => t,
+        _ => die("cannot read the witness key"),
+    };
     Box::new(
         Probe::from_signing_key_hex(seed.trim())
             .unwrap_or_else(|| die("the witness key is not valid")),
@@ -60,8 +97,19 @@ fn main() {
             )
         })
         .collect();
+    // read as raw bytes: a value that is not text is refused, never taken as "use the local directory" (checked on every
+    // build, so a build without S3 support refuses a bucket it cannot read too)
+    let raw_bucket = std::env::var_os("WITNESS_S3_BUCKET");
+    let bucket = entropa_core::env_text::env_text("WITNESS_S3_BUCKET", raw_bucket.as_deref())
+        .unwrap_or_else(|e| die(&e))
+        .map(str::to_string);
+    // a build without S3 support never silently ignores a configured bucket (it would keep state in a local directory)
+    #[cfg(not(feature = "aws"))]
+    if bucket.is_some() {
+        die("WITNESS_S3_BUCKET is set but this build has no S3 support (the aws feature)");
+    }
     #[cfg(feature = "aws")]
-    let router = if let Ok(bucket) = std::env::var("WITNESS_S3_BUCKET") {
+    let router = if let Some(bucket) = bucket {
         let store = entropa_witnessd::s3::S3StateStore::connect(entropa_witnessd::s3::S3Config {
             bucket,
             prefix: std::env::var("WITNESS_S3_PREFIX").unwrap_or_default(),

@@ -241,3 +241,45 @@ where
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(Arc::new(w)))
 }
+
+/// Where the witness key file comes from: strict (the default; the file must be owner-only) or a platform secret volume
+/// (`WITNESS_KEY_MOUNT=secret-volume`), whose file mode the platform sets and the witness then does not check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMount {
+    /// The default: the key file must be owner-only.
+    Strict,
+    /// A platform secret volume: the file mode is not checked, and that is logged at start.
+    SecretVolume,
+}
+
+/// Read `WITNESS_KEY_MOUNT`: unset is strict, `secret-volume` is a secret volume, any other value is refused.
+pub fn key_mount(value: Option<&str>) -> Result<KeyMount, String> {
+    match value {
+        None => Ok(KeyMount::Strict),
+        Some("secret-volume") => Ok(KeyMount::SecretVolume),
+        Some(_) => Err("WITNESS_KEY_MOUNT must be unset or exactly secret-volume".to_string()),
+    }
+}
+
+/// Whether the key file may be used. `private`: on Unix, neither group nor others can read it. Off Unix no key file is used
+/// (no owner-only access check there yet). With a secret volume the file mode is not checked, and the returned line says so
+/// (the caller logs it at start).
+pub fn key_file_allowed(
+    private: bool,
+    unix: bool,
+    mount: KeyMount,
+) -> Result<Option<&'static str>, String> {
+    if !unix {
+        return Err(
+            "key files are not supported on this platform yet (no owner-only access check)"
+                .to_string(),
+        );
+    }
+    match mount {
+        KeyMount::SecretVolume => Ok(Some(
+            "WITNESS_KEY_MOUNT=secret-volume: the key file's mode is not checked, because a platform secret volume sets it",
+        )),
+        KeyMount::Strict if private => Ok(None),
+        KeyMount::Strict => Err("the key file must not be readable by group or others (chmod 600); for a platform secret volume set WITNESS_KEY_MOUNT=secret-volume".to_string()),
+    }
+}

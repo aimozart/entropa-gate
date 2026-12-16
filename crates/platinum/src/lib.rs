@@ -125,12 +125,17 @@ fn key_file_private(_meta: &std::fs::Metadata) -> bool {
 }
 
 fn read_probe(path: &Path, external: bool) -> Res<Probe> {
-    let meta = std::fs::metadata(path).map_err(|_| "no key file (run init first)".to_string())?;
-    // an external path points at a mounted secret (a managed secret store sets its own permissions)
-    if !external && !key_file_private(&meta) {
-        return fail("the key file must not be readable by group or others (chmod 600)");
-    }
-    let seed = std::fs::read_to_string(path).map_err(|_| "cannot read the key file".to_string())?;
+    use entropa_core::key_read::{read_checked, KeyRead};
+    // opened once: checked on the open file and read from it. An external path points at a mounted secret (a managed secret
+    // store sets its own permissions), so only its mode is not checked.
+    let seed = match read_checked(path, |m| external || key_file_private(m)) {
+        KeyRead::Text(t) => t,
+        KeyRead::Missing => return fail("no key file (run init first)"),
+        KeyRead::NotPrivate => {
+            return fail("the key file must not be readable by group or others (chmod 600)")
+        }
+        KeyRead::NotAFile | KeyRead::Unreadable => return fail("cannot read the key file"),
+    };
     Probe::from_signing_key_hex(seed.trim())
         .ok_or_else(|| "the key file is not a valid key".to_string())
 }
@@ -367,7 +372,9 @@ pub fn export_decisions(dir: &Path) -> Res<Value> {
 
 fn export_in(dir: &Path, sub: &str, ledger: Ledger, verified: String) -> Res<Value> {
     let pubkey = node_signer_for(dir, ledger)?.pubkey_hex();
-    if let Ok(urls) = std::env::var("WITNESS_URLS") {
+    // read as raw bytes: a value that is not text is refused, never taken as "no witnesses"
+    let raw_urls = std::env::var_os("WITNESS_URLS");
+    if let Some(urls) = entropa_core::env_text::env_text("WITNESS_URLS", raw_urls.as_deref())? {
         let list: Vec<String> = urls
             .split(',')
             .map(|u| u.trim().to_string())
