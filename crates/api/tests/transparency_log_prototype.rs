@@ -13,6 +13,11 @@ use tower::ServiceExt;
 
 const PARTNER: &str = "acme";
 
+/// A state that knows the test partners' keys (/api/tx takes only a partner's own key).
+fn keyed() -> ProtoState {
+    ProtoState::with_partner_keys(&[("acme-test-key", "acme"), ("globex-test-key", "globex")])
+}
+
 async fn submit(state: &ProtoState, payload: &str) -> usize {
     let resp = router(state.clone())
         .oneshot(
@@ -20,6 +25,7 @@ async fn submit(state: &ProtoState, payload: &str) -> usize {
                 .method("POST")
                 .uri("/api/tx")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer acme-test-key")
                 .body(Body::from(format!(
                     r#"{{"partner":"{PARTNER}","payload":"{payload}"}}"#
                 )))
@@ -56,7 +62,7 @@ async fn fetch_receipt(state: &ProtoState, index: usize) -> (StatusCode, Option<
 
 #[tokio::test]
 async fn submit_then_fetch_receipt_round_trips_and_verifies_end_to_end() {
-    let state = ProtoState::new();
+    let state = keyed();
     let index = submit(&state, "real-customer-hash-abc123").await;
     let (status, receipt, _) = fetch_receipt(&state, index).await;
     assert_eq!(status, StatusCode::OK);
@@ -70,7 +76,7 @@ async fn submit_then_fetch_receipt_round_trips_and_verifies_end_to_end() {
 
 #[tokio::test]
 async fn multiple_submissions_each_get_their_own_verifiable_receipt() {
-    let state = ProtoState::new();
+    let state = keyed();
     let mut indices = Vec::new();
     for payload in ["alpha", "beta", "gamma"] {
         indices.push(submit(&state, payload).await);
@@ -87,7 +93,7 @@ async fn multiple_submissions_each_get_their_own_verifiable_receipt() {
 
 #[tokio::test]
 async fn receipt_for_an_index_beyond_the_log_is_404() {
-    let state = ProtoState::new();
+    let state = keyed();
     submit(&state, "only-one").await;
     let (status, _, _) = fetch_receipt(&state, 99).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -95,7 +101,7 @@ async fn receipt_for_an_index_beyond_the_log_is_404() {
 
 #[tokio::test]
 async fn receipt_for_an_unknown_partner_is_404_not_another_customers_data() {
-    let state = ProtoState::new();
+    let state = keyed();
     submit(&state, "acme-only-record").await;
     let resp = router(state)
         .oneshot(
@@ -115,7 +121,7 @@ async fn a_tampered_receipt_over_the_real_wire_format_fails_verification() {
     // in-process Rust structs -- mutate the actual JSON wire bytes a client would
     // receive (record is hex-encoded on the wire, so tamper the hex, not the
     // pre-encoding string, which never appears literally in the JSON).
-    let state = ProtoState::new();
+    let state = keyed();
     let index = submit(&state, "genuine-payload").await;
     let (_, _, raw_json) = fetch_receipt(&state, index).await;
     let real_hex = hex::encode(b"genuine-payload");
@@ -133,7 +139,7 @@ async fn a_tampered_receipt_over_the_real_wire_format_fails_verification() {
 
 #[tokio::test]
 async fn submitting_malformed_json_is_a_client_error_not_a_crash() {
-    let state = ProtoState::new();
+    let state = keyed();
     let resp = router(state)
         .oneshot(
             Request::builder()
@@ -150,7 +156,7 @@ async fn submitting_malformed_json_is_a_client_error_not_a_crash() {
 
 #[tokio::test]
 async fn submitting_without_a_partner_is_a_client_error() {
-    let state = ProtoState::new();
+    let state = keyed();
     let resp = router(state)
         .oneshot(
             Request::builder()
@@ -171,13 +177,14 @@ async fn a_submitted_label_is_disclosed_in_chain_but_never_changes_the_payload()
     // label rides alongside the opaque payload hash so a customer's own
     // explorer is actually readable, without Entropa ever seeing their real
     // sensitive data (which stays as just the hash).
-    let state = ProtoState::new();
+    let state = keyed();
     let resp = router(state.clone())
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/api/tx")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer acme-test-key")
                 .body(Body::from(
                     r#"{"partner":"acme","payload":"abc123hash","label":"loan-underwriting:approved"}"#,
                 ))
@@ -208,7 +215,7 @@ async fn get_json(state: &ProtoState, path: &str) -> (StatusCode, serde_json::Va
 
 #[tokio::test]
 async fn health_reports_honest_status_no_fake_consensus_fields() {
-    let state = ProtoState::new();
+    let state = keyed();
     submit(&state, "one").await;
     submit(&state, "two").await;
     let (status, body) = get_json(&state, "/api/health").await;
@@ -227,7 +234,7 @@ async fn health_reports_honest_status_no_fake_consensus_fields() {
 
 #[tokio::test]
 async fn health_aggregates_across_multiple_private_trees_without_mixing_their_content() {
-    let state = ProtoState::new();
+    let state = keyed();
     submit(&state, "acme-one").await;
     let resp = router(state.clone())
         .oneshot(
@@ -235,6 +242,7 @@ async fn health_aggregates_across_multiple_private_trees_without_mixing_their_co
                 .method("POST")
                 .uri("/api/tx")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer globex-test-key")
                 .body(Body::from(r#"{"partner":"globex","payload":"globex-one"}"#))
                 .unwrap(),
         )
@@ -249,7 +257,7 @@ async fn health_aggregates_across_multiple_private_trees_without_mixing_their_co
 
 #[tokio::test]
 async fn chain_returns_records_oldest_first_with_real_payloads() {
-    let state = ProtoState::new();
+    let state = keyed();
     submit(&state, "first").await;
     submit(&state, "second").await;
     let (status, body) = get_json(&state, &format!("/api/chain/{PARTNER}")).await;
@@ -265,7 +273,7 @@ async fn chain_returns_records_oldest_first_with_real_payloads() {
 
 #[tokio::test]
 async fn chain_respects_the_limit_query_param() {
-    let state = ProtoState::new();
+    let state = keyed();
     for p in ["a", "b", "c", "d", "e"] {
         submit(&state, p).await;
     }
@@ -279,7 +287,7 @@ async fn chain_respects_the_limit_query_param() {
 
 #[tokio::test]
 async fn chain_for_an_unknown_partner_is_an_empty_array_not_another_customers_data() {
-    let state = ProtoState::new();
+    let state = keyed();
     submit(&state, "acme-only").await;
     let (status, body) = get_json(&state, "/api/chain/globex").await;
     assert_eq!(status, StatusCode::OK);
@@ -291,7 +299,7 @@ async fn chain_for_an_unknown_partner_is_an_empty_array_not_another_customers_da
 /// page size itself displayed as their total attestation count, which is wrong.
 #[tokio::test]
 async fn chain_reports_true_total_via_header_even_when_page_is_capped() {
-    let state = ProtoState::new();
+    let state = keyed();
     for p in ["a", "b", "c", "d", "e"] {
         submit(&state, p).await;
     }
@@ -317,7 +325,7 @@ async fn chain_reports_true_total_via_header_even_when_page_is_capped() {
 
 #[tokio::test]
 async fn record_page_renders_and_confirms_independent_verification() {
-    let state = ProtoState::new();
+    let state = keyed();
     submit(&state, "a-real-record").await;
     let resp = router(state)
         .oneshot(
@@ -342,7 +350,7 @@ async fn record_page_renders_and_confirms_independent_verification() {
 
 #[tokio::test]
 async fn record_page_missing_index_is_404() {
-    let state = ProtoState::new();
+    let state = keyed();
     submit(&state, "only-one").await;
     let resp = router(state)
         .oneshot(
