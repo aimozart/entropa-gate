@@ -1,58 +1,43 @@
 //! The sequencer's pull-and-process step: drains a batch from a
 //! [`Subscriber`], ingests each message into a [`ProtoState`], and acks
-//! only the ones that were actually durably accepted. A message that fails
-//! to parse or ingest is left un-acked, so Pub/Sub redelivers it later
-//! rather than the record silently vanishing. See
+//! the ones that were durably saved. A message whose save failed is left
+//! un-acked, so Pub/Sub redelivers it rather than the record silently
+//! vanishing; a message that can never be recorded is acked, counted and
+//! logged by class instead of being redelivered forever. See
 //! `a stage record (not published)`.
 
-use serde::Deserialize;
-
-use entropa_core::transparency_log::encode_record;
-
 use crate::pull_subscriber::Subscriber;
-use crate::transparency_proto::ProtoState;
+use crate::transparency_proto::{decode_queued, ProtoState};
 
-#[derive(Deserialize)]
-struct QueuedMessage {
-    partner: String,
-    payload: String,
-    #[serde(default)]
-    label: Option<String>,
-}
-
-/// Process one pulled batch: parse each message, ingest its payload, ack
-/// only the ones that succeeded. Returns how many were successfully
-/// ingested, for the caller's own logging/metrics.
+/// Process one pulled batch. A message whose record is saved is acknowledged; a message that can never be recorded
+/// (malformed, a partner that is not a plain slug, a field over the record limit) is acknowledged too, counted and logged
+/// by class, so it is not redelivered forever; a message whose save failed is left unacknowledged, so it is redelivered.
+/// Returns how many were ingested.
 pub async fn drain_and_process<S: Subscriber>(
     state: &ProtoState,
     subscriber: &S,
     max_messages: usize,
 ) -> Result<usize, String> {
     let messages = subscriber.pull(max_messages).await?;
-    let mut succeeded_ack_ids = Vec::new();
+    let mut ack_ids = Vec::new();
     let mut succeeded_count = 0;
 
     for message in messages {
-        let Ok(parsed) = serde_json::from_slice::<QueuedMessage>(&message.data) else {
-            // Malformed message: leave it un-acked so it isn't silently
-            // dropped -- Pub/Sub will redeliver it, and a human/alert can
-            // investigate a message that keeps failing to parse.
-            continue;
+        let (partner, record) = match decode_queued(&message.data) {
+            Ok(decoded) => decoded,
+            Err(class) => {
+                state.record_drop(class);
+                ack_ids.push(message.ack_id);
+                continue;
+            }
         };
-        let Ok(record) = encode_record(&parsed.payload, parsed.label.as_deref()) else {
-            // Oversized field: same treatment as a malformed message (left un-acked).
-            continue;
-        };
-        if state.ingest(&parsed.partner, &record).await.is_ok() {
-            succeeded_ack_ids.push(message.ack_id);
+        if state.ingest(&partner, &record).await.is_ok() {
+            ack_ids.push(message.ack_id);
             succeeded_count += 1;
         }
-        // An ingest failure (e.g. Firestore unreachable) also leaves the
-        // message un-acked for the same reason -- never ack a message
-        // whose record wasn't actually durably written.
     }
 
-    subscriber.ack(&succeeded_ack_ids).await?;
+    subscriber.ack(&ack_ids).await?;
     Ok(succeeded_count)
 }
 

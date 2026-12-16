@@ -156,6 +156,12 @@ async fn submit<P: Publisher + 'static, D: PartnerDirectory + 'static>(
         Ok(json) => json,
         Err(rejection) => return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response(),
     };
+    // refuse here what the sequencer could never record, rather than queue it
+    if let Err(e) =
+        entropa_core::transparency_log::encode_record(&req.payload, req.label.as_deref())
+    {
+        return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response();
+    }
     let submitted_at_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())

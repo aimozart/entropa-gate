@@ -133,6 +133,35 @@ pub struct ProtoState {
     store: Arc<RecordStore>,
     /// One writer at a time per partner, from choosing a record's index until it is saved and in the tree.
     writers: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Queued messages dropped because they can never be recorded, by class.
+    dropped: Arc<Mutex<HashMap<&'static str, u64>>>,
+}
+
+/// The stderr line for a dropped message: its class only, never any part of the message.
+pub(super) fn drop_log_line(class: &str) -> String {
+    format!("transparency: dropped a queued message that can never be recorded (class {class})")
+}
+
+#[derive(serde::Deserialize)]
+struct QueuedMessage {
+    partner: String,
+    payload: String,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+/// Decode one queued message (the ingest tier's JSON) into (partner, record). The error is the class of a message that can
+/// never be recorded, however often it is redelivered: `message` (not the queued JSON), `partner` (not a plain slug) or
+/// `too_large` (a field over the record limit).
+pub(crate) fn decode_queued(data: &[u8]) -> Result<(String, Vec<u8>), &'static str> {
+    let queued: QueuedMessage = serde_json::from_slice(data).map_err(|_| "message")?;
+    if !transparency_persistence::is_valid_partner_slug(&queued.partner) {
+        return Err("partner");
+    }
+    let record =
+        entropa_core::transparency_log::encode_record(&queued.payload, queued.label.as_deref())
+            .map_err(|_| "too_large")?;
+    Ok((queued.partner, record))
 }
 
 impl ProtoState {
@@ -146,7 +175,24 @@ impl ProtoState {
             keys: Arc::new(PartnerKeys::None),
             store: Arc::new(RecordStore::Memory(Mutex::new(MemoryRecords::default()))),
             writers: Arc::new(Mutex::new(HashMap::new())),
+            dropped: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Count and log one queued message dropped because it can never be recorded (`class` only, never the message).
+    pub(crate) fn record_drop(&self, class: &'static str) {
+        *self.dropped.lock().unwrap().entry(class).or_insert(0) += 1;
+        eprintln!("{}", drop_log_line(class));
+    }
+
+    /// How many queued messages of this class were dropped because they can never be recorded.
+    pub fn dropped_messages(&self, class: &str) -> u64 {
+        self.dropped
+            .lock()
+            .unwrap()
+            .get(class)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// For tests of an in-memory state: make every later save fail (`true`) or succeed again (`false`).
@@ -229,6 +275,7 @@ impl ProtoState {
                 RecordStore::Memory(Mutex::new(MemoryRecords::default()))
             }),
             writers: Arc::new(Mutex::new(HashMap::new())),
+            dropped: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
