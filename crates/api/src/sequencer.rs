@@ -75,7 +75,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn acks_only_the_messages_it_actually_ingested() {
+    async fn acks_what_it_ingested_and_what_can_never_be_ingested_but_never_a_failed_save() {
         let state = ProtoState::new();
         let sub = FakeSubscriber::default();
         sub.push("ack-good", br#"{"partner":"acme","payload":"real"}"#);
@@ -84,7 +84,18 @@ mod tests {
         let processed = drain_and_process(&state, &sub, 10).await.unwrap();
 
         assert_eq!(processed, 1);
-        assert_eq!(*sub.acked.lock().unwrap(), vec!["ack-good".to_string()]);
+        let mut acked = sub.acked.lock().unwrap().clone();
+        acked.sort();
+        assert_eq!(acked, vec!["ack-bad".to_string(), "ack-good".to_string()]);
+
+        // a failed save is never acknowledged: the message is redelivered
+        let state = ProtoState::new();
+        state.fail_saves(true);
+        let sub = FakeSubscriber::default();
+        sub.push("ack-unsaved", br#"{"partner":"acme","payload":"real"}"#);
+        let processed = drain_and_process(&state, &sub, 10).await.unwrap();
+        assert_eq!(processed, 0);
+        assert!(sub.acked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
