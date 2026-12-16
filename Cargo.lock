@@ -1186,11 +1186,14 @@ version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "hyper",
+ "hyper-util",
  "jsonwebtoken",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
+ "tower-service",
 ]
 
 [[package]]
@@ -1227,10 +1230,12 @@ version = "0.2.0"
 dependencies = [
  "entropa-core",
  "entropa-egress",
+ "entropa-pack",
  "entropa-tiers",
  "entropa-tokens",
  "hex",
  "proptest",
+ "serde_json",
  "sha2 0.10.9",
 ]
 
@@ -1268,12 +1273,14 @@ dependencies = [
  "entropa-gate",
  "entropa-ledger",
  "entropa-nodecore",
+ "entropa-pack",
  "entropa-platinum",
  "entropa-tokens",
  "entropa-witness",
  "getrandom 0.2.17",
  "hex",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "toml",
 ]
@@ -1347,6 +1354,18 @@ dependencies = [
  "entropa-witness",
  "hex",
  "serde_json",
+]
+
+[[package]]
+name = "entropa-pack"
+version = "0.2.0"
+dependencies = [
+ "entropa-core",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
