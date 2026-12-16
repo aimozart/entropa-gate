@@ -10,8 +10,12 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::service::TowerToHyperService;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use tower_http::timeout::RequestBodyTimeoutLayer;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
@@ -285,13 +289,16 @@ pub fn run(dir: PathBuf) -> Result<(), String> {
         .ok()
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(8080);
-    let bind = std::env::var("BIND").unwrap_or_else(|_| "0.0.0.0".to_string());
+    // loopback unless told otherwise: the deploy script sets BIND=0.0.0.0 itself
+    let bind = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let limits = Limits::from_env();
     let app = router_with(
         dir.clone(),
         shared_signer_for(&dir, Ledger::Decisions),
         shared_signer_for(&dir, Ledger::Evidence),
         shared_signer_for(&dir, Ledger::Council),
-    );
+    )
+    .layer(RequestBodyTimeoutLayer::new(limits.body));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -301,8 +308,72 @@ pub fn run(dir: PathBuf) -> Result<(), String> {
         let listener = tokio::net::TcpListener::bind((bind.as_str(), port))
             .await
             .map_err(|_| "cannot bind".to_string())?;
-        axum::serve(listener, app)
-            .await
-            .map_err(|_| "server stopped".to_string())
+        let addr = listener
+            .local_addr()
+            .map_err(|_| "cannot bind".to_string())?;
+        eprintln!("listening on {addr}");
+        serve_limited(listener, app, &limits).await
     })
+}
+
+/// The server's connection limits, each settable for tests and operators (a value that is not a positive whole number
+/// keeps the default).
+struct Limits {
+    /// A client must send a request's whole header block within this (PLATINUM_HEADER_TIMEOUT_SECS, default 10).
+    header: Duration,
+    /// A request body must arrive within this (PLATINUM_BODY_TIMEOUT_SECS, default 30).
+    body: Duration,
+    /// At most this many connections are served at once; more wait to be accepted (PLATINUM_MAX_CONNECTIONS, default 64).
+    max_connections: usize,
+}
+
+impl Limits {
+    fn from_env() -> Self {
+        let num = |k: &str, default: u64| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(default)
+        };
+        Limits {
+            header: Duration::from_secs(num("PLATINUM_HEADER_TIMEOUT_SECS", 10)),
+            body: Duration::from_secs(num("PLATINUM_BODY_TIMEOUT_SECS", 30)),
+            max_connections: usize::try_from(num("PLATINUM_MAX_CONNECTIONS", 64)).unwrap_or(64),
+        }
+    }
+}
+
+/// Accept connections while a slot is free and serve each over HTTP/1 with a timer, so the header timeout applies.
+async fn serve_limited(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    limits: &Limits,
+) -> Result<(), String> {
+    let slots = Arc::new(tokio::sync::Semaphore::new(limits.max_connections));
+    loop {
+        let slot = slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| "server stopped".to_string())?;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                // out of file handles and the like: wait a moment rather than spin
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let service = TowerToHyperService::new(app.clone());
+        let header = limits.header;
+        tokio::spawn(async move {
+            let _slot = slot;
+            let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(header)
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
 }
