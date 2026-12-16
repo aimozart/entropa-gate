@@ -3,9 +3,8 @@
 
 use crate::lease::Lease;
 use crate::{
-    export_built, log_council_with, log_evidence_with, log_with, shared_signer_for, snapshot,
-    sync_witnesses_from_env, verify_council_with, verify_evidence_with, verify_with, Ledger,
-    SharedSigner,
+    export_built, shared_signer_for, snapshot, sync_witnesses_from_env, verify_council_with,
+    verify_evidence_with, verify_with, write_checked, Ledger, SharedSigner, WriteError,
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
@@ -38,21 +37,19 @@ type Shared = Arc<Node>;
 enum Refused {
     /// The writer lease is not held (another writer has it, or it could not be confirmed).
     NoLease,
-    /// The request or the ledger refused it.
-    Error(String),
+    /// The request was refused; its text goes back to the caller.
+    Request(String),
+    /// The node failed (store, files, signer); its text goes to the operator's log only.
+    Internal(String),
 }
 
 /// Run one write under the writer: the guard is moved into the blocking task, so a cancelled request does not free the
 /// writer before its write ends; the lease is checked there too, right before the write.
 async fn write_one(
     s: Shared,
+    ledger: Ledger,
     signer: Result<SharedSigner, String>,
     body: String,
-    write: fn(
-        &std::path::Path,
-        &dyn entropa_core::CheckpointSigner,
-        &str,
-    ) -> Result<serde_json::Value, String>,
 ) -> (StatusCode, String) {
     let guard = s.write.clone().lock_owned().await;
     let dir = s.dir.clone();
@@ -64,8 +61,11 @@ async fn write_one(
                 return Err(Refused::NoLease);
             }
         }
-        let signer = signer.map_err(Refused::Error)?;
-        write(&dir, &*signer, &body).map_err(Refused::Error)
+        let signer = signer.map_err(Refused::Internal)?;
+        write_checked(&dir, ledger, &*signer, &body).map_err(|e| match e {
+            WriteError::Request(m) => Refused::Request(m),
+            WriteError::Node(m) => Refused::Internal(m),
+        })
     })
     .await;
     match done {
@@ -74,25 +74,34 @@ async fn write_one(
             StatusCode::SERVICE_UNAVAILABLE,
             "{\"error\":\"no writer lease\"}".to_string(),
         ),
-        Ok(Err(Refused::Error(e))) => (
+        Ok(Err(Refused::Request(e))) => (
             StatusCode::BAD_REQUEST,
             format!("{{\"error\":{}}}", serde_json::Value::String(e)),
         ),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{\"error\":\"internal\"}".to_string(),
-        ),
+        Ok(Err(Refused::Internal(e))) => {
+            eprintln!("write failed: {e}");
+            internal()
+        }
+        Err(_) => internal(),
     }
+}
+
+/// The fixed answer for a failure on the node's side: nothing about paths, keys or the store reaches the caller.
+fn internal() -> (StatusCode, String) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{\"error\":\"internal\"}".to_string(),
+    )
 }
 
 async fn decision(State(s): State<Shared>, body: String) -> (StatusCode, String) {
     let signer = s.decisions.clone();
-    write_one(s, signer, body, log_with).await
+    write_one(s, Ledger::Decisions, signer, body).await
 }
 
 async fn evidence_post(State(s): State<Shared>, body: String) -> (StatusCode, String) {
     let signer = s.evidence.clone();
-    write_one(s, signer, body, log_evidence_with).await
+    write_one(s, Ledger::Evidence, signer, body).await
 }
 
 async fn verify_evidence_all(State(s): State<Shared>) -> (StatusCode, String) {
@@ -145,7 +154,7 @@ async fn export_ai(State(s): State<Shared>) -> (StatusCode, String) {
 
 async fn council_post(State(s): State<Shared>, body: String) -> (StatusCode, String) {
     let signer = s.council.clone();
-    write_one(s, signer, body, log_council_with).await
+    write_one(s, Ledger::Council, signer, body).await
 }
 
 async fn verify_council_all(State(s): State<Shared>) -> (StatusCode, String) {
