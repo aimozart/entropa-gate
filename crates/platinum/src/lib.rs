@@ -465,7 +465,13 @@ pub fn export_council_with(dir: &Path, pubkey_hex: &str) -> Res<Value> {
 }
 
 fn export_under(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
-    let pubkey = pubkey_hex.to_string();
+    sync_witnesses_from_env(dir, sub)?;
+    export_built(dir, sub, verified, pubkey_hex)
+}
+
+/// Send the ledger's latest checkpoint to the witnesses named in WITNESS_URLS (best effort: a witness being down never
+/// blocks an export). It writes witness state into the ledger directory, so a server runs it under its writer.
+pub fn sync_witnesses_from_env(dir: &Path, sub: &str) -> Res<()> {
     // read as raw bytes: a value that is not text is refused, never taken as "no witnesses"
     let raw_urls = std::env::var_os("WITNESS_URLS");
     if let Some(urls) = entropa_core::env_text::env_text("WITNESS_URLS", raw_urls.as_deref())? {
@@ -476,10 +482,64 @@ fn export_under(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Re
             .collect();
         for r in sync_witnesses(dir, sub, &list) {
             if let Err(e) = r {
-                eprintln!("witness sync ({sub}) failed: {e}"); // best effort: a witness being down never blocks an export
+                eprintln!("witness sync ({sub}) failed: {e}");
             }
         }
     }
+    Ok(())
+}
+
+/// A copy of one ledger's files (never its lock), taken while the server's writer is held, so a long verification or
+/// export reads a consistent ledger without holding the writer. The copy is removed when this is dropped.
+pub struct Snapshot {
+    root: PathBuf,
+}
+
+impl Snapshot {
+    /// The node directory of the copy (the ledger is at the same `sub` below it).
+    pub fn dir(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Copy the files of the ledger `dir/sub` (not its lock file) into a fresh private directory.
+pub fn snapshot(dir: &Path, sub: &str) -> Res<Snapshot> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let root = std::env::temp_dir().join(format!(
+        "entropa-platinum-snapshot-{}-{}-{n}",
+        std::process::id(),
+        now()
+    ));
+    let snap = Snapshot { root };
+    let from = dir.join(sub);
+    if !from.is_dir() {
+        std::fs::create_dir_all(snap.dir()).map_err(|_| "cannot take a snapshot".to_string())?;
+        return Ok(snap);
+    }
+    let to = snap.dir().join(sub);
+    std::fs::create_dir_all(&to).map_err(|_| "cannot take a snapshot".to_string())?;
+    for entry in std::fs::read_dir(&from).map_err(|_| "cannot take a snapshot".to_string())? {
+        let entry = entry.map_err(|_| "cannot take a snapshot".to_string())?;
+        let name = entry.file_name();
+        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+        if is_file && name != ".lock" {
+            std::fs::copy(entry.path(), to.join(&name))
+                .map_err(|_| "cannot take a snapshot".to_string())?;
+        }
+    }
+    Ok(snap)
+}
+
+/// The export bundle of the ledger `dir/sub` (already verified as `verified`), without the witness sync.
+pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
+    let pubkey = pubkey_hex.to_string();
     let store = FileStore::open(&dir.join(sub)).map_err(|e| format!("{e:?}"))?;
     let mut records = Vec::new();
     for i in 0..store.len() {
