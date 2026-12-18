@@ -89,6 +89,12 @@ pub fn verify(dir: &Path) -> Res<String> {
     })
 }
 
+/// The fingerprint of the node's log key, the key its ledger is checked against: the first 16 hex digits of BLAKE3 over the
+/// public key (the same `key_id` that `status` prints).
+pub fn key_id(dir: &Path) -> Res<String> {
+    Ok(entropa_approvals::key_id(&load(dir)?.pubkey_hex()))
+}
+
 /// Counts and the public key.
 pub fn status(dir: &Path) -> Res<Status> {
     let probe = load(dir)?;

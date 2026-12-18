@@ -117,7 +117,10 @@ fn k1_an_honest_ledger_is_ok_unanchored_with_the_warning_and_prints_no_record_co
     let v = run(&["verify", "--dir", d.to_str().unwrap()]);
     assert_eq!(
         (v.0, v.1.trim().to_string()),
-        (0, "OK records=5 checkpoints=5".to_string())
+        (
+            0,
+            "OK records=5 checkpoints=5\nUnpinned (no key given)".to_string()
+        )
     );
 }
 // Unix only: makes or loads a key file, and key files are refused off Unix (no owner-only access check there yet)
@@ -540,7 +543,10 @@ fn m1_record_writes_v2_checkpoints_and_check_reports_the_format() {
     let v = run(&["verify", "--dir", d.to_str().unwrap()]);
     assert_eq!(
         (v.0, v.1.trim().to_string()),
-        (0, "OK records=4 checkpoints=4".to_string()),
+        (
+            0,
+            "OK records=4 checkpoints=4\nUnpinned (no key given)".to_string()
+        ),
         "the old verify reads v2 ledgers"
     );
     let st = run(&["status", "--dir", d.to_str().unwrap()]);

@@ -1,8 +1,8 @@
 //! `entropa-platinum` command line (see the library docs).
 use entropa_platinum::{
     export_council, export_decisions, export_evidence, init, keys_add, keys_check, log,
-    log_council, log_evidence, node_signer_for, verify, verify_council, verify_evidence, Ledger,
-    Res,
+    log_council, log_evidence, node_signer_for, verify_council_with, verify_evidence_with,
+    verify_with, Ledger, Res,
 };
 use std::io::Read;
 use std::path::Path;
@@ -32,10 +32,10 @@ fn main() {
                 .read_to_string(&mut s);
             log_council(Path::new(d), &s).map(|v| v.to_string())
         }
-        (Some("verify-council"), Some(d)) => verify_council(Path::new(d)),
+        (Some(c @ ("verify" | "verify-evidence" | "verify-council")), Some(d)) => {
+            verify_cmd(c, Path::new(d), &args[2..])
+        }
         (Some("export-council"), Some(d)) => export_council(Path::new(d)).map(|v| v.to_string()),
-        (Some("verify"), Some(d)) => verify(Path::new(d)),
-        (Some("verify-evidence"), Some(d)) => verify_evidence(Path::new(d)),
         (Some("export-evidence"), Some(d)) => export_evidence(Path::new(d)).map(|v| v.to_string()),
         (Some("export-decisions"), Some(d)) => export_decisions(Path::new(d)).map(|v| v.to_string()),
         (Some("pubkey"), Some(d)) => {
@@ -57,7 +57,7 @@ fn main() {
             entropa_platinum::serve::run(Path::new(d).to_path_buf()).map(|()| String::new())
         }
         _ => Err(
-            "usage: entropa-platinum init|log|log-evidence|log-council|verify|verify-evidence|verify-council|export-evidence|export-council|export-decisions|pubkey [LEDGER]|keys-add DIR LEDGER|keys-check DIR [--allow-legacy]|serve DIR"
+            "usage: entropa-platinum init|log|log-evidence|log-council|verify|verify-evidence|verify-council [--log-key FINGERPRINT]|export-evidence|export-council|export-decisions|pubkey [LEDGER]|keys-add DIR LEDGER|keys-check DIR [--allow-legacy]|serve DIR"
                 .to_string(),
         ),
     };
@@ -71,4 +71,46 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// `verify`, `verify-evidence` or `verify-council DIR [--log-key FINGERPRINT]`: the OK line of the ledger, then the verdict line
+/// on its log key: `Verified against log key FINGERPRINT` when the key is the pinned one, `Unpinned (no key given)` without a
+/// pin. Another key, a malformed fingerprint or a stray word is refused before anything is verified.
+fn verify_cmd(cmd: &str, dir: &Path, rest: &[String]) -> Res<String> {
+    let pin = match rest {
+        [] => None,
+        [k, p] if k == "--log-key" => {
+            if p.len() != 16 || !p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err("the pinned log key must be 16 lower-case hex digits".to_string());
+            }
+            Some(p.as_str())
+        }
+        _ => {
+            return Err(format!(
+                "usage: entropa-platinum {cmd} DIR [--log-key FINGERPRINT]"
+            ))
+        }
+    };
+    let ledger = match cmd {
+        "verify" => Ledger::Decisions,
+        "verify-evidence" => Ledger::Evidence,
+        _ => Ledger::Council,
+    };
+    let pubkey = node_signer_for(dir, ledger)?.pubkey_hex();
+    let fp = entropa_approvals::key_id(&pubkey);
+    let verdict = match pin {
+        None => "Unpinned (no key given)".to_string(),
+        Some(p) if p == fp => format!("Verified against log key {fp}"),
+        Some(_) => {
+            return Err(format!(
+                "refused: the ledger's log key {fp} is not the pinned key"
+            ))
+        }
+    };
+    let ok = match ledger {
+        Ledger::Decisions => verify_with(dir, &pubkey),
+        Ledger::Evidence => verify_evidence_with(dir, &pubkey),
+        Ledger::Council => verify_council_with(dir, &pubkey),
+    }?;
+    Ok(format!("{ok}\n{verdict}"))
 }

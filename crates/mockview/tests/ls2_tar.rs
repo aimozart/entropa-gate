@@ -286,7 +286,7 @@ fn v1_the_reader_command_verifies_the_extracted_tar_with_only_the_public_key() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(
         String::from_utf8_lossy(&o.stdout).trim(),
-        "OK records=14 checkpoints=14"
+        "OK records=14 checkpoints=14\nVerified against log key 2457e2e067a63899"
     );
 }
 
@@ -377,7 +377,7 @@ fn v3_the_reader_command_works_on_read_only_media_and_refuses_a_path_with_no_led
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(
         String::from_utf8_lossy(&o.stdout).trim(),
-        "OK records=9 checkpoints=9"
+        "OK records=9 checkpoints=9\nVerified against log key 2457e2e067a63899"
     );
     assert!(!x.join("evidence-ledger/.lock").exists());
     // a path with no ledger in it: refused, not "OK records=0"
