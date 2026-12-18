@@ -191,8 +191,18 @@ struct NodeTrust {
     audience: String,
     subjects: BTreeMap<String, Handle>,
 }
+/// One of the node's trust files (work trust, revocation list, approvals directory), read only when it is a plain file, not a
+/// link, that belongs to the node directory's owner and that neither group nor others may write.
+fn read_trusted(dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let p = dir.join(name);
+    let plain = std::fs::symlink_metadata(&p).ok()?.file_type().is_file();
+    if !plain || !owner_only_writable(dir, &p) {
+        return None;
+    }
+    std::fs::read(&p).ok()
+}
 fn node_trust(dir: &Path) -> Option<NodeTrust> {
-    let t = std::fs::read_to_string(dir.join("work-trust.json")).ok()?;
+    let t = String::from_utf8(read_trusted(dir, "work-trust.json")?).ok()?;
     let v: Value = serde_json::from_str(&t).ok()?;
     let mut subjects = BTreeMap::new();
     for (k, h) in v["subjects"].as_object()? {
@@ -338,8 +348,8 @@ pub fn record_work(
     now: u64,
 ) -> Result<WorkReceipt, WorkError> {
     let trust = node_trust(dir).ok_or(WorkError::Refused("not_configured"))?;
-    let revocations = std::fs::read(dir.join("work-revocations.bin"))
-        .map_err(|_| WorkError::Refused("revocation_missing"))?;
+    let revocations = read_trusted(dir, "work-revocations.bin")
+        .ok_or(WorkError::Refused("revocation_missing"))?;
     let mut t = Trust::default();
     t.add(&trust.issuer);
     let policy = Policy {
@@ -847,7 +857,7 @@ pub fn set_directory_file(dir: &Path, file: &Path) -> Res<()> {
     set_directory(dir, &d)
 }
 fn load_directory(dir: &Path) -> Option<Directory> {
-    parse_directory(&std::fs::read_to_string(dir.join("approvals-directory.json")).ok()?)
+    parse_directory(&String::from_utf8(read_trusted(dir, "approvals-directory.json")?).ok()?)
 }
 fn parse_directory(text: &str) -> Option<Directory> {
     let v: Value = serde_json::from_str(text).ok()?;
