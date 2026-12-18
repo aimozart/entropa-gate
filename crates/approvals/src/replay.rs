@@ -20,6 +20,7 @@ pub(crate) struct Decided {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReqState {
+    version: u8,
     request_id: String,
     requester: String,
     class: ActionClass,
@@ -106,13 +107,22 @@ fn apply(
             subject_hash,
             subject_ref: _,
             valid_for_secs,
+            node,
         } => {
-            if e.request_id != codec::derive_request_id(&e.actor, *action_class, subject_hash, e.ts)
+            if e.request_id
+                != codec::derive_request_id(
+                    &e.actor,
+                    *action_class,
+                    subject_hash,
+                    e.ts,
+                    node.as_deref(),
+                )
                 || state.requests.iter().any(|r| r.request_id == e.request_id)
             {
                 return Err(RejectReason::Malformed);
             }
             state.requests.push(ReqState {
+                version: e.version,
                 request_id: e.request_id.clone(),
                 requester: e.actor.clone(),
                 class: *action_class,
@@ -131,6 +141,10 @@ fn apply(
                 .iter_mut()
                 .find(|r| r.request_id == e.request_id)
                 .ok_or(RejectReason::NoSuchRequest)?;
+            // an event answers a request of its own version only
+            if req.version != e.version {
+                return Err(RejectReason::Malformed);
+            }
             if req.decision.is_some() {
                 return Err(RejectReason::Superseded);
             }
@@ -168,6 +182,9 @@ fn apply(
                 .iter_mut()
                 .find(|r| r.request_id == e.request_id)
                 .ok_or(RejectReason::BadConsume)?;
+            if req.version != e.version {
+                return Err(RejectReason::Malformed);
+            }
             match &req.decision {
                 Some(d) if d.approved && !req.consumed => {
                     req.consumed = true;
