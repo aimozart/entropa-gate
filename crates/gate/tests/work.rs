@@ -1428,3 +1428,60 @@ fn t36_a_duplicate_is_found_by_content_whatever_its_spelling_and_a_replayed_copy
     let _ = replay_outbox(&n.dir, NOW + 3);
     assert!(records(&n).starts_with("OK records=2 "), "{}", records(&n));
 }
+
+// Unix only: makes a node key, symbolic links and changes permission bits
+#[cfg(unix)]
+#[test]
+fn t37_a_trust_revocation_or_directory_file_others_can_write_or_a_link_is_not_trusted() {
+    use std::os::unix::fs::PermissionsExt;
+    for f in ["work-trust.json", "work-revocations.bin"] {
+        for how in ["group-writable", "other-writable", "link"] {
+            let n = node();
+            let p = n.dir.join(f);
+            let t = tempfile::tempdir().unwrap();
+            match how {
+                "group-writable" => {
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o620)).unwrap()
+                }
+                "other-writable" => {
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o602)).unwrap()
+                }
+                _ => {
+                    let elsewhere = t.path().join(f);
+                    std::fs::rename(&p, &elsewhere).unwrap();
+                    std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
+                }
+            }
+            let r = record_work(&n.dir, &bob(&n), &req("red_commit"), NOW);
+            assert!(r.is_err(), "{f} {how}: recorded");
+            assert!(
+                verify_work(&n.dir).map_or(true, |s| s.starts_with("OK records=0 ")),
+                "{f} {how}"
+            );
+        }
+    }
+    for how in ["group-writable", "other-writable", "link"] {
+        let n = node();
+        let a = appr_dir(&n, None, true);
+        let p = n.dir.join("approvals-directory.json");
+        let t = tempfile::tempdir().unwrap();
+        match how {
+            "group-writable" => {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o620)).unwrap()
+            }
+            "other-writable" => {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o602)).unwrap()
+            }
+            _ => {
+                let elsewhere = t.path().join("approvals-directory.json");
+                std::fs::rename(&p, &elsewhere).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
+            }
+        }
+        let e = ApprovalEvent::request(&a.bob_id, NOW, ActionClass::Publish, H1, "work", 3600);
+        assert!(
+            record_approval(&n.dir, &signed(&a.bob, &e), NOW).is_err(),
+            "approvals-directory.json {how}: recorded"
+        );
+    }
+}
