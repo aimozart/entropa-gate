@@ -22,7 +22,9 @@ pub mod lease;
 pub mod lease_gcs;
 pub mod serve;
 mod witnesses;
-pub use witnesses::{kept_statements, sync_witnesses};
+pub use witnesses::{
+    ask_witnesses, kept_statements, plan_sync, sync_witnesses, write_back, SyncPlan, WitnessReply,
+};
 
 /// Result with a short, input-free error text.
 pub type Res<T> = Result<T, String>;
