@@ -86,6 +86,30 @@ async fn c1_a_cancelled_write_keeps_the_writer_until_it_ends_so_the_next_write_w
     assert!(body.contains("records=2"), "{body}");
 }
 
+/// The fixed answer to a verify or export past the read limit (the only answer a read here may retry on).
+const BUSY_BODY: &str = "{\"error\":\"too many reads at once, retry later\"}";
+/// A read answered with exactly that is tried again, at most this many times and for at most this long in all.
+const READ_TRIES: u32 = 300;
+const READ_TIME: Duration = Duration::from_secs(30);
+
+/// Send a verify or export; while it is answered 503 with exactly [`BUSY_BODY`], wait 20 ms and send it again (bounded by
+/// [`READ_TRIES`] and [`READ_TIME`]). Any other answer is returned as it is, for the caller to check.
+async fn read_retrying(app: axum::Router, path: &str) -> (StatusCode, String) {
+    let start = std::time::Instant::now();
+    for _ in 0..READ_TRIES {
+        let (code, body) = text(app.clone().oneshot(get(path)).await.unwrap()).await;
+        if !(code == StatusCode::SERVICE_UNAVAILABLE && body == BUSY_BODY) {
+            return (code, body);
+        }
+        assert!(
+            start.elapsed() < READ_TIME,
+            "{path}: still refused as busy after {READ_TIME:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{path}: still refused as busy after {READ_TRIES} tries");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn c2_verifies_and_exports_beside_writes_all_answer_correctly() {
     let d = node("c2");
@@ -98,13 +122,13 @@ async fn c2_verifies_and_exports_beside_writes_all_answer_correctly() {
             text(a.oneshot(post(req(n))).await.unwrap()).await
         }));
         let a = app.clone();
-        tasks.push(tokio::spawn(async move {
-            text(a.oneshot(get("/v1/verify")).await.unwrap()).await
-        }));
+        tasks.push(tokio::spawn(
+            async move { read_retrying(a, "/v1/verify").await },
+        ));
         let a = app.clone();
-        tasks.push(tokio::spawn(async move {
-            text(a.oneshot(get("/v1/export")).await.unwrap()).await
-        }));
+        tasks.push(tokio::spawn(
+            async move { read_retrying(a, "/v1/export").await },
+        ));
     }
     for t in tasks {
         let (code, body) = t.await.unwrap();
