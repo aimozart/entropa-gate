@@ -80,10 +80,8 @@ impl ServerHandler for EntropaMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.to_string();
         if !TOOL_NAMES.contains(&name.as_str()) {
-            return Err(ErrorData::invalid_params(
-                format!("Unknown tool: {name}"),
-                None,
-            ));
+            // fixed text: the name can hold any characters and is not echoed
+            return Err(ErrorData::invalid_params("Unknown tool", None));
         }
         let args = Value::Object(request.arguments.unwrap_or_default());
         let started = std::time::Instant::now();
