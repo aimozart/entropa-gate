@@ -1080,3 +1080,85 @@ pub fn read_approvals(dir: &Path) -> Res<Vec<SignedEvent>> {
     }
     Ok(out)
 }
+
+// Unix only: owner and permission bits
+#[cfg(all(test, unix))]
+mod read_owned_file_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::read_owned_file;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+
+    /// A node-like directory (owner-only) holding `f`, a plain owner-only file that reads "checked".
+    #[cfg(unix)]
+    fn setup(tag: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let k = SEQ.fetch_add(1, Ordering::SeqCst);
+        let d =
+            std::env::temp_dir().join(format!("gate-read-owned-{tag}-{}-{k}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let f = d.join("f");
+        put(&f, b"checked", 0o600);
+        (d, f)
+    }
+    #[cfg(unix)]
+    fn put(p: &Path, b: &[u8], mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(p, b).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    /// Put `new` in the place of `f` (rename over it, as another writer would).
+    #[cfg(unix)]
+    fn swap(d: &Path, f: &Path, make: impl FnOnce(&Path)) {
+        let new = d.join("new");
+        make(&new);
+        std::fs::rename(&new, f).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ro1_a_file_put_in_place_after_the_check_is_not_the_one_read() {
+        let (d, f) = setup("ro1");
+        let got = read_owned_file(&d, &f, Some(64), || {
+            swap(&d, &f, |n| put(n, b"swapped", 0o600));
+        });
+        assert_eq!(got.unwrap(), b"checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ro2_a_link_put_in_place_after_the_check_is_not_followed() {
+        let (d, f) = setup("ro2");
+        let open = d.join("anyone-writes");
+        put(&open, b"anyone", 0o666);
+        let got = read_owned_file(&d, &f, Some(64), || {
+            swap(&d, &f, |n| std::os::unix::fs::symlink(&open, n).unwrap());
+        });
+        assert_eq!(got.unwrap(), b"checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ro3_an_oversized_file_put_in_place_after_the_check_is_not_read() {
+        let (d, f) = setup("ro3");
+        let got = read_owned_file(&d, &f, Some(64), || {
+            swap(&d, &f, |n| put(n, &[b'x'; 65], 0o600));
+        });
+        assert_eq!(got.unwrap(), b"checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ro4_a_link_or_a_file_others_can_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, f) = setup("ro4");
+        let link = d.join("link");
+        std::os::unix::fs::symlink(&f, &link).unwrap();
+        assert!(read_owned_file(&d, &link, None, || {}).is_err());
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o620)).unwrap();
+        assert!(read_owned_file(&d, &f, None, || {}).is_err());
+    }
+}
