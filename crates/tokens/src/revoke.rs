@@ -153,8 +153,19 @@ pub(crate) fn read_revocations(
     if p.now.saturating_sub(issued_at) > p.rev_max_age {
         return Err(Deny::RevocationStale);
     }
-    // the rule on the newest list seen comes next; the record is passed through unread until then
-    let _ = seen.map(|s| &s.newest);
+    if let Some(seen) = seen {
+        // a record that cannot be read (a holder panicked) refuses: fail closed
+        let Ok(mut newest) = seen.newest.lock() else {
+            return Err(bad);
+        };
+        match newest.get(kid) {
+            Some(&n) if issued_at < n => return Err(Deny::RevocationStale),
+            Some(_) => {}
+            None if newest.len() >= MAX_ISSUERS_SEEN => return Err(bad),
+            None => {}
+        }
+        newest.insert(kid.to_string(), issued_at);
+    }
     Ok(entries.into_iter().map(|e| e.0).collect())
 }
 
