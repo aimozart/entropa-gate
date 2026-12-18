@@ -40,6 +40,14 @@ impl FileSource {
         if records.len() != export.checkpoint.size {
             return Err("the number of records does not match the checkpoint size".into());
         }
+        // the records must be exactly the ones the checkpoint's root covers, in order
+        // (an empty log's checkpoint carries the hash of the empty leaf, as the log itself writes it)
+        use entropa_core::merkle::{leaf_hash, root as merkle_root};
+        let leaves: Vec<_> = records.iter().map(|r| leaf_hash(r)).collect();
+        let root = merkle_root(&leaves).unwrap_or_else(|| leaf_hash(b""));
+        if root != export.checkpoint.root {
+            return Err("the records do not match the checkpoint root".into());
+        }
         Ok(Self {
             head: export.checkpoint,
             records,
