@@ -373,7 +373,13 @@ pub fn decode_event(payload: &str) -> Result<Event, LedgerError> {
         }
         _ => return Err(invalid("sig", "must be lowercase hex")),
     };
-    Ok(Event { fields, sig })
+    let ev = Event { fields, sig };
+    // One event has one payload: the writer's bytes. Whitespace or another key order would give the same signed event
+    // a second payload, and so a second leaf hash.
+    if encode_event(&ev)? != payload {
+        return Err(invalid("payload", "not in canonical form"));
+    }
+    Ok(ev)
 }
 
 /// Decode an event and verify its signature under `pubkey_hex`.
