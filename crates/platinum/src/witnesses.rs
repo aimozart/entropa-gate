@@ -20,7 +20,10 @@ fn client() -> reqwest::blocking::Client {
         .unwrap_or_default()
 }
 
-fn load_state(p: &Path) -> BTreeMap<String, (String, usize)> {
+/// What one witness accepted last: its key, the size, and the root (absent in state kept by older versions).
+type Kept = (String, usize, Option<String>);
+
+fn load_state(p: &Path) -> BTreeMap<String, Kept> {
     let v: Value = std::fs::read_to_string(p)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -34,6 +37,7 @@ fn load_state(p: &Path) -> BTreeMap<String, (String, usize)> {
                         (
                             e["pubkey"].as_str()?.to_string(),
                             e["size"].as_u64()? as usize,
+                            e["root"].as_str().map(str::to_string),
                         ),
                     ))
                 })
@@ -42,10 +46,13 @@ fn load_state(p: &Path) -> BTreeMap<String, (String, usize)> {
         .unwrap_or_default()
 }
 
-fn save_state(p: &Path, s: &BTreeMap<String, (String, usize)>) -> Res<()> {
+fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
     let v: Value = s
         .iter()
-        .map(|(k, (pk, n))| (k.clone(), json!({"pubkey": pk, "size": n})))
+        .map(|(k, (pk, n, root))| match root {
+            Some(r) => (k.clone(), json!({"pubkey": pk, "size": n, "root": r})),
+            None => (k.clone(), json!({"pubkey": pk, "size": n})),
+        })
         .collect::<serde_json::Map<_, _>>()
         .into();
     std::fs::write(p, v.to_string()).map_err(|_| "cannot save the witness state".to_string())
@@ -80,7 +87,7 @@ pub struct SyncPlan {
     urls: Vec<String>,
     leaves: Vec<[u8; 32]>,
     cp: entropa_core::transparency_log::Checkpoint,
-    state: BTreeMap<String, (String, usize)>,
+    state: BTreeMap<String, Kept>,
 }
 
 /// A verified statement from one witness for the checkpoint sent, not yet kept.
@@ -126,7 +133,7 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
         .map(|url| -> Res<Option<WitnessReply>> {
             let base = url.trim_end_matches('/');
             let (pubkey, done) = match plan.state.get(base) {
-                Some((pk, n)) => (pk.clone(), *n),
+                Some((pk, n, _)) => (pk.clone(), *n),
                 None => {
                     let pk = client().get(format!("{base}/v1/pubkey")).send().map_err(|_| "witness unreachable".to_string())?.text().map_err(|_| "witness reply".to_string())?;
                     (pk.trim().to_string(), 0)
@@ -166,7 +173,11 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
 }
 
 /// Keep `replies` in the ledger at `ledger` (the live one, or a copy): each statement is appended to the kept statements
-/// and its witness's state is set to it. One result per reply.
+/// and its witness's state is set to it, but a witness's state never moves backwards (the state is read again here, so a
+/// reply asked for outside the writer is judged against what was kept meanwhile): a reply for a smaller size than kept is
+/// stale and dropped; the same size and root is kept already (nothing appended); the same size with another root is the
+/// witness contradicting itself, refused and logged ("witness equivocation"); a reply under another key than the one kept
+/// is refused. One result per reply.
 pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
     let state_path = ledger.join("witness-state.json");
     let stmts_path = ledger.join("witness-statements.jsonl");
@@ -175,13 +186,35 @@ pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
         .iter()
         .map(|r| -> Res<()> {
             use std::io::Write;
+            if let Some((pk, size, root)) = state.get(&r.base) {
+                if *pk != r.pubkey {
+                    return Err("witness key changed: reply refused".to_string());
+                }
+                if r.size < *size {
+                    eprintln!(
+                        "stale witness reply: {} size {} (kept {size})",
+                        r.base, r.size
+                    );
+                    return Err("stale witness reply".to_string());
+                }
+                if r.size == *size {
+                    if root.as_ref().is_some_and(|k| *k != r.root) {
+                        eprintln!("witness equivocation: {} size {}", r.base, r.size);
+                        return Err(format!("witness equivocation at size {}", r.size));
+                    }
+                    return Ok(());
+                }
+            }
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&stmts_path)
                 .map_err(|_| "cannot save the statement".to_string())?;
             writeln!(f, "{}", r.statement).map_err(|_| "cannot save the statement".to_string())?;
-            state.insert(r.base.clone(), (r.pubkey.clone(), r.size));
+            state.insert(
+                r.base.clone(),
+                (r.pubkey.clone(), r.size, Some(r.root.clone())),
+            );
             save_state(&state_path, &state)
         })
         .collect()

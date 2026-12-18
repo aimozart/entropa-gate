@@ -4,8 +4,9 @@
 use crate::lease::{Lease, LeaseConfig, SystemClock};
 use crate::lease_gcs::GcsStore;
 use crate::{
-    export_built, shared_signer_for, snapshot, sync_witnesses_from_env, verify_council_with,
-    verify_evidence_with, verify_with, write_checked, Ledger, SharedSigner, WriteError,
+    ask_witnesses, export_built, plan_sync, shared_signer_for, snapshot, verify_council_with,
+    verify_evidence_with, verify_with, witness_urls_from_env, write_back, write_checked, Ledger,
+    SharedSigner, WriteError,
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
@@ -62,6 +63,8 @@ struct Node {
     pause: Option<ReadPause>,
     /// One permit per verify or export running now; a read that finds none free is answered 503 at once.
     reads: Arc<tokio::sync::Semaphore>,
+    /// Held by the one export that is asking the witnesses; another export meanwhile does not ask them again.
+    witness_flight: Arc<std::sync::Mutex<()>>,
 }
 
 /// A step run inside each verify or export while its copy of the ledger exists (tests hold reads there).
@@ -145,8 +148,8 @@ async fn council_post(State(s): State<Shared>, body: String) -> (StatusCode, Str
     write_one(s, Ledger::Council, signer, body).await
 }
 
-/// How a verify or export reads its ledger: the writer is held only while the ledger is copied (and, for an export, while
-/// the witness sync writes into the ledger directory); the long replay reads the copy, which is removed when it ends.
+/// How a verify or export reads its ledger: the writer is held only while the ledger is copied; the long replay reads the
+/// copy, which is removed when it ends. An export also asks the witnesses (see [`ask_witnesses_outside_writer`]).
 /// Each read first takes a read permit, without waiting: none free means 503 at once, before the writer is asked for. The
 /// permit moves into the work and is given back when the work ends and its copy is removed, also when the client went away
 /// (the work runs on) or the work panicked; it is not held while the answer is sent.
@@ -165,9 +168,11 @@ async fn snapshot_read(
         )
             .into_response();
     };
+    let write = s.write.clone();
     let writer = s.write.clone().lock_owned().await;
     let dir = s.dir.clone();
     let pause = s.pause.clone();
+    let flight = s.witness_flight.clone();
     let pubkey = signer
         .as_ref()
         .map(|k| k.pubkey_hex())
@@ -175,13 +180,12 @@ async fn snapshot_read(
     match tokio::task::spawn_blocking(move || {
         // declared first, so given back last: after the copy below is removed
         let _permit = permit;
-        if export {
-            // the witness sync writes into the ledger directory: under the writer
-            sync_witnesses_from_env(&dir, sub)?;
-        }
         let snap = snapshot(&dir, sub);
         drop(writer);
         let (snap, pubkey) = (snap?, pubkey?);
+        if export {
+            ask_witnesses_outside_writer(&dir, snap.dir(), sub, &write, &flight)?;
+        }
         if let Some(p) = pause {
             p();
         }
@@ -199,6 +203,66 @@ async fn snapshot_read(
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
     }
     .into_response()
+}
+
+/// An export's witness sync, without holding the writer while the witnesses are asked: what to send is read from the
+/// export's copy of the ledger, the witnesses are asked with no lock held, and only keeping their statements takes the
+/// writer again (briefly), in the live ledger and then in the copy, so the export carries them. Keeping never moves a
+/// witness's state backwards (see [`write_back`]). One export asks at a time: another export meanwhile skips the asking and
+/// carries the statements already kept (never a wrong one; at worst fewer than possible).
+fn ask_witnesses_outside_writer(
+    dir: &std::path::Path,
+    copy: &std::path::Path,
+    sub: &str,
+    write: &tokio::sync::Mutex<()>,
+    flight: &std::sync::Mutex<()>,
+) -> Result<(), String> {
+    let urls = witness_urls_from_env()?;
+    if urls.is_empty() {
+        return Ok(());
+    }
+    let Ok(_asking) = flight.try_lock() else {
+        return Ok(());
+    };
+    let plan = match plan_sync(&copy.join(sub), &urls) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            eprintln!("witness sync ({sub}) failed: {e}");
+            return Ok(());
+        }
+    };
+    let mut replies = Vec::new();
+    for r in ask_witnesses(&plan) {
+        match r {
+            Ok(Some(reply)) => replies.push(reply),
+            Ok(None) => {}
+            Err(e) => eprintln!("witness sync ({sub}) failed: {e}"),
+        }
+    }
+    if replies.is_empty() {
+        return Ok(());
+    }
+    let kept: Vec<_> = {
+        let _writer = write.blocking_lock();
+        write_back(&dir.join(sub), &replies)
+            .into_iter()
+            .zip(replies)
+            .filter_map(|(r, reply)| match r {
+                Ok(()) => Some(reply),
+                Err(e) => {
+                    eprintln!("witness sync ({sub}) failed: {e}");
+                    None
+                }
+            })
+            .collect()
+    };
+    for r in write_back(&copy.join(sub), &kept) {
+        if let Err(e) = r {
+            eprintln!("witness sync ({sub}) failed: {e}");
+        }
+    }
+    Ok(())
 }
 
 async fn verify_all(State(s): State<Shared>) -> Response {
@@ -319,6 +383,7 @@ fn router_full(
             lease,
             pause,
             reads: Arc::new(tokio::sync::Semaphore::new(max_reads)),
+            witness_flight: Arc::new(std::sync::Mutex::new(())),
         }))
 }
 
