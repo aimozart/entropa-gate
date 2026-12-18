@@ -1485,3 +1485,39 @@ fn t37_a_trust_revocation_or_directory_file_others_can_write_or_a_link_is_not_tr
         );
     }
 }
+
+// Unix only: makes a node key, a symbolic link and changes permission bits
+#[cfg(unix)]
+#[test]
+fn t38_a_revocation_list_others_can_write_or_a_link_is_refused_as_missing_and_nothing_is_recorded()
+{
+    use std::os::unix::fs::PermissionsExt;
+    for how in ["group-writable", "other-writable", "link"] {
+        let n = node();
+        let p = n.dir.join("work-revocations.bin");
+        let t = tempfile::tempdir().unwrap();
+        match how {
+            "group-writable" => {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o620)).unwrap()
+            }
+            "other-writable" => {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o602)).unwrap()
+            }
+            _ => {
+                let elsewhere = t.path().join("work-revocations.bin");
+                std::fs::rename(&p, &elsewhere).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
+            }
+        }
+        assert_eq!(
+            refused(record_work(&n.dir, &bob(&n), &req("red_commit"), NOW)),
+            "revocation_missing",
+            "{how}"
+        );
+        assert!(
+            records(&n).starts_with("OK records=0 "),
+            "{how}: {}",
+            records(&n)
+        );
+    }
+}
