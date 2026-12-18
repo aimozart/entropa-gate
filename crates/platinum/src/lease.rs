@@ -67,6 +67,8 @@ pub struct Lease {
     holder: String,
     cfg: LeaseConfig,
     held: Mutex<Option<Held>>,
+    /// The generation of a lease object whose expiry no honest holder writes, and when this process first saw it.
+    far: Mutex<Option<(u64, u64)>>,
 }
 
 impl Lease {
@@ -85,6 +87,7 @@ impl Lease {
             holder: holder.to_string(),
             cfg,
             held: Mutex::new(None),
+            far: Mutex::new(None),
         }
     }
 
@@ -117,7 +120,7 @@ impl Lease {
         let (expected, writable_from) = match self.store.read(&self.name).map_err(text)? {
             None => (0, now),
             Some((body, generation)) => {
-                let old = old_expiry(&body)?;
+                let old = self.bounded_expiry(old_expiry(&body)?, generation, now);
                 if old > now {
                     return Ok(false);
                 }
@@ -203,6 +206,33 @@ impl Lease {
         if let Some(h) = self.state().take() {
             let _ = self.store.delete_if(&self.name, h.generation);
         }
+    }
+}
+
+impl Lease {
+    /// An expiry beyond now + ttl + margin is one no honest holder writes (it writes now + ttl): it is held only until
+    /// ttl after this process first saw that generation, so a takeover writes from first seen + ttl + margin, never at once.
+    /// A new generation (an honest holder renewing) counts afresh, and so does a restarted process (it waits longer, never
+    /// less).
+    fn bounded_expiry(&self, expiry: u64, generation: u64, now: u64) -> u64 {
+        let bound = now
+            .saturating_add(self.cfg.ttl)
+            .saturating_add(self.cfg.margin);
+        if expiry <= bound {
+            return expiry;
+        }
+        let mut far = self
+            .far
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let first = match *far {
+            Some((g, t)) if g == generation => t,
+            _ => {
+                *far = Some((generation, now));
+                now
+            }
+        };
+        first.saturating_add(self.cfg.ttl)
     }
 }
 
