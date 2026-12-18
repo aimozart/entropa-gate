@@ -6,12 +6,17 @@
 use entropa_platinum::{write_back, WitnessReply};
 use std::path::{Path, PathBuf};
 
+/// Makes every temporary directory name of this process unique, also for two calls in one clock tick.
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn ledger(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("wwb-{tag}-{}-{nanos}", std::process::id()));
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "wwb-{tag}-{}-{nanos}-{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
