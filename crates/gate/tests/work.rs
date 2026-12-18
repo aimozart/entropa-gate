@@ -1238,3 +1238,64 @@ fn t32_an_outbox_entry_larger_than_any_event_is_set_aside_unread() {
         "the entry was not set aside"
     );
 }
+
+// Unix only: makes a node key and changes permission bits
+#[cfg(unix)]
+#[test]
+fn t33_an_outbox_others_can_write_is_refused_and_nothing_is_recorded() {
+    use std::os::unix::fs::PermissionsExt;
+    for (what, mode) in [("outbox", 0o777), ("outbox", 0o720), ("outbox/done", 0o707)] {
+        let n = node();
+        let entry = one_queued(&n);
+        let d = n.dir.join(what);
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+        let r = replay_outbox(&n.dir, NOW + 2);
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(r, Err(WorkError::Io(_))), "{what} {mode:o}: {r:?}");
+        assert!(
+            records(&n).starts_with("OK records=1 "),
+            "{what} {mode:o}: {}",
+            records(&n)
+        );
+        assert!(entry.exists(), "{what} {mode:o}: the entry was moved");
+    }
+    // the queue path: nothing is queued into an outbox others can write
+    let n = node();
+    let b = bob(&n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    let out = n.dir.join("outbox");
+    std::fs::create_dir_all(out.join("done")).unwrap();
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let w = n.dir.join("work");
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let was = ledger_files_read_only(&w);
+    let r = record_work(&n.dir, &b, &req("green_commit"), NOW + 1);
+    ledger_files_restore(was);
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(r, Err(WorkError::Io(_))),
+        "queued into a shared outbox: {r:?}"
+    );
+    assert_eq!(outbox_pending(&n.dir), 0);
+}
+
+// Unix only: makes a node key and changes permission bits
+#[cfg(unix)]
+#[test]
+fn t34_an_outbox_entry_others_can_write_is_refused_and_not_appended() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o666, 0o620, 0o602] {
+        let n = node();
+        let entry = one_queued(&n);
+        std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(mode)).unwrap();
+        let r = replay_outbox(&n.dir, NOW + 2);
+        assert!(matches!(r, Err(WorkError::Io(_))), "{mode:o}: {r:?}");
+        assert!(
+            records(&n).starts_with("OK records=1 "),
+            "{mode:o}: {}",
+            records(&n)
+        );
+        assert!(entry.exists(), "{mode:o}: the entry was moved");
+    }
+}
