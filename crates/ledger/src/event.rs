@@ -259,7 +259,7 @@ fn closed_opt<T>(
     }
 }
 
-/// Strictly decode an event payload: every field rule of [`decode_fields`], and the payload must be the one text the
+/// Strictly decode an event payload: every field rule of `decode_fields`, and the payload must be the one text the
 /// writer gives that event.
 pub fn decode_event(payload: &str) -> Result<Event, LedgerError> {
     let ev = decode_fields(payload)?;
