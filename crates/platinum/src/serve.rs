@@ -30,7 +30,12 @@ struct Node {
     council: Result<SharedSigner, String>,
     /// When set, a write starts only while this server holds the writer lease (checked under the writer).
     lease: Option<Arc<Lease>>,
+    /// Tests only: runs in each verify or export after its copy of the ledger is taken and before it is read.
+    pause: Option<ReadPause>,
 }
+
+/// A step run inside each verify or export while its copy of the ledger exists (tests hold reads there).
+pub type ReadPause = Arc<dyn Fn() + Send + Sync>;
 
 type Shared = Arc<Node>;
 
@@ -105,72 +110,44 @@ async fn evidence_post(State(s): State<Shared>, body: String) -> (StatusCode, St
     write_one(s, Ledger::Evidence, signer, body).await
 }
 
-async fn verify_evidence_all(State(s): State<Shared>) -> (StatusCode, String) {
-    // the writer is held only while the ledger is copied; the long replay reads the copy
-    let writer = s.write.clone().lock_owned().await;
-    let dir = s.dir.clone();
-    let pubkey = s
-        .evidence
-        .as_ref()
-        .map(|k| k.pubkey_hex())
-        .map_err(Clone::clone);
-    match tokio::task::spawn_blocking(move || {
-        let snap = snapshot(&dir, "evidence-ledger");
-        drop(writer);
-        verify_evidence_with(snap?.dir(), &pubkey?)
-    })
-    .await
-    {
-        Ok(Ok(t)) => (StatusCode::OK, t),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
-    }
-}
-
-async fn export_ai(State(s): State<Shared>) -> (StatusCode, String) {
-    // the writer is held only while the ledger is copied; the long replay reads the copy
-    let writer = s.write.clone().lock_owned().await;
-    let dir = s.dir.clone();
-    let pubkey = s
-        .decisions
-        .as_ref()
-        .map(|k| k.pubkey_hex())
-        .map_err(Clone::clone);
-    match tokio::task::spawn_blocking(move || {
-        // the witness sync writes into the ledger directory: under the writer
-        sync_witnesses_from_env(&dir, "ledger")?;
-        let snap = snapshot(&dir, "ledger");
-        drop(writer);
-        let (snap, pubkey) = (snap?, pubkey?);
-        let verified = verify_with(snap.dir(), &pubkey)?;
-        export_built(snap.dir(), "ledger", verified, &pubkey)
-    })
-    .await
-    {
-        Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
-    }
-}
-
 async fn council_post(State(s): State<Shared>, body: String) -> (StatusCode, String) {
     let signer = s.council.clone();
     write_one(s, Ledger::Council, signer, body).await
 }
 
-async fn verify_council_all(State(s): State<Shared>) -> (StatusCode, String) {
-    // the writer is held only while the ledger is copied; the long replay reads the copy
+/// How a verify or export reads its ledger: the writer is held only while the ledger is copied (and, for an export, while
+/// the witness sync writes into the ledger directory); the long replay reads the copy, which is removed when it ends.
+async fn snapshot_read(
+    s: Shared,
+    sub: &'static str,
+    signer: Result<SharedSigner, String>,
+    export: bool,
+    read: fn(&std::path::Path, &str) -> Result<String, String>,
+) -> (StatusCode, String) {
     let writer = s.write.clone().lock_owned().await;
     let dir = s.dir.clone();
-    let pubkey = s
-        .council
+    let pause = s.pause.clone();
+    let pubkey = signer
         .as_ref()
         .map(|k| k.pubkey_hex())
         .map_err(Clone::clone);
     match tokio::task::spawn_blocking(move || {
-        let snap = snapshot(&dir, "council-ledger");
+        if export {
+            // the witness sync writes into the ledger directory: under the writer
+            sync_witnesses_from_env(&dir, sub)?;
+        }
+        let snap = snapshot(&dir, sub);
         drop(writer);
-        verify_council_with(snap?.dir(), &pubkey?)
+        let (snap, pubkey) = (snap?, pubkey?);
+        if let Some(p) = pause {
+            p();
+        }
+        if export {
+            let verified = read(snap.dir(), &pubkey)?;
+            export_built(snap.dir(), sub, verified, &pubkey).map(|v| v.to_string())
+        } else {
+            read(snap.dir(), &pubkey)
+        }
     })
     .await
     {
@@ -180,84 +157,40 @@ async fn verify_council_all(State(s): State<Shared>) -> (StatusCode, String) {
     }
 }
 
-async fn export_co(State(s): State<Shared>) -> (StatusCode, String) {
-    // the writer is held only while the ledger is copied; the long replay reads the copy
-    let writer = s.write.clone().lock_owned().await;
-    let dir = s.dir.clone();
-    let pubkey = s
-        .council
-        .as_ref()
-        .map(|k| k.pubkey_hex())
-        .map_err(Clone::clone);
-    match tokio::task::spawn_blocking(move || {
-        // the witness sync writes into the ledger directory: under the writer
-        sync_witnesses_from_env(&dir, "council-ledger")?;
-        let snap = snapshot(&dir, "council-ledger");
-        drop(writer);
-        let (snap, pubkey) = (snap?, pubkey?);
-        let verified = verify_council_with(snap.dir(), &pubkey)?;
-        export_built(snap.dir(), "council-ledger", verified, &pubkey)
-    })
-    .await
-    {
-        Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
-    }
+async fn verify_all(State(s): State<Shared>) -> (StatusCode, String) {
+    let signer = s.decisions.clone();
+    snapshot_read(s, "ledger", signer, false, verify_with).await
+}
+
+async fn export_ai(State(s): State<Shared>) -> (StatusCode, String) {
+    let signer = s.decisions.clone();
+    snapshot_read(s, "ledger", signer, true, verify_with).await
+}
+
+async fn verify_evidence_all(State(s): State<Shared>) -> (StatusCode, String) {
+    let signer = s.evidence.clone();
+    snapshot_read(s, "evidence-ledger", signer, false, verify_evidence_with).await
 }
 
 async fn export_ev(State(s): State<Shared>) -> (StatusCode, String) {
-    // the writer is held only while the ledger is copied; the long replay reads the copy
-    let writer = s.write.clone().lock_owned().await;
-    let dir = s.dir.clone();
-    let pubkey = s
-        .evidence
-        .as_ref()
-        .map(|k| k.pubkey_hex())
-        .map_err(Clone::clone);
-    match tokio::task::spawn_blocking(move || {
-        // the witness sync writes into the ledger directory: under the writer
-        sync_witnesses_from_env(&dir, "evidence-ledger")?;
-        let snap = snapshot(&dir, "evidence-ledger");
-        drop(writer);
-        let (snap, pubkey) = (snap?, pubkey?);
-        let verified = verify_evidence_with(snap.dir(), &pubkey)?;
-        export_built(snap.dir(), "evidence-ledger", verified, &pubkey)
-    })
-    .await
-    {
-        Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
-    }
+    let signer = s.evidence.clone();
+    snapshot_read(s, "evidence-ledger", signer, true, verify_evidence_with).await
+}
+
+async fn verify_council_all(State(s): State<Shared>) -> (StatusCode, String) {
+    let signer = s.council.clone();
+    snapshot_read(s, "council-ledger", signer, false, verify_council_with).await
+}
+
+async fn export_co(State(s): State<Shared>) -> (StatusCode, String) {
+    let signer = s.council.clone();
+    snapshot_read(s, "council-ledger", signer, true, verify_council_with).await
 }
 
 async fn pubkey(State(s): State<Shared>) -> (StatusCode, String) {
     match &s.decisions {
         Ok(p) => (StatusCode::OK, p.pubkey_hex()),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "no key".to_string()),
-    }
-}
-
-async fn verify_all(State(s): State<Shared>) -> (StatusCode, String) {
-    // the writer is held only while the ledger is copied; the long replay reads the copy
-    let writer = s.write.clone().lock_owned().await;
-    let dir = s.dir.clone();
-    let pubkey = s
-        .decisions
-        .as_ref()
-        .map(|k| k.pubkey_hex())
-        .map_err(Clone::clone);
-    match tokio::task::spawn_blocking(move || {
-        let snap = snapshot(&dir, "ledger");
-        drop(writer);
-        verify_with(snap?.dir(), &pubkey?)
-    })
-    .await
-    {
-        Ok(Ok(t)) => (StatusCode::OK, t),
-        Ok(Err(e)) => (StatusCode::CONFLICT, e),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
     }
 }
 
@@ -280,6 +213,29 @@ pub fn router_with_lease(
     council: Result<SharedSigner, String>,
     lease: Option<Arc<Lease>>,
 ) -> Router {
+    router_full(dir, decisions, evidence, council, lease, None)
+}
+
+/// Tests only: as [`router_with`], with `pause` run inside each verify and export while its copy of the ledger exists.
+#[doc(hidden)]
+pub fn router_with_read_pause(
+    dir: PathBuf,
+    decisions: Result<SharedSigner, String>,
+    evidence: Result<SharedSigner, String>,
+    council: Result<SharedSigner, String>,
+    pause: ReadPause,
+) -> Router {
+    router_full(dir, decisions, evidence, council, None, Some(pause))
+}
+
+fn router_full(
+    dir: PathBuf,
+    decisions: Result<SharedSigner, String>,
+    evidence: Result<SharedSigner, String>,
+    council: Result<SharedSigner, String>,
+    lease: Option<Arc<Lease>>,
+    pause: Option<ReadPause>,
+) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/decision", post(decision))
@@ -300,6 +256,7 @@ pub fn router_with_lease(
             write: Arc::new(tokio::sync::Mutex::new(())),
             dir,
             lease,
+            pause,
         }))
 }
 
