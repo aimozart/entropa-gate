@@ -9,10 +9,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
+/// Makes every temporary directory name of this process unique, also for two calls in one clock tick.
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn file(body: &Value) -> (PathBuf, String) {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "rs1-{}-{}",
+        "rs1-{}-{}-{}",
         std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

@@ -16,12 +16,17 @@ impl Drop for Server {
     }
 }
 
+/// Makes every temporary directory name of this process unique, also for two calls in one clock tick.
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn node(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("serve-limits-{tag}-{}-{nanos}", std::process::id()));
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "serve-limits-{tag}-{}-{nanos}-{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     let ok = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
         .args(["init", d.to_str().unwrap()])
         .stdout(Stdio::null())
