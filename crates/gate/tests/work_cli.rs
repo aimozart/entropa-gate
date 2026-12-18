@@ -200,6 +200,30 @@ fn c2_a_refused_record_exits_1_with_its_code_only_and_writes_nothing() {
     assert!(out.contains(r#""index":0"#), "{out}");
 }
 
+/// The ledger files in `dir` made read-only, with their modes as they were. Since the writer's lock file is kept between
+/// opens, a read-only ledger directory alone no longer stops an append into its files, which already exist.
+#[cfg(unix)]
+fn ledger_files_read_only(dir: &Path) -> Vec<(PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut was = Vec::new();
+    for f in ["records.log", "checkpoints.log"] {
+        let p = dir.join(f);
+        if let Ok(m) = std::fs::metadata(&p) {
+            was.push((p.clone(), m.permissions().mode()));
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+        }
+    }
+    was
+}
+/// Put back the modes `ledger_files_read_only` changed.
+#[cfg(unix)]
+fn ledger_files_restore(was: Vec<(PathBuf, u32)>) {
+    use std::os::unix::fs::PermissionsExt;
+    for (p, mode) in was {
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
 // Unix only: makes a node key and changes a directory's permission bits
 #[cfg(unix)]
 #[test]
@@ -210,7 +234,9 @@ fn c3_an_unwritable_ledger_queues_with_exit_3_and_replay_appends_it_once() {
     assert_eq!(record(&n, &bob, &red(C1)).0, 0);
     let w = Path::new(&n.dir).join("work");
     std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let was = ledger_files_read_only(&w);
     let (code, out, err) = record(&n, &bob, &red(C2));
+    ledger_files_restore(was);
     std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!((code, out.as_str(), err.trim()), (3, "", "queued"));
     let replay = || gate(&["work", "replay", "--dir", &n.dir], "");
