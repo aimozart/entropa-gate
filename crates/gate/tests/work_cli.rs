@@ -1,0 +1,455 @@
+//! The `work` command line: configure the node's trust, record a work event read on stdin under a token file, replay the outbox,
+//! verify (and check that a later copy extends a root verified before), export without private keys, set the approvals directory
+//! and record a signed approval. Exit codes: 0 ok, 1 refused or failed, 2 usage, 3 queued. Test keys only; no network.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use entropa_approvals::{
+    encode as encode_approval, sign as sign_approval, ActionClass, Actor, Directory,
+    Event as ApprovalEvent, Role,
+};
+use entropa_core::Probe;
+use entropa_tokens::{empty_revocations, issue_a, Claims, Tier};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const AUD: &str = "work-node-1";
+const C1: &str = "1111111111111111111111111111111111111111";
+const C2: &str = "2222222222222222222222222222222222222222";
+const H1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Run the gate with `args` and `stdin`; returns (exit code, stdout, stderr).
+fn gate(args: &[&str], stdin: &str) -> (i32, String, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_entropa-gate"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+struct Node {
+    _t: tempfile::TempDir,
+    root: PathBuf,
+    dir: String,
+    issuer: Probe,
+}
+impl Node {
+    fn p(&self, name: &str) -> String {
+        self.root.join(name).to_str().unwrap().to_string()
+    }
+    /// A token for `subject` with `record:<type>` actions, written to a file; returns the path.
+    fn token(&self, n: u32, subject: &str, types: &[&str]) -> String {
+        let mut actions: Vec<String> = types.iter().map(|t| format!("record:{t}")).collect();
+        actions.sort();
+        let t = issue_a(
+            &self.issuer,
+            &Claims {
+                token_id: format!("{n:032x}"),
+                subject: subject.into(),
+                tier: Tier::T1,
+                corpora: vec![],
+                actions,
+                spend_cap: 0,
+                rate_cap: 120,
+                not_before: now() - 60,
+                expiry: now() + 3600,
+                audience: AUD.into(),
+                parent: None,
+            },
+        )
+        .unwrap();
+        let path = self.p(&format!("token-{n}.bin"));
+        std::fs::write(&path, t).unwrap();
+        path
+    }
+}
+
+/// An initialised node with the work trust set through the command line.
+fn node() -> Node {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().to_path_buf();
+    let dir = root.join("node").to_str().unwrap().to_string();
+    assert_eq!(gate(&["init", "--dir", &dir], "").0, 0);
+    let issuer = Probe::spawn();
+    let n = Node {
+        _t: t,
+        root,
+        dir,
+        issuer,
+    };
+    std::fs::write(n.p("issuer.pub"), n.issuer.pubkey_hex()).unwrap();
+    std::fs::write(n.p("revocations.bin"), empty_revocations(&n.issuer, now())).unwrap();
+    let (code, out, err) = gate(
+        &[
+            "work",
+            "configure",
+            "--dir",
+            &n.dir,
+            "--issuer",
+            &n.p("issuer.pub"),
+            "--audience",
+            AUD,
+            "--subject",
+            "alice=orchestrator-agent",
+            "--subject",
+            "bob=builder-agent",
+        ],
+        "",
+    );
+    assert_eq!((code, out.trim(), err.as_str()), (0, "configured", ""));
+    let (code, out, _) = gate(
+        &[
+            "work",
+            "revocations",
+            "--dir",
+            &n.dir,
+            "--file",
+            &n.p("revocations.bin"),
+        ],
+        "",
+    );
+    assert_eq!((code, out.trim()), (0, "stored"));
+    n
+}
+
+fn red(commit: &str) -> String {
+    format!(
+        r#"{{"event":"red_commit","commit":"{commit}","branch_sha256":"{H1}","failing":3,"total":9}}"#
+    )
+}
+
+fn record(n: &Node, token: &str, request: &str) -> (i32, String, String) {
+    gate(
+        &["work", "record", "--dir", &n.dir, "--token", token],
+        request,
+    )
+}
+
+fn verify(dir: &str) -> (i32, String, String) {
+    gate(&["work", "verify", "--dir", dir], "")
+}
+
+fn files(d: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(d).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(files(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c1_record_reads_one_request_on_stdin_and_prints_the_receipt_then_verify_counts_it() {
+    let n = node();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    let (code, out, err) = record(&n, &bob, &red(C1));
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["index"], 0);
+    assert_eq!(v["size"], 1);
+    let root = v["root"].as_str().unwrap();
+    assert_eq!(root.len(), 64);
+    let (code, out, _) = verify(&n.dir);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("OK records=1 "), "{out}");
+    assert!(out.trim_end().ends_with(&format!("root={root}")), "{out}");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c2_a_refused_record_exits_1_with_its_code_only_and_writes_nothing() {
+    let n = node();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    let merged = format!(r#"{{"event":"pr_merged","pr":18,"merge_commit":"{C2}"}}"#);
+    let (code, out, err) = record(&n, &bob, &merged);
+    assert_eq!(
+        (code, out.as_str(), err.trim()),
+        (1, "", "refused: action_not_allowed")
+    );
+    let (code, _, err) = record(&n, &bob, "not json");
+    assert_eq!((code, err.trim()), (1, "refused: bad_event"));
+    // the request is never echoed
+    let (code, _, err) = record(&n, &bob, r#"{"event":"red_commit","secret":"hunter2"}"#);
+    assert_eq!(code, 1);
+    assert!(!err.contains("hunter2"));
+    // the next good record is the first one
+    let (code, out, _) = record(&n, &bob, &red(C1));
+    assert_eq!(code, 0);
+    assert!(out.contains(r#""index":0"#), "{out}");
+}
+
+/// The ledger files in `dir` made read-only, with their modes as they were. Since the writer's lock file is kept between
+/// opens, a read-only ledger directory alone no longer stops an append into its files, which already exist.
+#[cfg(unix)]
+fn ledger_files_read_only(dir: &Path) -> Vec<(PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut was = Vec::new();
+    for f in ["records.log", "checkpoints.log"] {
+        let p = dir.join(f);
+        if let Ok(m) = std::fs::metadata(&p) {
+            was.push((p.clone(), m.permissions().mode()));
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+        }
+    }
+    was
+}
+/// Put back the modes `ledger_files_read_only` changed.
+#[cfg(unix)]
+fn ledger_files_restore(was: Vec<(PathBuf, u32)>) {
+    use std::os::unix::fs::PermissionsExt;
+    for (p, mode) in was {
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+// Unix only: makes a node key and changes a directory's permission bits
+#[cfg(unix)]
+#[test]
+fn c3_an_unwritable_ledger_queues_with_exit_3_and_replay_appends_it_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &bob, &red(C1)).0, 0);
+    let w = Path::new(&n.dir).join("work");
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let was = ledger_files_read_only(&w);
+    let (code, out, err) = record(&n, &bob, &red(C2));
+    ledger_files_restore(was);
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((code, out.as_str(), err.trim()), (3, "", "queued"));
+    let replay = || gate(&["work", "replay", "--dir", &n.dir], "");
+    assert_eq!(replay().1.trim(), "appended 1");
+    assert_eq!(replay().1.trim(), "appended 0");
+    assert!(verify(&n.dir).1.starts_with("OK records=2 "));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c4_verify_with_a_size_and_root_checks_that_the_ledger_extends_them() {
+    let n = node();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    let (_, out, _) = record(&n, &bob, &red(C1));
+    let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let first = v["root"].as_str().unwrap().to_string();
+    assert_eq!(record(&n, &bob, &red(C2)).0, 0);
+    let ext = |size: &str, root: &str| {
+        gate(
+            &[
+                "work", "verify", "--dir", &n.dir, "--size", size, "--root", root,
+            ],
+            "",
+        )
+    };
+    let (code, out, _) = ext("1", &first);
+    assert_eq!(code, 0);
+    assert!(out.trim_end().ends_with("extends=1"), "{out}");
+    assert_eq!(ext("1", H1).0, 1, "another root does not extend");
+    assert_eq!(ext("3", &first).0, 1, "a shorter ledger does not extend");
+    assert_eq!(
+        gate(&["work", "verify", "--dir", &n.dir, "--size", "1"], "").0,
+        2,
+        "a size without a root is a usage error"
+    );
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c5_an_export_holds_no_private_key_verifies_from_the_copy_and_a_changed_byte_fails() {
+    let n = node();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &bob, &red(C1)).0, 0);
+    assert_eq!(record(&n, &bob, &red(C2)).0, 0);
+    let out = n.p("export");
+    let (code, msg, _) = gate(&["work", "export", "--dir", &n.dir, "--out", &out], "");
+    assert_eq!((code, msg.trim()), (0, "exported"));
+    let key = std::fs::read_to_string(Path::new(&n.dir).join("platinum.key")).unwrap();
+    for f in files(Path::new(&out)) {
+        assert_ne!(f.file_name().unwrap(), "platinum.key");
+        assert!(!std::fs::read_to_string(&f)
+            .unwrap_or_default()
+            .contains(key.trim()));
+    }
+    assert!(verify(&out).1.starts_with("OK records=2 "));
+    let rec = Path::new(&out).join("work/records.log");
+    let mut b = std::fs::read(&rec).unwrap();
+    b[10] = if b[10] == b'0' { b'1' } else { b'0' };
+    std::fs::write(&rec, b).unwrap();
+    let (code, out, _) = verify(&out);
+    assert_eq!((code, out.as_str()), (1, ""));
+}
+
+// Runs off Unix: every case is a usage error refused before any key is touched
+#[test]
+fn c6_usage_errors_exit_2() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().to_str().unwrap();
+    for args in [
+        vec!["work"],
+        vec!["work", "nonsense", "--dir", d],
+        vec!["work", "record", "--dir", d],
+        vec!["work", "record", "--dir", d, "--token", "x", "--token", "y"],
+        vec!["work", "verify", "--dir", d, "--dir", d],
+        vec!["work", "verify", "--dir", d, "extra"],
+        vec!["work", "export", "--dir", d],
+        vec!["work", "configure", "--dir", d, "--issuer", "x"],
+        vec!["work", "approve", "--dir", d, "--unknown", "x"],
+    ] {
+        assert_eq!(gate(&args, "").0, 2, "{args:?}");
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c7_the_directory_is_set_from_a_file_and_a_signed_approval_is_recorded_from_stdin() {
+    let n = node();
+    let human = Probe::from_signing_key_hex(&"0c".repeat(32)).unwrap();
+    let bob = Probe::from_signing_key_hex(&"0b".repeat(32)).unwrap();
+    let mut d = Directory::new();
+    let human_id = d.add(Actor {
+        pubkey_hex: human.pubkey_hex(),
+        role: Role::Human,
+        may_approve: vec![ActionClass::Merge],
+        may_attest_for: vec![],
+        revoked_at: None,
+    });
+    let bob_id = d.add(Actor {
+        pubkey_hex: bob.pubkey_hex(),
+        role: Role::Ai,
+        may_approve: vec![],
+        may_attest_for: vec![],
+        revoked_at: None,
+    });
+    // the file format is the one the library writes
+    let scratch = n.root.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    entropa_gate::work::set_directory(&scratch, &d).unwrap();
+    let file = scratch.join("approvals-directory.json");
+    let (code, out, _) = gate(
+        &[
+            "work",
+            "directory",
+            "--dir",
+            &n.dir,
+            "--file",
+            file.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert_eq!((code, out.trim()), (0, "stored"));
+    let t = now();
+    let node = entropa_approvals::node_id(
+        std::fs::read_to_string(Path::new(&n.dir).join("node.pub"))
+            .unwrap()
+            .trim(),
+    );
+    let ask =
+        ApprovalEvent::request_for_node(&node, &bob_id, t, ActionClass::Merge, H1, "work", 3600);
+    let ok = |k: &Probe, e: &ApprovalEvent| encode_approval(&sign_approval(k, e).unwrap()).unwrap();
+    let approve = |s: &str| gate(&["work", "approve", "--dir", &n.dir], s);
+    assert_eq!(approve(&ok(&bob, &ask)).1.trim(), "recorded index=0");
+    let yes = ApprovalEvent::approve(&human_id, t + 1, &ask.request_id, None, None).v2();
+    let mut bad = ok(&human, &yes);
+    let at = bad.rfind("\"sig\"").unwrap() + 12;
+    let c = bad.as_bytes()[at];
+    bad.replace_range(at..at + 1, if c == b'0' { "1" } else { "0" });
+    let (code, _, err) = approve(&bad);
+    assert_eq!((code, err.trim()), (1, "refused: bad_signature"));
+    assert_eq!(approve(&ok(&human, &yes)).1.trim(), "recorded index=1");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c8_the_record_command_never_prints_the_token() {
+    let n = node();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    let token_hex = hex::encode(std::fs::read(&bob).unwrap());
+    for req in [red(C1), "{}".to_string()] {
+        let (_, out, err) = record(&n, &bob, &req);
+        for s in [&out, &err] {
+            assert!(!s.contains(&token_hex[..40]));
+            assert!(!s.contains(&format!("{:032x}", 1)), "no token id: {s}");
+        }
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c9_status_names_a_stuck_outbox_entry_with_its_reason_and_exits_1() {
+    let n = node();
+    let status = || gate(&["work", "status", "--dir", &n.dir], "");
+    let (code, out, _) = status();
+    assert_eq!((code, out.trim()), (0, "pending=0 stuck=0"));
+    let ob = Path::new(&n.dir).join("outbox");
+    std::fs::create_dir_all(ob.join("done")).unwrap();
+    std::fs::write(ob.join("00000001.json"), b"{not json").unwrap();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &bob, &red(C1)).0, 0, "a later event is recorded");
+    let (code, out, _) = status();
+    assert_eq!(
+        (code, out.trim()),
+        (1, "pending=0 stuck=1\nstuck 00000001.json malformed")
+    );
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c10_configure_again_is_refused_unless_replace_is_given() {
+    let n = node();
+    let args = |replace: bool| {
+        let mut a = vec![
+            "work",
+            "configure",
+            "--dir",
+            &n.dir,
+            "--issuer",
+            "",
+            "--audience",
+            AUD,
+            "--subject",
+            "bob=builder-agent",
+        ];
+        if replace {
+            a.push("--replace");
+        }
+        a.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let issuer = n.p("issuer.pub");
+    let run = |replace: bool| {
+        let mut a = args(replace);
+        a[5] = issuer.clone();
+        let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+        gate(&refs, "")
+    };
+    assert_eq!(run(false).0, 1, "a second configure is refused");
+    let (code, out, _) = run(true);
+    assert_eq!((code, out.trim()), (0, "configured"));
+    assert!(Path::new(&n.dir).join("work-trust.json.prev-1").is_file());
+}

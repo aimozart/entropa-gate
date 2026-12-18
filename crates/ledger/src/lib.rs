@@ -28,12 +28,13 @@ mod raw;
 mod scenarios;
 mod store;
 mod vocab;
+mod work;
 
 pub use bundle::{verify_bundle, verify_bundle_pinned, BundleReport};
 pub use council::{council_fields, CouncilStep};
 pub use event::{
     decode_event, encode_event, event_canonical_bytes, event_digest, sign_event, verify_event,
-    AgentMeta, Event, EventFields, EvidenceMeta,
+    work_shape, AgentMeta, Event, EventFields, EvidenceMeta, WorkMeta,
 };
 pub use evidence::{evidence_fields, EvidenceRecord};
 #[cfg(feature = "engine")]
@@ -46,8 +47,10 @@ pub use raw::{
 };
 pub use store::{FileStore, LedgerStore, MemoryStore, WarmWriter};
 pub use vocab::{
-    ControlCode, Decision, Handle, Kind, LabelCode, Provider, ReasonCode, RoleCode, Tenant,
+    ControlCode, Decision, Handle, Kind, LabelCode, Provider, ReasonCode, RoleCode, Severity,
+    Tenant, WorkCode,
 };
+pub use work::work_fields;
 
 /// The marker the S7b stubs answered with. Kept so the S7b test helpers still compile; the
 /// finished crate never produces it.

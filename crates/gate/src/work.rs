@@ -1,0 +1,1180 @@
+//! Work records: the project's own commits, test runs, merges and releases, recorded on the node as signed, hash-only events.
+//! A writer presents a signed capability token; the node checks it offline (issuer, audience, expiry, revocation) and records the event
+//! only when the token's actions include `record:<event>`. The event schema has closed codes, ids, hashes and counts, and no free-text
+//! field. A green commit with a failed test is refused; that the red commit a green commit names is in the ledger is not checked.
+//! Approvals (request, approve, deny) are recorded in a second ledger; an approval given on a keyless human's word is accepted
+//! only for the classes in [`ATTESTED_CLASSES`]. No network code.
+//!
+//! Files under the node directory: `work/` and `approvals/` (the two ledgers), `node.pub` (the node's public key), `work-trust.json`,
+//! `work-revocations.bin`, `approvals-directory.json`, and `outbox/` (events waiting to be appended; `outbox/done/` keeps every queued event
+//! once it is appended: nothing is deleted).
+use crate::keys::load;
+use crate::{GateError, Res};
+use entropa_approvals::{
+    append_event, decode as decode_approval, replay, ActionClass, Actor, Body, Directory,
+    RejectReason, Role, SignedEvent, State,
+};
+use entropa_core::merkle::{leaf_hash, root as merkle_root};
+use entropa_core::transparency_log::{decode_record, TransparencyLog};
+use entropa_ledger::{
+    decode_event, work_fields, FileStore, Handle, Kind, LedgerStore, Severity, WorkCode, WorkMeta,
+};
+use entropa_nodecore::{
+    append_record_v2, append_v2_to, verify_ledger, NodeError, Receipt, StoreStage,
+};
+use entropa_tokens::{verify_a, Policy, Trust};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The event types a work ledger records (closed).
+pub const EVENT_TYPES: [&str; 9] = [
+    "stage_accepted",
+    "pr_opened",
+    "pr_merged",
+    "site_released",
+    "red_commit",
+    "green_commit",
+    "test_run",
+    "sealed_run",
+    "finding",
+];
+
+/// The classes for which an approval given on a keyless human's word (attested) is recorded. Never deletion, spending or
+/// credentials.
+pub const ATTESTED_CLASSES: [ActionClass; 3] = [
+    ActionClass::Publish,
+    ActionClass::Merge,
+    ActionClass::Deploy,
+];
+
+/// How far ahead of the node's clock an event's time may be, in seconds.
+pub const MAX_AHEAD_SECS: u64 = 300;
+/// Token checks: `not_before` skew, the longest token life, the oldest revocation list accepted (seconds).
+const SKEW: u64 = 300;
+const MAX_TTL: u64 = 31 * 86_400;
+const REV_MAX_AGE: u64 = 30 * 86_400;
+/// The largest request or approval event read (bytes).
+pub const MAX_WORK_REQUEST: usize = 16 * 1024;
+
+const WORK: &str = "work";
+const APPROVALS: &str = "approvals";
+
+/// Why a work record or approval was not written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkError {
+    /// Refused, with a closed code; nothing was written.
+    Refused(&'static str),
+    /// The ledger could not be written; the event is kept in the outbox and is appended by [`replay_outbox`].
+    Queued,
+    /// A file problem outside the ledger.
+    Io(String),
+}
+
+/// What an append returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkReceipt {
+    /// Position in the work ledger.
+    pub index: u64,
+    /// Ledger size after the append.
+    pub size: u64,
+    /// Merkle root after the append (hex).
+    pub root: String,
+}
+
+fn io<T>(m: &str) -> Res<T> {
+    Err(GateError::Io(m.to_string()))
+}
+/// Write `dir/name` (owner-only on Unix) by replacing it whole: the bytes go to a new temporary file in the same directory, an
+/// existing file is first kept as `name.prev-N` (a second link to it, so the file in force never goes missing), and the temporary
+/// file is then renamed over the name. Any failure leaves the file in force as it was. Nothing is deleted.
+fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
+    use std::io::Write;
+    let fail = || GateError::Io("cannot write a file".into());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp = dir.join(format!(".{name}.tmp-{}-{nanos}", std::process::id()));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(&tmp).map_err(|_| fail())?;
+    f.write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|_| fail())?;
+    drop(f);
+    let target = dir.join(name);
+    if std::fs::symlink_metadata(&target).is_ok() {
+        let mut n = 1u32;
+        loop {
+            match std::fs::hard_link(&target, dir.join(format!("{name}.prev-{n}"))) {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100_000 => n += 1,
+                Err(_) => return Err(fail()),
+            }
+        }
+    }
+    std::fs::rename(&tmp, &target).map_err(|_| fail())
+}
+fn short_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+/// Set the node's trust for work records: the token issuer's public key, the audience tokens must name, and the subjects that may
+/// write with the public handle each one writes as. Also writes the node's public key (`node.pub`) for verifiers. A node that is
+/// already configured is refused: replacing its trust is [`configure_replace`], never silent.
+pub fn configure(
+    dir: &Path,
+    issuer_pubkey_hex: &str,
+    audience: &str,
+    subjects: &[(&str, Handle)],
+) -> Res<()> {
+    if ["work-trust.json", "node.pub"]
+        .iter()
+        .any(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
+    {
+        return Err(GateError::Invalid(
+            "already configured: replacing the trust needs --replace".into(),
+        ));
+    }
+    write_trust(dir, issuer_pubkey_hex, audience, subjects)
+}
+
+/// [`configure`] on purpose over an existing trust: the previous files are kept as `work-trust.json.prev-N` and `node.pub.prev-N`.
+pub fn configure_replace(
+    dir: &Path,
+    issuer_pubkey_hex: &str,
+    audience: &str,
+    subjects: &[(&str, Handle)],
+) -> Res<()> {
+    write_trust(dir, issuer_pubkey_hex, audience, subjects)
+}
+
+fn write_trust(
+    dir: &Path,
+    issuer_pubkey_hex: &str,
+    audience: &str,
+    subjects: &[(&str, Handle)],
+) -> Res<()> {
+    let probe = load(dir)?;
+    if Trust::default().add(issuer_pubkey_hex).is_empty() {
+        return Err(GateError::Invalid("issuer: not a public key".into()));
+    }
+    let mut s = Map::new();
+    for (name, h) in subjects {
+        if !short_name(name) {
+            return Err(GateError::Invalid("subject: not a short name".into()));
+        }
+        s.insert((*name).to_string(), json!(h.as_str()));
+    }
+    let v = json!({"issuer": issuer_pubkey_hex, "audience": audience, "subjects": s});
+    replace_file(dir, "work-trust.json", v.to_string().as_bytes())?;
+    replace_file(dir, "node.pub", probe.pubkey_hex().as_bytes())
+}
+
+/// Store the issuer's signed revocation list (the node refuses every token without a current one). A newer list replaces the one in
+/// force, which is kept as `work-revocations.bin.prev-N`; the list in force is never missing or partly written.
+pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
+    replace_file(dir, "work-revocations.bin", list)
+}
+
+struct NodeTrust {
+    issuer: String,
+    audience: String,
+    subjects: BTreeMap<String, Handle>,
+}
+/// One of the node's trust files (work trust, revocation list, approvals directory), read only when it is a plain file, not a
+/// link, that belongs to the node directory's owner and that neither group nor others may write.
+fn read_trusted(dir: &Path, name: &str) -> Option<Vec<u8>> {
+    read_owned_file(dir, &dir.join(name), None, || {}).ok()
+}
+fn node_trust(dir: &Path) -> Option<NodeTrust> {
+    let t = String::from_utf8(read_trusted(dir, "work-trust.json")?).ok()?;
+    let v: Value = serde_json::from_str(&t).ok()?;
+    let mut subjects = BTreeMap::new();
+    for (k, h) in v["subjects"].as_object()? {
+        subjects.insert(k.clone(), Handle::parse(h.as_str()?)?);
+    }
+    Some(NodeTrust {
+        issuer: v["issuer"].as_str()?.to_string(),
+        audience: v["audience"].as_str()?.to_string(),
+        subjects,
+    })
+}
+
+fn empty_meta(event: WorkCode) -> WorkMeta {
+    WorkMeta {
+        event,
+        subject: String::new(),
+        token_id: String::new(),
+        id: None,
+        commit: None,
+        other_commit: None,
+        sha256: None,
+        other_sha256: None,
+        pr: None,
+        counts: vec![],
+        severity: None,
+    }
+}
+
+/// One work request, read strictly: the closed event and exactly the fields that event names. Returns the work block (without the
+/// writer, which the token gives) and the event time.
+fn parse_request(request: &str, now: u64) -> Result<(WorkMeta, u64), WorkError> {
+    const BAD: WorkError = WorkError::Refused("bad_event");
+    if request.len() > MAX_WORK_REQUEST {
+        return Err(BAD);
+    }
+    let v = entropa_witness::strict_json::from_str(request).map_err(|_| BAD)?;
+    let obj = v.as_object().ok_or(BAD)?;
+    let event = obj.get("event").and_then(Value::as_str).ok_or(BAD)?;
+    let code = WorkCode::parse(event).ok_or(WorkError::Refused("unknown_event"))?;
+    // the request's own names for the fields of each event
+    let names: &[&str] = match code {
+        WorkCode::StageAccepted => &["stage_id", "commit"],
+        WorkCode::PrOpened => &["pr", "head_commit"],
+        WorkCode::PrMerged => &["pr", "merge_commit"],
+        WorkCode::SiteReleased => &["site_sha256", "commit"],
+        WorkCode::RedCommit => &["commit", "branch_sha256", "failing", "total"],
+        WorkCode::GreenCommit => &["commit", "red_commit", "passed", "failed"],
+        WorkCode::TestRun => &["commit", "cmd_sha256", "passed", "failed", "ignored"],
+        WorkCode::SealedRun => &["set_sha256", "report_sha256", "commit"],
+        WorkCode::Finding => &["finding_id", "severity", "commit", "file_sha256"],
+    };
+    let optional: &[&str] = if code == WorkCode::Finding {
+        &["commit", "file_sha256"]
+    } else {
+        &[]
+    };
+    if obj
+        .keys()
+        .any(|k| k != "event" && k != "ts" && !names.contains(&k.as_str()))
+    {
+        return Err(BAD);
+    }
+    if names
+        .iter()
+        .any(|n| !optional.contains(n) && !obj.contains_key(*n))
+    {
+        return Err(BAD);
+    }
+    let ts = match obj.get("ts") {
+        None => now,
+        Some(t) => t.as_u64().ok_or(BAD)?,
+    };
+    if ts > now.saturating_add(MAX_AHEAD_SECS) {
+        return Err(WorkError::Refused("clock_ahead"));
+    }
+    let s = |k: &str| -> Result<Option<String>, WorkError> {
+        match obj.get(k) {
+            None => Ok(None),
+            Some(Value::String(x)) => Ok(Some(x.clone())),
+            Some(_) => Err(BAD),
+        }
+    };
+    let n = |k: &str| -> Result<u64, WorkError> { obj.get(k).and_then(Value::as_u64).ok_or(BAD) };
+    let mut m = empty_meta(code);
+    match code {
+        WorkCode::StageAccepted => {
+            m.id = s("stage_id")?;
+            m.commit = s("commit")?;
+        }
+        WorkCode::PrOpened => {
+            m.pr = Some(n("pr")?);
+            m.commit = s("head_commit")?;
+        }
+        WorkCode::PrMerged => {
+            m.pr = Some(n("pr")?);
+            m.commit = s("merge_commit")?;
+        }
+        WorkCode::SiteReleased => {
+            m.sha256 = s("site_sha256")?;
+            m.commit = s("commit")?;
+        }
+        WorkCode::RedCommit => {
+            m.commit = s("commit")?;
+            m.sha256 = s("branch_sha256")?;
+            m.counts = vec![n("failing")?, n("total")?];
+        }
+        WorkCode::GreenCommit => {
+            m.commit = s("commit")?;
+            m.other_commit = s("red_commit")?;
+            m.counts = vec![n("passed")?, n("failed")?];
+        }
+        WorkCode::TestRun => {
+            m.commit = s("commit")?;
+            m.sha256 = s("cmd_sha256")?;
+            m.counts = vec![n("passed")?, n("failed")?, n("ignored")?];
+        }
+        WorkCode::SealedRun => {
+            m.sha256 = s("set_sha256")?;
+            m.other_sha256 = s("report_sha256")?;
+            m.commit = s("commit")?;
+        }
+        WorkCode::Finding => {
+            m.id = s("finding_id")?;
+            m.severity = Some(
+                s("severity")?
+                    .as_deref()
+                    .and_then(Severity::parse)
+                    .ok_or(BAD)?,
+            );
+            m.commit = s("commit")?;
+            m.sha256 = s("file_sha256")?;
+        }
+    }
+    Ok((m, ts))
+}
+
+/// Record one work event (one JSON request) written under `token` at the node time `now`. Events already waiting in the outbox are
+/// appended first, so the ledger keeps their order.
+pub fn record_work(
+    dir: &Path,
+    token: &[u8],
+    request: &str,
+    now: u64,
+) -> Result<WorkReceipt, WorkError> {
+    node_dir_private(dir)?;
+    let trust = node_trust(dir).ok_or(WorkError::Refused("not_configured"))?;
+    let revocations = read_trusted(dir, "work-revocations.bin")
+        .ok_or(WorkError::Refused("revocation_missing"))?;
+    let mut t = Trust::default();
+    t.add(&trust.issuer);
+    let policy = Policy {
+        audience: trust.audience.clone(),
+        now,
+        skew: SKEW,
+        max_ttl: MAX_TTL,
+        rev_max_age: REV_MAX_AGE,
+    };
+    let verified = verify_a(token, &t, &policy, Some(&revocations), None)
+        .map_err(|d| WorkError::Refused(d.as_str()))?;
+    let handle = *trust
+        .subjects
+        .get(&verified.claims.subject)
+        .ok_or(WorkError::Refused("unknown_subject"))?;
+    let (mut meta, ts) = parse_request(request, now)?;
+    if !verified
+        .claims
+        .actions
+        .iter()
+        .any(|a| a.strip_prefix("record:") == Some(meta.event.as_str()))
+    {
+        return Err(WorkError::Refused("action_not_allowed"));
+    }
+    meta.subject = verified.claims.subject.clone();
+    meta.token_id = verified.token_id.clone();
+    if entropa_ledger::work_shape(&meta).is_err() {
+        return Err(WorkError::Refused("bad_event"));
+    }
+    // what is kept in the outbox: the checked work block, the handle and the time (never the token)
+    let pending = json!({"handle": handle.as_str(), "ts": ts, "work": work_json(&meta)});
+    // older events waiting in the outbox go first; if they cannot, this one waits behind them
+    if replay_outbox(dir, now).is_err() {
+        queue(dir, &pending)?;
+        return Err(WorkError::Queued);
+    }
+    // the receipt is the one the append made under the writer lock, never a later re-read
+    match append_pending(dir, &pending) {
+        Ok(Some(r)) => Ok(WorkReceipt {
+            index: r.index,
+            size: r.size,
+            root: r.root,
+        }),
+        Ok(None) => Err(WorkError::Refused("duplicate_event")),
+        Err(WorkError::Queued) => {
+            queue(dir, &pending)?;
+            Err(WorkError::Queued)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn work_json(m: &WorkMeta) -> Value {
+    json!({"event": m.event.as_str(), "subject": m.subject, "token_id": m.token_id, "id": m.id, "commit": m.commit,
+        "other_commit": m.other_commit, "sha256": m.sha256, "other_sha256": m.other_sha256, "pr": m.pr,
+        "counts": m.counts, "severity": m.severity.map(Severity::as_str)})
+}
+fn work_from_json(v: &Value) -> Option<WorkMeta> {
+    let opt = |k: &str| v[k].as_str().map(String::from);
+    Some(WorkMeta {
+        event: WorkCode::parse(v["event"].as_str()?)?,
+        subject: opt("subject")?,
+        token_id: opt("token_id")?,
+        id: opt("id"),
+        commit: opt("commit"),
+        other_commit: opt("other_commit"),
+        sha256: opt("sha256"),
+        other_sha256: opt("other_sha256"),
+        pr: v["pr"].as_u64(),
+        counts: v["counts"]
+            .as_array()?
+            .iter()
+            .map(Value::as_u64)
+            .collect::<Option<Vec<u64>>>()?,
+        severity: match &v["severity"] {
+            Value::Null => None,
+            s => Some(Severity::parse(s.as_str()?)?),
+        },
+    })
+}
+
+/// Write one pending event to the outbox under a new sequence number (synced), before any append is tried. The number is one past the
+/// highest number in the outbox and in `done/`, so a gap is tolerated, and the file is created new: an existing file (another writer
+/// took that number meanwhile) is never written over, the next number is tried instead.
+fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
+    use std::io::Write;
+    let out = dir.join("outbox");
+    let fail = || WorkError::Io("cannot write the outbox".into());
+    // the outbox follows no link: a linked outbox/ or done/ would put the event somewhere outside the node, so each is
+    // checked before anything is made in it
+    for d in [out.clone(), out.join("done")] {
+        if std::fs::symlink_metadata(&d).is_err() {
+            // owner-only whatever the umask, so the check below never refuses the node's own outbox
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b.create(&d).map_err(|_| fail())?;
+        }
+        if !plain_dir(&d) || !owner_only_writable(dir, &d) {
+            return Err(fail());
+        }
+    }
+    let highest = |d: &Path| -> u64 {
+        std::fs::read_dir(d)
+            .map(|it| {
+                it.filter_map(Result::ok)
+                    .filter_map(|e| {
+                        let name = e.file_name().into_string().ok()?;
+                        name.strip_suffix(".json")?.parse::<u64>().ok()
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0)
+    };
+    let mut next = highest(&out).max(highest(&out.join("done"))) + 1;
+    for _ in 0..1000 {
+        let p = out.join(format!("{next:08}.json"));
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        // owner-only whatever the umask, so a replay never refuses the node's own entry
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        match o.open(&p) {
+            Ok(mut f) => {
+                return f
+                    .write_all(pending.to_string().as_bytes())
+                    .and_then(|()| f.sync_all())
+                    .map_err(|_| fail());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => next += 1,
+            Err(_) => return Err(fail()),
+        }
+    }
+    Err(fail())
+}
+
+/// Unix: whether `p` belongs to the node directory's owner and neither group nor others may write it (the rule key files
+/// follow, for writing): an outbox entry is trusted as written by the node user, so nobody else may be able to write one.
+#[cfg(unix)]
+fn owner_only_writable(dir: &Path, p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| owned_private(dir, &m))
+}
+
+/// Unix: `m` (of a path or of an open file) belongs to the owner of `dir` and neither group nor others may write it.
+#[cfg(unix)]
+fn owned_private(dir: &Path, m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|node| m.uid() == node.uid() && m.permissions().mode() & 0o022 == 0)
+}
+
+/// Other platforms have no owner check here yet, so no outbox is trusted (fail closed; work records need a key file,
+/// which is refused there too).
+#[cfg(not(unix))]
+fn owner_only_writable(_dir: &Path, _p: &Path) -> bool {
+    false
+}
+
+/// Other platforms: as [`owner_only_writable`], nothing is trusted.
+#[cfg(not(unix))]
+fn owned_private(_dir: &Path, _m: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Unix: the node directory holds the outbox, the trust files and the ledgers; if group or others could write it, they could
+/// put their own file in place of any of them, so it is refused (never changed silently: the message names the fix).
+#[cfg(unix)]
+fn node_dir_private(dir: &Path) -> Result<(), WorkError> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(dir) {
+        Ok(m) if m.permissions().mode() & 0o022 == 0 => Ok(()),
+        Ok(_) => Err(WorkError::Io(
+            "the node directory may be written by group or others; make it owner-only (chmod go-w on the node directory) and try again".into(),
+        )),
+        Err(_) => Err(WorkError::Io("cannot read the node directory".into())),
+    }
+}
+
+/// Other platforms: no owner-only check here yet; work records need a key file, which is refused there anyway.
+#[cfg(not(unix))]
+fn node_dir_private(_dir: &Path) -> Result<(), WorkError> {
+    Ok(())
+}
+
+/// Whether `p` is a directory itself, not a link to one.
+fn plain_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir())
+}
+
+/// An outbox entry's text, read only when it is a plain file (not a link) no larger than a whole event, which no honest
+/// entry reaches (its work block goes into one signed event). `InvalidData` when it is not such a file.
+fn read_entry(dir: &Path, p: &Path) -> std::io::Result<Option<String>> {
+    let b = read_owned_file(dir, p, Some(entropa_ledger::MAX_EVENT_BYTES as u64), || {})?;
+    String::from_utf8(b)
+        .map(Some)
+        .map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
+
+/// Reads `p` only if it is a plain file (not a link), no larger than `cap` when there is one, and writable by the owner of
+/// `dir` alone. Refused: `InvalidData` (not a plain file, too large) or `PermissionDenied` (others may write it). The checks
+/// are made on the file as opened and the bytes read from that same open file, so a file put in place of `p` after it was
+/// opened is never read; a link at `p` is refused before it is opened. `between` runs after the open and before the checks
+/// (tests swap the path there).
+fn read_owned_file(
+    dir: &Path,
+    p: &Path,
+    cap: Option<u64>,
+    between: impl FnOnce(),
+) -> std::io::Result<Vec<u8>> {
+    if !std::fs::symlink_metadata(p)?.file_type().is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let f = std::fs::File::open(p)?;
+    between();
+    let m = f.metadata()?;
+    if !m.is_file() || cap.is_some_and(|c| m.len() > c) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    if !owned_private(dir, &m) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    read_capped(f, cap)
+}
+
+/// All of `f`, refused as `InvalidData` past `cap`.
+fn read_capped(f: std::fs::File, cap: Option<u64>) -> std::io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    match cap {
+        Some(c) => {
+            std::io::Read::read_to_end(&mut std::io::Read::take(f, c + 1), &mut b)?;
+            if b.len() as u64 > c {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+        }
+        None => {
+            std::io::Read::read_to_end(&mut { f }, &mut b)?;
+        }
+    }
+    Ok(b)
+}
+
+fn pending_files(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir.join("outbox"))
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// The identity of a work event: who wrote it, when, and the whole work block. Two records with the same identity are one event.
+fn event_key(handle: Handle, ts: u64, meta: &WorkMeta) -> String {
+    format!("{}|{ts}|{}", handle.as_str(), work_json(meta))
+}
+
+/// Whether the open work store already holds this event (same writer handle, time and work block).
+fn already_recorded(store: &FileStore, key: &str) -> Result<bool, WorkError> {
+    let undecodable = || WorkError::Io("the work ledger does not decode".into());
+    for i in 0..store.len() {
+        let rec = store.record(i).ok_or_else(undecodable)?;
+        let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
+        let ev = decode_event(&payload).map_err(|_| undecodable())?;
+        if let Some(w) = &ev.fields.work {
+            if event_key(ev.fields.handle, ev.fields.ts, w) == key {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Append one checked pending event (work block, handle, time) to the work ledger, unless the ledger already holds it: `Some`
+/// receipt when appended, `None` when it was already there (nothing written). The check, the append and the receipt happen under
+/// one hold of the writer lock, so two writers never append one event twice and a receipt always names its own record. A store
+/// that cannot be opened (another writer holds it) or written gives `Queued`.
+fn append_pending(dir: &Path, v: &Value) -> Result<Option<Receipt>, WorkError> {
+    let malformed = || WorkError::Io("an outbox entry is malformed".into());
+    let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    let key_id = entropa_approvals::key_id(&probe.pubkey_hex());
+    let meta = work_from_json(&v["work"]).ok_or_else(malformed)?;
+    let handle = v["handle"]
+        .as_str()
+        .and_then(Handle::parse)
+        .ok_or_else(malformed)?;
+    let ts = v["ts"].as_u64().ok_or_else(malformed)?;
+    let key = event_key(handle, ts, &meta);
+    let fields = work_fields(meta, handle, &key_id, ts).map_err(|_| malformed())?;
+    let mut store = FileStore::open(&dir.join(WORK)).map_err(|_| WorkError::Queued)?;
+    if already_recorded(&store, &key)? {
+        return Ok(None);
+    }
+    match append_v2_to(&mut store, &probe, &fields) {
+        Ok(r) => Ok(Some(r)),
+        Err(NodeError::Store(StoreStage::Open | StoreStage::Append, _)) => Err(WorkError::Queued),
+        Err(e) => Err(WorkError::Io(e.to_string())),
+    }
+}
+
+/// What the outbox holds: the events waiting to be appended, and the entries set aside in `outbox/stuck/` because they can never be
+/// appended (file name, closed reason). Nothing set aside is deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxStatus {
+    /// Events waiting in the outbox.
+    pub pending: usize,
+    /// Entries set aside: file name and reason (`malformed`), sorted by name.
+    pub stuck: Vec<(String, &'static str)>,
+}
+
+/// The outbox's waiting events and the entries set aside (see [`OutboxStatus`]).
+pub fn outbox_status(dir: &Path) -> OutboxStatus {
+    let mut stuck: Vec<(String, &'static str)> = std::fs::read_dir(dir.join("outbox/stuck"))
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .filter_map(|e| e.file_name().into_string().ok())
+                .map(|n| (n, "malformed"))
+                .collect()
+        })
+        .unwrap_or_default();
+    stuck.sort();
+    OutboxStatus {
+        pending: pending_files(dir).len(),
+        stuck,
+    }
+}
+
+/// Whether a pending entry has every part an append needs, in the shape its event needs.
+fn well_formed(v: &Value) -> bool {
+    let Some(meta) = work_from_json(&v["work"]) else {
+        return false;
+    };
+    v["handle"].as_str().and_then(Handle::parse).is_some()
+        && v["ts"].as_u64().is_some()
+        && entropa_ledger::work_shape(&meta).is_ok()
+}
+
+/// The number of events waiting in the outbox.
+pub fn outbox_pending(dir: &Path) -> usize {
+    pending_files(dir).len()
+}
+
+/// Append every event waiting in the outbox, in order; returns how many were appended. An event is moved to `outbox/done/` only after
+/// its record and checkpoint are written; a failed append leaves it (and every later one) waiting. An event the ledger already holds
+/// (its move to `done/` failed after the append) is not appended again, only moved. An entry that can never be appended (not JSON,
+/// or not the shape of a work event) is moved to `outbox/stuck/`, named by [`outbox_status`], and the later events go on.
+pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
+    node_dir_private(dir)?;
+    let out = dir.join("outbox");
+    // the outbox and its done/ and stuck/ directories, where they exist, follow no link
+    for d in [out.clone(), out.join("done"), out.join("stuck")] {
+        if std::fs::symlink_metadata(&d).is_ok() && !plain_dir(&d) {
+            return Err(WorkError::Io("the outbox is not a plain directory".into()));
+        }
+        if std::fs::symlink_metadata(&d).is_ok() && !owner_only_writable(dir, &d) {
+            return Err(WorkError::Io("the outbox may be written by others".into()));
+        }
+    }
+    let mut n = 0;
+    for p in pending_files(dir) {
+        // an entry anyone but the node user could have written is not replayed (it stays where it is)
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file())
+            && !owner_only_writable(dir, &p)
+        {
+            return Err(WorkError::Io(
+                "an outbox entry may be written by others".into(),
+            ));
+        }
+        let text = match read_entry(dir, &p) {
+            Ok(t) => t,
+            // replaced since the check above by one others may write: refused like it
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(WorkError::Io(
+                    "an outbox entry may be written by others".into(),
+                ))
+            }
+            // another writer replayed it meanwhile
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // a link, not a plain file, or larger than any event: set aside unread, like a malformed entry
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => None,
+            Err(_) => return Err(WorkError::Io("cannot read the outbox".into())),
+        };
+        let v = match text.as_deref().map(serde_json::from_str::<Value>) {
+            Some(Ok(v)) if well_formed(&v) => v,
+            _ => {
+                let aside = dir.join("outbox/stuck");
+                let mut b = std::fs::DirBuilder::new();
+                // owner-only whatever the umask, so the next replay never refuses it
+                #[cfg(unix)]
+                std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+                b.recursive(true)
+                    .create(&aside)
+                    .and_then(|()| {
+                        std::fs::rename(&p, aside.join(p.file_name().unwrap_or_default()))
+                    })
+                    .map_err(|_| {
+                        WorkError::Io("cannot set a malformed outbox entry aside".into())
+                    })?;
+                continue;
+            }
+        };
+        let appended = append_pending(dir, &v)?.is_some();
+        let to = dir
+            .join("outbox/done")
+            .join(p.file_name().unwrap_or_default());
+        match std::fs::rename(&p, &to) {
+            Ok(()) => {}
+            // another writer moved it after it was appended once (the check above is under the writer lock)
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(WorkError::Io("cannot move an outbox entry to done".into())),
+        }
+        n += usize::from(appended);
+    }
+    Ok(n)
+}
+
+fn node_pub(dir: &Path) -> Res<String> {
+    match std::fs::read_to_string(dir.join("node.pub")) {
+        Ok(s) => Ok(s.trim().to_string()),
+        Err(_) => io("no node public key (node.pub)"),
+    }
+}
+fn ledger_root(store: &FileStore, size: usize) -> Option<String> {
+    let mut leaves = Vec::with_capacity(size);
+    for i in 0..size {
+        leaves.push(leaf_hash(&store.record(i)?));
+    }
+    if leaves.is_empty() {
+        return Some(String::new());
+    }
+    merkle_root(&leaves).map(hex::encode)
+}
+
+/// Re-read the work ledger and check every record and checkpoint signature and every checkpoint against the records, and that no
+/// event is recorded twice: `OK records=N checkpoints=M root=R`.
+pub fn verify_work(dir: &Path) -> Res<String> {
+    let pubkey = node_pub(dir)?;
+    let line =
+        verify_ledger(dir, WORK, |k| k == Kind::WorkEvent, &pubkey).map_err(|e| match e {
+            NodeError::Store(StoreStage::Open, _) => GateError::Verify(
+                "the ledger does not match its checkpoints or is malformed".into(),
+            ),
+            NodeError::Verify(m) => GateError::Verify(m),
+            other => GateError::Io(other.to_string()),
+        })?;
+    let root = match FileStore::open_read_only(&dir.join(WORK)) {
+        Ok(s) => {
+            let undecodable = || GateError::Verify("undecodable".into());
+            let mut seen = std::collections::BTreeSet::new();
+            for i in 0..s.len() {
+                let rec = s.record(i).ok_or_else(undecodable)?;
+                let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
+                let ev = decode_event(&payload).map_err(|_| undecodable())?;
+                let w = ev.fields.work.as_ref().ok_or_else(undecodable)?;
+                if !seen.insert(event_key(ev.fields.handle, ev.fields.ts, w)) {
+                    return Err(GateError::Verify(format!(
+                        "record {i}: the same work event is recorded twice"
+                    )));
+                }
+            }
+            ledger_root(&s, s.len()).unwrap_or_default()
+        }
+        Err(_) => String::new(),
+    };
+    Ok(format!("{line} root={root}"))
+}
+
+/// Verify the work ledger and check that its first `size` records still have the Merkle root `root_hex` (the ledger extends the one
+/// verified before).
+pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
+    let line = verify_work(dir)?;
+    let store = FileStore::open_read_only(&dir.join(WORK))
+        .map_err(|_| GateError::Verify("the ledger does not open".into()))?;
+    let size = usize::try_from(size).map_err(|_| GateError::Verify("size".into()))?;
+    if size == 0 || size > store.len() {
+        return Err(GateError::Verify(
+            "the ledger is shorter than the one verified before".into(),
+        ));
+    }
+    match ledger_root(&store, size) {
+        Some(r) if r == root_hex => Ok(format!("{line} extends={size}")),
+        _ => Err(GateError::Verify(
+            "the ledger does not extend the one verified before".into(),
+        )),
+    }
+}
+
+/// The work records, in ledger order, after a full verification.
+pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
+    verify_work(dir)?;
+    let Ok(store) = FileStore::open_read_only(&dir.join(WORK)) else {
+        return Ok(vec![]);
+    };
+    let undecodable = || GateError::Verify("undecodable".into());
+    let mut out = Vec::new();
+    for i in 0..store.len() {
+        let rec = store.record(i).ok_or_else(undecodable)?;
+        let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
+        let ev = decode_event(&payload).map_err(|_| undecodable())?;
+        let w = ev.fields.work.ok_or_else(undecodable)?;
+        out.push((ev.fields.handle, w));
+    }
+    Ok(out)
+}
+
+/// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
+pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
+    let fail = || GateError::Io("cannot write the export".into());
+    std::fs::create_dir_all(out).map_err(|_| fail())?;
+    for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
+        if dir.join(f).exists() {
+            std::fs::copy(dir.join(f), out.join(f)).map_err(|_| fail())?;
+        }
+    }
+    for sub in [WORK, APPROVALS] {
+        let from = dir.join(sub);
+        if !from.is_dir() {
+            continue;
+        }
+        std::fs::create_dir_all(out.join(sub)).map_err(|_| fail())?;
+        for f in ["records.log", "checkpoints.log", "witnesses.log"] {
+            if from.join(f).exists() {
+                std::fs::copy(from.join(f), out.join(sub).join(f)).map_err(|_| fail())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn role_str(r: Role) -> &'static str {
+    match r {
+        Role::Human => "human",
+        Role::Ai => "ai",
+        Role::Service => "service",
+    }
+}
+fn role_parse(s: &str) -> Option<Role> {
+    match s {
+        "human" => Some(Role::Human),
+        "ai" => Some(Role::Ai),
+        "service" => Some(Role::Service),
+        _ => None,
+    }
+}
+
+/// Set the approvals directory (who may request, approve or attest). The previous one is kept as `approvals-directory.json.prev-N`.
+pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
+    let actors: Vec<Value> = directory
+        .actors
+        .iter()
+        .map(|(id, a)| {
+            json!({"key_id": id, "pubkey": a.pubkey_hex, "role": role_str(a.role),
+                "may_approve": a.may_approve.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+                "may_attest_for": a.may_attest_for, "revoked_at": a.revoked_at})
+        })
+        .collect();
+    replace_file(
+        dir,
+        "approvals-directory.json",
+        json!({ "actors": actors }).to_string().as_bytes(),
+    )
+}
+/// Set the approvals directory from a file in the format [`set_directory`] writes; the file is read and checked first.
+pub fn set_directory_file(dir: &Path, file: &Path) -> Res<()> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|_| GateError::Io("cannot read the directory file".into()))?;
+    let d = parse_directory(&text)
+        .ok_or_else(|| GateError::Invalid("the directory file is not valid".into()))?;
+    set_directory(dir, &d)
+}
+fn load_directory(dir: &Path) -> Option<Directory> {
+    parse_directory(&String::from_utf8(read_trusted(dir, "approvals-directory.json")?).ok()?)
+}
+fn parse_directory(text: &str) -> Option<Directory> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let mut d = Directory::new();
+    for a in v["actors"].as_array()? {
+        let actor = Actor {
+            pubkey_hex: a["pubkey"].as_str()?.to_string(),
+            role: role_parse(a["role"].as_str()?)?,
+            may_approve: a["may_approve"]
+                .as_array()?
+                .iter()
+                .map(|c| c.as_str().and_then(ActionClass::parse))
+                .collect::<Option<Vec<_>>>()?,
+            may_attest_for: a["may_attest_for"]
+                .as_array()?
+                .iter()
+                .map(|c| c.as_str().map(String::from))
+                .collect::<Option<Vec<_>>>()?,
+            revoked_at: a["revoked_at"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok()),
+        };
+        d.actors.insert(a["key_id"].as_str()?.to_string(), actor);
+    }
+    Some(d)
+}
+
+/// The approvals ledger as an in-memory log (records as stored), after its checkpoints are checked under the node key.
+fn approvals_log(dir: &Path) -> Res<TransparencyLog> {
+    let mut log = TransparencyLog::new();
+    let sub = dir.join(APPROVALS);
+    if !sub.is_dir() {
+        return Ok(log);
+    }
+    let pubkey = node_pub(dir)?;
+    let store = FileStore::open_read_only(&sub).map_err(|_| {
+        GateError::Verify(
+            "the approvals ledger does not match its checkpoints or is malformed".into(),
+        )
+    })?;
+    for cp in store.any_checkpoints() {
+        let ok = match &cp {
+            entropa_core::anchor::AnyCheckpoint::V1(c) => c.verify_signature(&pubkey),
+            entropa_core::anchor::AnyCheckpoint::V2(c) => c.verify_signature(&pubkey),
+        };
+        if !ok {
+            return Err(GateError::Verify(
+                "an approvals checkpoint does not verify".into(),
+            ));
+        }
+    }
+    if store.checkpoints().last().map_or(0, |c| c.size) != store.len() {
+        return Err(GateError::Verify(
+            "the last approvals checkpoint does not cover every record".into(),
+        ));
+    }
+    for i in 0..store.len() {
+        log.append(
+            &store
+                .record(i)
+                .ok_or_else(|| GateError::Verify("record missing".into()))?,
+        );
+    }
+    Ok(log)
+}
+
+fn reject_code(r: RejectReason) -> &'static str {
+    match r {
+        RejectReason::Malformed => "bad_event",
+        RejectReason::UnknownActor => "unknown_actor",
+        RejectReason::RevokedKey => "revoked",
+        RejectReason::BadSignature => "bad_signature",
+        RejectReason::NotAllowedApprover => "not_allowed_approver",
+        RejectReason::SelfApproval => "self_approval",
+        RejectReason::NoSuchRequest => "no_such_request",
+        RejectReason::Expired => "expired",
+        RejectReason::Superseded => "superseded",
+        RejectReason::FutureTimestamp => "clock_ahead",
+        RejectReason::AttestationNotPermitted => "attestation_not_permitted",
+        RejectReason::BadConsume => "bad_consume",
+    }
+}
+
+/// The id of this node as a version 2 approval request must name it ([`entropa_approvals::node_id`] of the node's public
+/// key).
+pub fn node_id(dir: &Path) -> Res<String> {
+    Ok(entropa_approvals::node_id(&load(dir)?.pubkey_hex()))
+}
+
+/// Record one signed approval event (request, approve, deny, consume), checked first: the event is version 2 and a request
+/// names this node ([`node_id`]), otherwise `unsupported_version` or `wrong_node`; it replays without rejection after the
+/// events already recorded, under the current directory; and an approval or denial on a keyless human's word is for a
+/// class in [`ATTESTED_CLASSES`]. A ledger that cannot be written gives `Io`: approvals are not queued.
+pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, WorkError> {
+    node_dir_private(dir)?;
+    const BAD: WorkError = WorkError::Refused("bad_event");
+    if signed_event.len() > MAX_WORK_REQUEST {
+        return Err(BAD);
+    }
+    let e = decode_approval(signed_event.trim()).map_err(|_| BAD)?;
+    // a node records version 2 events only, and only requests that name this node: an approval is for one node
+    if e.event.version != 2 {
+        return Err(WorkError::Refused("unsupported_version"));
+    }
+    let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    if let Body::Request { node, .. } = &e.event.body {
+        if node.as_deref() != Some(entropa_approvals::node_id(&probe.pubkey_hex()).as_str()) {
+            return Err(WorkError::Refused("wrong_node"));
+        }
+    }
+    let directory = load_directory(dir).ok_or(WorkError::Refused("not_configured"))?;
+    let mut log = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    let attested = matches!(
+        &e.event.body,
+        Body::Approve {
+            on_behalf_of: Some(_),
+            ..
+        } | Body::Deny {
+            on_behalf_of: Some(_),
+            ..
+        }
+    );
+    if attested {
+        let class = (0..log.len())
+            .filter_map(|i| log.record(i))
+            .filter_map(|r| decode_record(r).ok())
+            .filter_map(|(p, _)| decode_approval(&p).ok())
+            .find_map(|s| match s.event.body {
+                Body::Request { action_class, .. } if s.event.request_id == e.event.request_id => {
+                    Some(action_class)
+                }
+                _ => None,
+            });
+        if !class.is_some_and(|c| ATTESTED_CLASSES.contains(&c)) {
+            return Err(WorkError::Refused("attestation_not_permitted"));
+        }
+    }
+    let index = append_event(&mut log, &e).map_err(|_| BAD)?;
+    let state = replay(&log, &directory, now);
+    if let Some(r) = state.rejected.iter().find(|r| r.index == index) {
+        return Err(WorkError::Refused(reject_code(r.reason)));
+    }
+    let record = log
+        .record(index)
+        .ok_or_else(|| WorkError::Io("the record was not built".into()))?
+        .to_vec();
+    // approvals have no outbox: a store that cannot be written is a plain error and nothing is recorded (never `Queued`)
+    let r = append_record_v2(dir, APPROVALS, &probe, &record, now).map_err(|e| match e {
+        NodeError::Store(StoreStage::Open | StoreStage::Append, _) => {
+            WorkError::Io("the approvals ledger could not be written; nothing was recorded".into())
+        }
+        other => WorkError::Io(other.to_string()),
+    })?;
+    Ok(r.index)
+}
+
+/// Replay the approvals ledger under the current directory.
+pub fn approvals_state(dir: &Path, now: u64) -> Res<State> {
+    let directory =
+        load_directory(dir).ok_or_else(|| GateError::Invalid("no approvals directory".into()))?;
+    Ok(replay(&approvals_log(dir)?, &directory, now))
+}
+
+/// The recorded approval events, in ledger order, after the approvals ledger's checkpoints are checked.
+pub fn read_approvals(dir: &Path) -> Res<Vec<SignedEvent>> {
+    let log = approvals_log(dir)?;
+    let undecodable = || GateError::Verify("undecodable".into());
+    let mut out = Vec::new();
+    for i in 0..log.len() {
+        let (p, _) =
+            decode_record(log.record(i).ok_or_else(undecodable)?).map_err(|_| undecodable())?;
+        out.push(decode_approval(&p).map_err(|_| undecodable())?);
+    }
+    Ok(out)
+}
+
+// Unix only: owner and permission bits
+#[cfg(all(test, unix))]
+mod read_owned_file_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::read_owned_file;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+
+    /// A node-like directory (owner-only) holding `f`, a plain owner-only file that reads "checked".
+    #[cfg(unix)]
+    fn setup(tag: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let k = SEQ.fetch_add(1, Ordering::SeqCst);
+        let d =
+            std::env::temp_dir().join(format!("gate-read-owned-{tag}-{}-{k}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let f = d.join("f");
+        put(&f, b"checked", 0o600);
+        (d, f)
+    }
+    #[cfg(unix)]
+    fn put(p: &Path, b: &[u8], mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(p, b).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    /// Put `new` in the place of `f` (rename over it, as another writer would).
+    #[cfg(unix)]
+    fn swap(d: &Path, f: &Path, make: impl FnOnce(&Path)) {
+        let new = d.join("new");
+        make(&new);
+        std::fs::rename(&new, f).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ro1_a_file_put_in_place_after_the_check_is_not_the_one_read() {
+        let (d, f) = setup("ro1");
+        let got = read_owned_file(&d, &f, Some(64), || {
+            swap(&d, &f, |n| put(n, b"swapped", 0o600));
+        });
+        assert_eq!(got.unwrap(), b"checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ro2_a_link_put_in_place_after_the_check_is_not_followed() {
+        let (d, f) = setup("ro2");
+        let open = d.join("anyone-writes");
+        put(&open, b"anyone", 0o666);
+        let got = read_owned_file(&d, &f, Some(64), || {
+            swap(&d, &f, |n| std::os::unix::fs::symlink(&open, n).unwrap());
+        });
+        assert_eq!(got.unwrap(), b"checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ro3_an_oversized_file_put_in_place_after_the_check_is_not_read() {
+        let (d, f) = setup("ro3");
+        let got = read_owned_file(&d, &f, Some(64), || {
+            swap(&d, &f, |n| put(n, &[b'x'; 65], 0o600));
+        });
+        assert_eq!(got.unwrap(), b"checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ro4_a_link_or_a_file_others_can_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, f) = setup("ro4");
+        let link = d.join("link");
+        std::os::unix::fs::symlink(&f, &link).unwrap();
+        assert!(read_owned_file(&d, &link, None, || {}).is_err());
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o620)).unwrap();
+        assert!(read_owned_file(&d, &f, None, || {}).is_err());
+    }
+}
