@@ -54,33 +54,78 @@ fn save_state(p: &Path, s: &BTreeMap<String, (String, usize)>) -> Res<()> {
 /// Send the latest checkpoint of the ledger in `dir/sub` to every witness in `urls`. One result per URL.
 pub fn sync_witnesses(dir: &Path, sub: &str, urls: &[String]) -> Vec<Res<()>> {
     let ledger = dir.join(sub);
-    let state_path = ledger.join("witness-state.json");
-    let stmts_path = ledger.join("witness-statements.jsonl");
+    let asked = match plan_sync(&ledger, urls) {
+        Ok(Some(plan)) => ask_witnesses(&plan),
+        Ok(None) => return urls.iter().map(|_| Ok(())).collect(),
+        Err(e) => return urls.iter().map(|_| Err(e.clone())).collect(),
+    };
+    let replies: Vec<WitnessReply> = asked
+        .iter()
+        .filter_map(|r| r.as_ref().ok()?.clone())
+        .collect();
+    let mut written = write_back(&ledger, &replies).into_iter();
+    asked
+        .into_iter()
+        .map(|r| match r {
+            Ok(Some(_)) => written.next().unwrap_or(Ok(())),
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        })
+        .collect()
+}
+
+/// What a sync sends, read from one ledger directory (the live ledger, or a copy of it): the latest checkpoint, the leaf
+/// hashes it covers, and what each witness accepted before.
+pub struct SyncPlan {
+    urls: Vec<String>,
+    leaves: Vec<[u8; 32]>,
+    cp: entropa_core::transparency_log::Checkpoint,
+    state: BTreeMap<String, (String, usize)>,
+}
+
+/// A verified statement from one witness for the checkpoint sent, not yet kept.
+#[derive(Clone, Debug)]
+pub struct WitnessReply {
+    /// The witness's base URL (no trailing slash).
+    pub base: String,
+    /// The witness key it was verified under.
+    pub pubkey: String,
+    /// The checkpoint size it covers.
+    pub size: usize,
+    /// The checkpoint root it covers, lowercase hex.
+    pub root: String,
+    /// The statement as the witness sent it (trimmed).
+    pub statement: String,
+}
+
+/// Read what a sync of the ledger at `ledger` sends: `None` when the ledger has no checkpoint yet.
+pub fn plan_sync(ledger: &Path, urls: &[String]) -> Res<Option<SyncPlan>> {
     // read the ledger once (the store lock is held only while reading)
-    let (leaves, cp) = match FileStore::open(&ledger) {
-        Ok(store) => {
-            let leaves: Vec<_> = (0..store.len())
-                .filter_map(|i| store.record(i))
-                .map(|r| leaf_hash(&r))
-                .collect();
-            (leaves, store.checkpoints().last().cloned())
-        }
-        Err(_) => {
-            return urls
-                .iter()
-                .map(|_| Err("cannot read the ledger".to_string()))
-                .collect()
-        }
+    let store = FileStore::open(ledger).map_err(|_| "cannot read the ledger".to_string())?;
+    let leaves: Vec<_> = (0..store.len())
+        .filter_map(|i| store.record(i))
+        .map(|r| leaf_hash(&r))
+        .collect();
+    let Some(cp) = store.checkpoints().last().cloned() else {
+        return Ok(None);
     };
-    let Some(cp) = cp else {
-        return urls.iter().map(|_| Ok(())).collect();
-    };
-    let mut state = load_state(&state_path);
-    let mut out = Vec::new();
-    for url in urls {
-        out.push((|| -> Res<()> {
+    Ok(Some(SyncPlan {
+        urls: urls.to_vec(),
+        leaves,
+        cp,
+        state: load_state(&ledger.join("witness-state.json")),
+    }))
+}
+
+/// Ask each witness of the plan (network only; nothing is written). One result per URL: `Ok(None)` when that witness has
+/// this checkpoint already.
+pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
+    let (leaves, cp) = (&plan.leaves, &plan.cp);
+    plan.urls
+        .iter()
+        .map(|url| -> Res<Option<WitnessReply>> {
             let base = url.trim_end_matches('/');
-            let (pubkey, done) = match state.get(base) {
+            let (pubkey, done) = match plan.state.get(base) {
                 Some((pk, n)) => (pk.clone(), *n),
                 None => {
                     let pk = client().get(format!("{base}/v1/pubkey")).send().map_err(|_| "witness unreachable".to_string())?.text().map_err(|_| "witness reply".to_string())?;
@@ -88,7 +133,7 @@ pub fn sync_witnesses(dir: &Path, sub: &str, urls: &[String]) -> Vec<Res<()>> {
                 }
             };
             if done == cp.size {
-                return Ok(());
+                return Ok(None);
             }
             if cp.size > leaves.len() || done > cp.size {
                 return Err("witness state does not fit this ledger".to_string());
@@ -109,14 +154,37 @@ pub fn sync_witnesses(dir: &Path, sub: &str, urls: &[String]) -> Vec<Res<()>> {
             {
                 return Err("witness statement is not for the checkpoint sent".to_string());
             }
+            Ok(Some(WitnessReply {
+                base: base.to_string(),
+                pubkey,
+                size: cp.size,
+                root: hex::encode(cp.root),
+                statement: text.trim().to_string(),
+            }))
+        })
+        .collect()
+}
+
+/// Keep `replies` in the ledger at `ledger` (the live one, or a copy): each statement is appended to the kept statements
+/// and its witness's state is set to it. One result per reply.
+pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
+    let state_path = ledger.join("witness-state.json");
+    let stmts_path = ledger.join("witness-statements.jsonl");
+    let mut state = load_state(&state_path);
+    replies
+        .iter()
+        .map(|r| -> Res<()> {
             use std::io::Write;
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&stmts_path).map_err(|_| "cannot save the statement".to_string())?;
-            writeln!(f, "{}", text.trim()).map_err(|_| "cannot save the statement".to_string())?;
-            state.insert(base.to_string(), (pubkey, cp.size));
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&stmts_path)
+                .map_err(|_| "cannot save the statement".to_string())?;
+            writeln!(f, "{}", r.statement).map_err(|_| "cannot save the statement".to_string())?;
+            state.insert(r.base.clone(), (r.pubkey.clone(), r.size));
             save_state(&state_path, &state)
-        })());
-    }
-    out
+        })
+        .collect()
 }
 
 /// The kept statements of the ledger in `dir/sub`, newest last, each with the witness key that signed it.
