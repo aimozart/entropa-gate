@@ -1299,3 +1299,91 @@ fn t34_an_outbox_entry_others_can_write_is_refused_and_not_appended() {
         assert!(entry.exists(), "{mode:o}: the entry was moved");
     }
 }
+
+/// Every value a request field could hold that would name a place on disk if it were ever joined to a path.
+#[cfg(unix)]
+fn hostile(victim: &Path) -> Vec<String> {
+    vec![
+        "../escape".into(),
+        "../../escape".into(),
+        victim.join("abs").to_string_lossy().into_owned(),
+        "lnk/inside".into(),
+        "a\u{0}b".into(),
+        "work/../../escape".into(),
+    ]
+}
+
+/// Each request with one string field (or one numeric field) replaced by `v`, per field of the request.
+fn with_each_field(request: &str, v: &str) -> Vec<(String, String)> {
+    let base: serde_json::Value = serde_json::from_str(request).unwrap();
+    base.as_object()
+        .unwrap()
+        .keys()
+        .map(|k| {
+            let mut m = base.clone();
+            m[k] = serde_json::Value::String(v.to_string());
+            (k.clone(), m.to_string())
+        })
+        .collect()
+}
+
+// Unix only: makes a node key and a symbolic link
+#[cfg(unix)]
+#[test]
+fn t35_no_request_field_of_any_kind_becomes_a_path() {
+    const DECISION: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"How many claims?","output":"SELECT 1","run_id":"run-s1-a","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":120,"output_tokens":40,"cost_micro_usd":90}"#;
+    let victim = tempfile::tempdir().unwrap();
+    let n = node();
+    let root = n.dir.parent().unwrap().to_path_buf();
+    std::os::unix::fs::symlink(victim.path(), n.dir.join("lnk")).unwrap();
+    // the places a record may write in, by design
+    let allowed = ["ledger", "work", "outbox", "approvals"].map(|d| n.dir.join(d));
+    let mut outcomes = Vec::new();
+    let mut ts = NOW;
+    for v in hostile(victim.path()) {
+        let mut cases: Vec<(&str, String, String)> = with_each_field(DECISION, &v)
+            .into_iter()
+            .map(|(k, r)| ("decision", k, r))
+            .collect();
+        for t in A_TYPES.iter().chain(B_TYPES.iter()) {
+            for (k, r) in with_each_field(&req(t), &v) {
+                cases.push((t, k, r));
+            }
+        }
+        for (kind, field, request) in cases {
+            let before: std::collections::BTreeSet<PathBuf> = walk(&root).into_iter().collect();
+            ts += 1;
+            let ok = if kind == "decision" {
+                entropa_gate::node::record(&n.dir, &request).is_ok()
+            } else if A_TYPES.contains(&kind) {
+                record_work(&n.dir, &alice(&n), &request, ts).is_ok()
+            } else {
+                record_work(&n.dir, &bob(&n), &request, ts).is_ok()
+            };
+            let after: std::collections::BTreeSet<PathBuf> = walk(&root).into_iter().collect();
+            for p in after.difference(&before) {
+                assert!(
+                    allowed.iter().any(|a| p.starts_with(a)),
+                    "{kind}.{field}={v:?} made {p:?}"
+                );
+            }
+            assert_eq!(
+                std::fs::read_dir(victim.path()).unwrap().count(),
+                0,
+                "{kind}.{field}={v:?} wrote outside the node"
+            );
+            outcomes.push((kind, field, v.clone(), ok));
+        }
+    }
+    // every work field and every closed-vocabulary decision field refuses such a value; the decision's free-text fields
+    // (the input and output it hashes, and the run and model names it keeps as text) record it as data, never as a path
+    let recorded: Vec<_> = outcomes.iter().filter(|o| o.3).collect();
+    for o in &recorded {
+        assert!(
+            o.0 == "decision" && ["input", "output", "run_id", "model_id"].contains(&o.1.as_str()),
+            "accepted: {o:?}"
+        );
+    }
+    // 6 values, each in every field: 11 decision fields and 38 work fields over the nine kinds
+    assert_eq!(outcomes.len(), 6 * 49);
+}
