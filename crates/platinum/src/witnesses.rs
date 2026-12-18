@@ -101,7 +101,14 @@ pub fn sync_witnesses(dir: &Path, sub: &str, urls: &[String]) -> Vec<Res<()>> {
             if !status.is_success() {
                 return Err(format!("witness refused (HTTP {})", status.as_u16()));
             }
-            verify_statement(&text, &pubkey).map_err(|_| "witness statement does not verify".to_string())?;
+            let st = verify_statement(&text, &pubkey).map_err(|_| "witness statement does not verify".to_string())?;
+            // signed by the right key is not enough: it must be for the checkpoint sent (log, size and root)
+            if st.fields.log_id != log_id_for(&cp.proposer_pubkey)
+                || st.fields.size != cp.size as u64
+                || st.fields.root != hex::encode(cp.root)
+            {
+                return Err("witness statement is not for the checkpoint sent".to_string());
+            }
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&stmts_path).map_err(|_| "cannot save the statement".to_string())?;
             writeln!(f, "{}", text.trim()).map_err(|_| "cannot save the statement".to_string())?;

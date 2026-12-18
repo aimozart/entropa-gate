@@ -36,6 +36,7 @@ A plain list of what is not done, not tested, or not decided. It is part of the 
 - Refusing a duplicated JSON key in the node's request parser is a behaviour change that has not been deployed and needs its own review. [evidence: docs/evidence/nodecore/]
 - The transparency service's Pub/Sub push endpoint is authenticated by a shared token in the query string, not by Pub/Sub's signed OIDC token, so the token can appear wherever request URLs are logged (the platform's request log, a proxy). Anyone who has it can add records to any partner's tree through that endpoint. [evidence: crates/api/src/transparency_proto/push.rs]
 - The ingest service does not rate limit unauthenticated requests per client: behind the platform's front end the client's address must be read from the forwarding header with the rule the contact service uses, and that rule is not yet shared. A request with a valid partner key is limited per partner; a request with a missing or wrong key is refused after a lookup in the cached partner list. [evidence: crates/api/src/ingest.rs]
+- A witness statement was kept when it was signed by the right witness key, even when it was for another checkpoint (an older or newer size, another root or another log): it then counted as cover for the checkpoint the node had sent. Found in an internal adversarial review; fixed: the node keeps a statement only when its log id, size and root are those of the checkpoint it sent. [tests: crates/platinum/tests/witness_binding.rs]
 
 ## Distribution gaps
 
