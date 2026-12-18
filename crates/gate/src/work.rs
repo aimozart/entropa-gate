@@ -194,12 +194,7 @@ struct NodeTrust {
 /// One of the node's trust files (work trust, revocation list, approvals directory), read only when it is a plain file, not a
 /// link, that belongs to the node directory's owner and that neither group nor others may write.
 fn read_trusted(dir: &Path, name: &str) -> Option<Vec<u8>> {
-    let p = dir.join(name);
-    let plain = std::fs::symlink_metadata(&p).ok()?.file_type().is_file();
-    if !plain || !owner_only_writable(dir, &p) {
-        return None;
-    }
-    std::fs::read(&p).ok()
+    read_owned_file(dir, &dir.join(name), None, || {}).ok()
 }
 fn node_trust(dir: &Path) -> Option<NodeTrust> {
     let t = String::from_utf8(read_trusted(dir, "work-trust.json")?).ok()?;
@@ -533,24 +528,48 @@ fn plain_dir(p: &Path) -> bool {
 
 /// An outbox entry's text, read only when it is a plain file (not a link) no larger than a whole event, which no honest
 /// entry reaches (its work block goes into one signed event). `InvalidData` when it is not such a file.
-fn read_entry(p: &Path) -> std::io::Result<Option<String>> {
+fn read_entry(dir: &Path, p: &Path) -> std::io::Result<Option<String>> {
+    let b = read_owned_file(dir, p, Some(entropa_ledger::MAX_EVENT_BYTES as u64), || {})?;
+    String::from_utf8(b)
+        .map(Some)
+        .map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
+
+/// Reads `p` only if it is a plain file (not a link), no larger than `cap` when there is one, and writable by the owner of
+/// `dir` alone. Refused: `InvalidData` (not a plain file, too large) or `PermissionDenied` (others may write it). `between`
+/// runs after the file is checked and before it is read (tests swap the path there).
+fn read_owned_file(
+    dir: &Path,
+    p: &Path,
+    cap: Option<u64>,
+    between: impl FnOnce(),
+) -> std::io::Result<Vec<u8>> {
     let m = std::fs::symlink_metadata(p)?;
-    if !m.file_type().is_file() || m.len() > entropa_ledger::MAX_EVENT_BYTES as u64 {
+    if !m.file_type().is_file() || cap.is_some_and(|c| m.len() > c) {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    let mut text = String::new();
-    std::io::Read::read_to_string(
-        &mut std::io::Read::take(
-            std::fs::File::open(p)?,
-            entropa_ledger::MAX_EVENT_BYTES as u64 + 1,
-        ),
-        &mut text,
-    )
-    .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-    if text.len() > entropa_ledger::MAX_EVENT_BYTES {
-        return Err(std::io::ErrorKind::InvalidData.into());
+    if !owner_only_writable(dir, p) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    Ok(Some(text))
+    between();
+    read_capped(std::fs::File::open(p)?, cap)
+}
+
+/// All of `f`, refused as `InvalidData` past `cap`.
+fn read_capped(f: std::fs::File, cap: Option<u64>) -> std::io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    match cap {
+        Some(c) => {
+            std::io::Read::read_to_end(&mut std::io::Read::take(f, c + 1), &mut b)?;
+            if b.len() as u64 > c {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+        }
+        None => {
+            std::io::Read::read_to_end(&mut { f }, &mut b)?;
+        }
+    }
+    Ok(b)
 }
 
 fn pending_files(dir: &Path) -> Vec<PathBuf> {
@@ -682,8 +701,14 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
                 "an outbox entry may be written by others".into(),
             ));
         }
-        let text = match read_entry(&p) {
+        let text = match read_entry(dir, &p) {
             Ok(t) => t,
+            // replaced since the check above by one others may write: refused like it
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(WorkError::Io(
+                    "an outbox entry may be written by others".into(),
+                ))
+            }
             // another writer replayed it meanwhile
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             // a link, not a plain file, or larger than any event: set aside unread, like a malformed entry
