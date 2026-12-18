@@ -173,3 +173,69 @@ pub(crate) fn check_revocation(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod seen_tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn policy() -> Policy {
+        Policy {
+            audience: "node-1".into(),
+            now: NOW,
+            skew: 30,
+            max_ttl: 3600,
+            rev_max_age: 300,
+        }
+    }
+
+    #[test]
+    fn rs1_a_poisoned_record_refuses_the_list_and_does_not_panic() {
+        let k = Probe::spawn();
+        let mut trust = Trust::default();
+        trust.add(&k.pubkey_hex());
+        let seen = std::sync::Arc::new(RevocationsSeen::default());
+        let s2 = seen.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = s2.newest.lock().unwrap();
+            panic!("a holder of the record failed");
+        })
+        .join();
+        assert!(seen.newest.is_poisoned());
+        let list = issue_revocations(&k, NOW, &[]);
+        assert_eq!(
+            read_revocations(&list, &trust, &policy(), Some(&seen)),
+            Err(Deny::RevocationInvalid),
+            "a record that cannot be read refuses (fail closed)"
+        );
+    }
+
+    #[test]
+    fn rs2_a_list_from_one_issuer_key_more_than_the_cap_is_refused() {
+        let k = Probe::spawn();
+        let mut trust = Trust::default();
+        let kid = trust.add(&k.pubkey_hex());
+        let seen = RevocationsSeen::default();
+        {
+            let mut m = seen.newest.lock().unwrap();
+            for i in 0..MAX_ISSUERS_SEEN {
+                m.insert(format!("other-issuer-{i}"), NOW);
+            }
+        }
+        let list = issue_revocations(&k, NOW, &[]);
+        assert_eq!(
+            read_revocations(&list, &trust, &policy(), Some(&seen)),
+            Err(Deny::RevocationInvalid),
+            "the record is full: a new issuer key is refused"
+        );
+        assert!(!seen.newest.lock().unwrap().contains_key(&kid));
+        // a key already in the record is still judged as before
+        seen.newest.lock().unwrap().remove("other-issuer-0");
+        assert!(read_revocations(&list, &trust, &policy(), Some(&seen)).is_ok());
+        assert_eq!(seen.newest.lock().unwrap().get(&kid), Some(&NOW));
+        let full = issue_revocations(&k, NOW + 1, &[]);
+        assert!(read_revocations(&full, &trust, &policy(), Some(&seen)).is_ok());
+    }
+}
