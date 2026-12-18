@@ -14,7 +14,7 @@ mod verify;
 
 pub use config::Config;
 pub use lines::{pump_bounded, MAX_LINE_BYTES};
-pub use source::{FileSource, LogSource};
+pub use source::{read_export, ExportReadError, FileSource, LogSource};
 pub use verify::key_id;
 
 use limiter::{Limit, Limiter};

@@ -73,3 +73,23 @@ impl LogSource for FileSource {
             .collect())
     }
 }
+
+/// Why an exported log file was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportReadError {
+    /// The file cannot be opened or read, or is not text.
+    Unreadable,
+    /// The path is not a regular file.
+    NotRegular,
+    /// The file holds more than the limit.
+    TooLarge,
+}
+
+/// Read an exported log file of at most `cap` bytes as text.
+pub fn read_export(path: &std::path::Path, cap: u64) -> Result<String, ExportReadError> {
+    let meta = std::fs::metadata(path).map_err(|_| ExportReadError::Unreadable)?;
+    if meta.len() > cap {
+        return Err(ExportReadError::TooLarge);
+    }
+    std::fs::read_to_string(path).map_err(|_| ExportReadError::Unreadable)
+}
