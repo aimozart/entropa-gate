@@ -941,15 +941,32 @@ fn reject_code(r: RejectReason) -> &'static str {
     }
 }
 
-/// Record one signed approval event (request, approve, deny, consume), checked first: the event replays without rejection after the
-/// events already recorded, under the current directory, and an approval or denial on a keyless human's word is for a class in
-/// [`ATTESTED_CLASSES`]. A ledger that cannot be written gives `Io`: approvals are not queued.
+/// The id of this node as a version 2 approval request must name it ([`entropa_approvals::node_id`] of the node's public
+/// key).
+pub fn node_id(dir: &Path) -> Res<String> {
+    Ok(entropa_approvals::node_id(&load(dir)?.pubkey_hex()))
+}
+
+/// Record one signed approval event (request, approve, deny, consume), checked first: the event is version 2 and a request
+/// names this node ([`node_id`]), otherwise `unsupported_version` or `wrong_node`; it replays without rejection after the
+/// events already recorded, under the current directory; and an approval or denial on a keyless human's word is for a
+/// class in [`ATTESTED_CLASSES`]. A ledger that cannot be written gives `Io`: approvals are not queued.
 pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, WorkError> {
     const BAD: WorkError = WorkError::Refused("bad_event");
     if signed_event.len() > MAX_WORK_REQUEST {
         return Err(BAD);
     }
     let e = decode_approval(signed_event.trim()).map_err(|_| BAD)?;
+    // a node records version 2 events only, and only requests that name this node: an approval is for one node
+    if e.event.version != 2 {
+        return Err(WorkError::Refused("unsupported_version"));
+    }
+    let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    if let Body::Request { node, .. } = &e.event.body {
+        if node.as_deref() != Some(entropa_approvals::node_id(&probe.pubkey_hex()).as_str()) {
+            return Err(WorkError::Refused("wrong_node"));
+        }
+    }
     let directory = load_directory(dir).ok_or(WorkError::Refused("not_configured"))?;
     let mut log = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
     let attested = matches!(
@@ -986,7 +1003,6 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
         .record(index)
         .ok_or_else(|| WorkError::Io("the record was not built".into()))?
         .to_vec();
-    let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
     // approvals have no outbox: a store that cannot be written is a plain error and nothing is recorded (never `Queued`)
     let r = append_record_v2(dir, APPROVALS, &probe, &record, now).map_err(|e| match e {
         NodeError::Store(StoreStage::Open | StoreStage::Append, _) => {
