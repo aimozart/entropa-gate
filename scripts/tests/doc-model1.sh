@@ -42,7 +42,7 @@ exp ex1.txt $'Stand-in answer: your prompt had 30 characters.\nexit 0'
 exp ex2.txt $'blocked before the model: secret_format\nexit 1'
 exp ex3.txt $'blocked after the model: secret_format\nexit 1'
 exp ex4.txt $'failed: the model call did not return an answer\nexit 3'
-exp verify.txt "OK records=4 checkpoints=4"
+exp verify.txt $'OK records=4 checkpoints=4\nUnpinned (no key given)'
 exp status.txt $'records: 4\ncheckpoints: 4'
 # the guide: every `<!-- run:NAME -->` block must hold exactly the output captured above (NAME is the file in out/)
 if [ ! -f "$GUIDE" ]; then bad "the guide $GUIDE does not exist"; else

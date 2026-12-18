@@ -54,13 +54,13 @@ echo "work directory: $W"
 exp() { if [ "$(cat "$W/out/$1.txt")" = "$2" ]; then ok "$1"; else bad "$1: got [$(cat "$W/out/$1.txt")]"; fi; }
 has() { if grep -q -F -- "$3" "$W/out/$1.txt"; then ok "$1 $2"; else bad "$1 $2 (no '$3')"; fi; }
 exp init $'initialised\nexit 0'
-exp verify $'OK records=1 checkpoints=1\nexit 0'
+exp verify $'OK records=1 checkpoints=1\nUnpinned (no key given)\nexit 0'
 exp nodefiles $'ledger\nplatinum.key'
 exp keymodes '600 /home/you/entropa-node/platinum.key'
 exp after-uninstall-binary removed
 exp after-uninstall-node kept
 exp container-init $'initialised\nexit 0'
-exp container-verify $'OK records=1 checkpoints=1\nexit 0'
+exp container-verify $'OK records=1 checkpoints=1\nUnpinned (no key given)\nexit 0'
 has install "verified by minisign and exit 0" "(verified: minisign)"
 has install "exit 0" "exit 0"
 has pubkey-mode "warns that the weaker mode is not enough for a hostile download" "WARNING: an attacker who replaced this tarball"
