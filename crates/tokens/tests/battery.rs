@@ -74,7 +74,10 @@ struct World {
     rev: Vec<u8>,
 }
 fn world() -> World {
-    let issuer = Probe::spawn();
+    world_with(Probe::spawn())
+}
+/// The world with a given issuer key (the other keys fresh).
+fn world_with(issuer: Probe) -> World {
     let other_trusted = Probe::spawn();
     let untrusted = Probe::spawn();
     let mut trust = Trust::default();
@@ -395,7 +398,13 @@ fn algorithm_and_key_id_confusion(r: &mut Report, w: &World, rng: &mut Rng) {
                             .unwrap()
                             .to_uppercase(),
                     ];
-                    assert!(jset(&mut j, &["key_id"], Json::Str(rng.pick(&bad).clone())));
+                    // a value equal to the real key id (the upper-cased one when it has no letter) is no attack: draw again
+                    let real = entropa_tokens::key_id_of(&w.issuer.pubkey_hex()).unwrap();
+                    let mut kid = rng.pick(&bad).clone();
+                    while kid == real {
+                        kid = rng.pick(&bad).clone();
+                    }
+                    assert!(jset(&mut j, &["key_id"], Json::Str(kid)));
                 }
             }
             r.attack(
@@ -1240,4 +1249,28 @@ fn the_planted_attack_battery() {
         .sum();
     assert!(valid >= 1000, "controls: {valid}");
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A signing key whose token key id is all digits (5083216951095017): upper-casing that key id changes nothing.
+const ALL_DIGIT_KEY_ID_SEED: &str =
+    "00000000000000000000000000000000000000000000000000005eed00000f17";
+
+#[test]
+fn the_key_id_confusion_attacks_stay_attacks_when_the_issuer_key_id_has_no_letter() {
+    let issuer = Probe::from_signing_key_hex(ALL_DIGIT_KEY_ID_SEED).unwrap();
+    let kid = entropa_tokens::key_id_of(&issuer.pubkey_hex()).unwrap();
+    assert!(kid.bytes().all(|b| b.is_ascii_digit()), "{kid}");
+    // the upper-cased key id the attack uses is then the real one: the token is not changed at all
+    assert_eq!(kid.to_uppercase(), kid);
+    let w = world_with(issuer);
+    let mut rng = Rng(0x41_54_31_20_26_11_14);
+    let mut r = Report::default();
+    algorithm_and_key_id_confusion(&mut r, &w, &mut rng);
+    let accepted: Vec<String> = r
+        .rows
+        .iter()
+        .filter(|(_, t)| t.accepted > 0)
+        .map(|((c, d), t)| format!("{c} {d:?}: accepted {} of {}", t.accepted, t.n))
+        .collect();
+    assert!(accepted.is_empty(), "{accepted:#?}");
 }
