@@ -1537,3 +1537,68 @@ fn t38_a_revocation_list_others_can_write_or_a_link_is_refused_as_missing_and_no
         );
     }
 }
+
+// Unix only: makes a node key and changes permission bits
+#[cfg(unix)]
+#[test]
+fn t39_a_node_directory_others_can_write_is_refused_at_record_replay_and_approve() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o770, 0o707, 0o777] {
+        // record
+        let n = node();
+        std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let r = record_work(&n.dir, &bob(&n), &req("red_commit"), NOW);
+        std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        match r {
+            Err(WorkError::Io(m)) => assert!(
+                m.contains("chmod"),
+                "{mode:o}: the message names the fix: {m}"
+            ),
+            other => panic!("{mode:o}: record: {other:?}"),
+        }
+        assert!(
+            records(&n).starts_with("OK records=0 "),
+            "{mode:o}: {}",
+            records(&n)
+        );
+        // replay: one event waits in the outbox
+        let n = node();
+        let entry = one_queued(&n);
+        std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let r = replay_outbox(&n.dir, NOW + 2);
+        std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(r, Err(WorkError::Io(_))),
+            "{mode:o}: replay: {r:?}"
+        );
+        assert!(entry.exists(), "{mode:o}: the entry was moved");
+        assert!(
+            records(&n).starts_with("OK records=1 "),
+            "{mode:o}: {}",
+            records(&n)
+        );
+        // approve
+        let n = node();
+        let a = appr_dir(&n, None, true);
+        let e = ApprovalEvent::request_for_node(
+            &node_id_of(&n),
+            &a.bob_id,
+            NOW,
+            ActionClass::Publish,
+            H1,
+            "work",
+            3600,
+        );
+        std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let r = record_approval(&n.dir, &signed(&a.bob, &e), NOW);
+        std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(r, Err(WorkError::Io(_))),
+            "{mode:o}: approve: {r:?}"
+        );
+        assert!(
+            read_approvals(&n.dir).unwrap().is_empty(),
+            "{mode:o}: an approval was recorded"
+        );
+    }
+}
