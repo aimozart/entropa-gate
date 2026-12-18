@@ -9,7 +9,8 @@ const x = instance.exports;
 const dec = new TextDecoder();
 export function verify(bytes) {
   const p = x.input_reserve(bytes.length);
-  new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+  // over the limit nothing is reserved (address 0): nothing is written, and verify answers "too large"
+  if (p !== 0) new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
   const code = x.verify();
   const json = dec.decode(new Uint8Array(x.memory.buffer, x.output_ptr(), x.output_len()));
   return { code, json: JSON.parse(json) };
@@ -38,7 +39,7 @@ export function verifyPinned(bytes, pin) {
   const q = x.pin_reserve(pinBytes.length);
   new Uint8Array(x.memory.buffer, q, pinBytes.length).set(pinBytes);
   const p = x.input_reserve(bytes.length);
-  new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+  if (p !== 0) new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
   const code = x.verify_pinned();
   const text = dec.decode(new Uint8Array(x.memory.buffer, x.output_ptr(), x.output_len()));
   return { code, text };
