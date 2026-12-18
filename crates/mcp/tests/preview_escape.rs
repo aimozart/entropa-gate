@@ -10,31 +10,80 @@ use entropa_core::Probe;
 use entropa_mcp::Server;
 use serde_json::{json, Value};
 
-/// One of each kind: C0 and C1 controls, DEL, bidi embeddings, overrides and isolates, marks, zero-width characters,
-/// the byte-order mark, line and paragraph separators, a soft hyphen, tag characters and variation selectors.
-const HIDDEN: [char; 21] = [
-    '\n',
-    '\r',
-    '\t',
-    '\u{1b}',
+/// One record per hidden character: C0 and C1 controls and DEL; every listed format character, with both ends of each
+/// range (bidirectional marks, embeddings, overrides and isolates, zero-width characters, the byte-order mark, the soft
+/// hyphen, tag characters and the other invisible format characters); line and paragraph separators; variation selectors.
+const HIDDEN: [char; 57] = [
     '\u{0}',
+    '\u{9}',
+    '\u{a}',
+    '\u{d}',
+    '\u{1b}',
+    '\u{1f}',
     '\u{7f}',
+    '\u{80}',
     '\u{85}',
-    '\u{202e}',
-    '\u{2066}',
-    '\u{200f}',
-    '\u{061c}',
-    '\u{200b}',
-    '\u{200d}',
-    '\u{2060}',
-    '\u{feff}',
-    '\u{2028}',
+    '\u{9f}',
     '\u{ad}',
+    '\u{600}',
+    '\u{605}',
+    '\u{61c}',
+    '\u{6dd}',
+    '\u{70f}',
+    '\u{890}',
+    '\u{891}',
+    '\u{8e2}',
+    '\u{180e}',
+    '\u{200b}',
+    '\u{200c}',
+    '\u{200d}',
+    '\u{200e}',
+    '\u{200f}',
+    '\u{2028}',
+    '\u{2029}',
+    '\u{202a}',
+    '\u{202b}',
+    '\u{202c}',
+    '\u{202d}',
+    '\u{202e}',
+    '\u{2060}',
+    '\u{2064}',
+    '\u{2066}',
+    '\u{2069}',
+    '\u{206a}',
+    '\u{206f}',
+    '\u{fe00}',
+    '\u{fe0f}',
+    '\u{feff}',
+    '\u{fff9}',
+    '\u{fffb}',
+    '\u{110bd}',
+    '\u{110cd}',
+    '\u{13430}',
+    '\u{1343f}',
+    '\u{1bca0}',
+    '\u{1bca3}',
+    '\u{1d173}',
+    '\u{1d17a}',
+    '\u{e0001}',
+    '\u{e0020}',
     '\u{e0041}',
     '\u{e007f}',
-    '\u{fe0f}',
     '\u{e0100}',
+    '\u{e01ef}',
 ];
+
+fn escape(c: char) -> String {
+    format!("\\u{{{:x}}}", c as u32)
+}
+
+/// Records `x<c>` with the label `y<c>`, one per hidden character.
+fn hidden_texts() -> Vec<(String, String)> {
+    HIDDEN
+        .iter()
+        .map(|c| (format!("x{c}"), format!("y{c}")))
+        .collect()
+}
 
 fn server_with(
     texts: &[(&str, &str)],
@@ -64,7 +113,7 @@ fn server_with(
 }
 
 fn listed(s: &mut Server) -> Vec<Value> {
-    ok(call(s, "list_records", json!({})))
+    ok(call(s, "list_records", json!({"limit": 100})))
         .get("records")
         .unwrap()
         .as_array()
@@ -72,53 +121,62 @@ fn listed(s: &mut Server) -> Vec<Value> {
         .clone()
 }
 
-fn assert_visible(preview: &Value, what: &str) {
-    let p = preview.as_str().unwrap();
-    for c in HIDDEN {
-        assert!(
-            !p.contains(c),
-            "{what}: U+{:04X} reached the preview: {p:?}",
+#[test]
+fn pe1_list_records_shows_each_hidden_character_as_its_escape_in_payload_and_label() {
+    let texts = hidden_texts();
+    let refs: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(p, l)| (p.as_str(), l.as_str()))
+        .collect();
+    let (mut s, _, _) = server_with(&refs);
+    let rows = listed(&mut s);
+    assert_eq!(rows.len(), HIDDEN.len());
+    for (r, c) in rows.iter().zip(HIDDEN) {
+        let p = &r["preview"];
+        assert_eq!(
+            p["payload_preview"],
+            format!("x{}", escape(c)),
+            "payload U+{:04X}",
+            c as u32
+        );
+        assert_eq!(
+            p["label_preview"],
+            format!("y{}", escape(c)),
+            "label U+{:04X}",
             c as u32
         );
     }
-    for e in [
-        "\\u{a}",
-        "\\u{1b}",
-        "\\u{202e}",
-        "\\u{200b}",
-        "\\u{e0041}",
-        "\\u{fe0f}",
-    ] {
-        assert!(p.contains(e), "{what}: no visible {e} in {p:?}");
+}
+
+#[test]
+fn pe2_verify_receipt_shows_each_hidden_character_as_its_escape() {
+    let texts = hidden_texts();
+    let refs: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(p, l)| (p.as_str(), l.as_str()))
+        .collect();
+    let (mut s, log, head) = server_with(&refs);
+    for (i, c) in HIDDEN.iter().enumerate() {
+        // spaced on the test clock so the rate limit (30 calls a minute) is never reached
+        let b = ok(call_at(
+            &mut s,
+            "verify_receipt",
+            json!({"receipt": receipt_json(&log.receipt(i, &head).unwrap())}),
+            T0 + i as u64 * 2_100,
+        ));
+        assert_eq!(
+            b["record"]["payload_preview"],
+            format!("x{}", escape(*c)),
+            "U+{:04X}",
+            *c as u32
+        );
+        assert_eq!(
+            b["record"]["label_preview"],
+            format!("y{}", escape(*c)),
+            "U+{:04X}",
+            *c as u32
+        );
     }
-}
-
-fn planted() -> String {
-    let mut s = String::from("pay ");
-    s.extend(HIDDEN);
-    s.push_str(" end");
-    s
-}
-
-#[test]
-fn pe1_list_records_shows_hidden_characters_as_escapes_in_payload_and_label() {
-    let text = planted();
-    let (mut s, _, _) = server_with(&[(&text, &text)]);
-    let r = &listed(&mut s)[0]["preview"];
-    assert_visible(&r["payload_preview"], "payload");
-    assert_visible(&r["label_preview"], "label");
-}
-
-#[test]
-fn pe2_verify_receipt_shows_the_same_escapes() {
-    let text = planted();
-    let (mut s, log, head) = server_with(&[(&text, "label")]);
-    let b = ok(call(
-        &mut s,
-        "verify_receipt",
-        json!({"receipt": receipt_json(&log.receipt(0, &head).unwrap())}),
-    ));
-    assert_visible(&b["record"]["payload_preview"], "receipt payload");
 }
 
 #[test]
