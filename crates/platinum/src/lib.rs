@@ -18,6 +18,8 @@ use entropa_ledger::{decode_event, plain_english, EventFields, FileStore, Kind, 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+pub mod lease;
+pub mod lease_gcs;
 pub mod serve;
 mod witnesses;
 pub use witnesses::{kept_statements, sync_witnesses};
@@ -328,12 +330,51 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Why a write was refused: the request itself (its text is safe to show the caller), or the node (store, files, signer;
+/// its text is for the operator only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError {
+    /// The request was refused.
+    Request(String),
+    /// The node failed (the store, a file, the signer).
+    Node(String),
+}
+
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WriteError::Request(m) | WriteError::Node(m) => f.write_str(m),
+        }
+    }
+}
+
+/// Validate one request for `ledger`, append the signed event and a signed checkpoint, and say which side failed.
+pub fn write_checked(
+    dir: &Path,
+    ledger: Ledger,
+    signer: &dyn CheckpointSigner,
+    request: &str,
+) -> Result<Value, WriteError> {
+    let pk = signer.pubkey_hex();
+    let (fields, sub) = match ledger {
+        Ledger::Decisions => (entropa_nodecore::decision_fields(request, &pk), "ledger"),
+        Ledger::Evidence => (
+            entropa_nodecore::evidence_event(request, &pk),
+            "evidence-ledger",
+        ),
+        Ledger::Council => (
+            entropa_nodecore::council_event(request, &pk),
+            "council-ledger",
+        ),
+    };
+    let fields = fields.map_err(|e| WriteError::Request(e.to_string()))?;
+    append_fields(dir, sub, signer, &fields)
+}
+
 /// Validate one JSON request, append the signed event and a signed checkpoint; returns index, hash, size, root.
 /// Like [`log`] with an explicit signer (the managed key in the cloud).
 pub fn log_with(dir: &Path, signer: &dyn CheckpointSigner, request: &str) -> Res<Value> {
-    let fields = entropa_nodecore::decision_fields(request, &signer.pubkey_hex())
-        .map_err(|e| e.to_string())?;
-    append_fields(dir, "ledger", signer, &fields)
+    write_checked(dir, Ledger::Decisions, signer, request).map_err(|e| e.to_string())
 }
 
 /// Validate one JSON request, append the signed event and a signed checkpoint; returns index, hash, size, root.
@@ -347,8 +388,11 @@ fn append_fields(
     sub: &str,
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
-) -> Res<Value> {
-    let r = entropa_nodecore::append(dir, sub, signer, fields).map_err(|e| e.to_string())?;
+) -> Result<Value, WriteError> {
+    let r = entropa_nodecore::append(dir, sub, signer, fields).map_err(|e| match e {
+        entropa_nodecore::NodeError::Invalid(m) => WriteError::Request(m),
+        other => WriteError::Node(other.to_string()),
+    })?;
     // a repair of a line a crash or a full disk cut off is said once, on stderr (the answer itself is unchanged)
     for line in &r.repairs {
         eprintln!("{line}");
@@ -363,9 +407,7 @@ fn append_fields(
 /// Validate one evidence request (JSON) and append it, signed, to the separate evidence ledger.
 /// Like [`log_evidence`] with an explicit signer.
 pub fn log_evidence_with(dir: &Path, signer: &dyn CheckpointSigner, request: &str) -> Res<Value> {
-    let fields = entropa_nodecore::evidence_event(request, &signer.pubkey_hex())
-        .map_err(|e| e.to_string())?;
-    append_fields(dir, "evidence-ledger", signer, &fields)
+    write_checked(dir, Ledger::Evidence, signer, request).map_err(|e| e.to_string())
 }
 
 /// Validate one evidence request (JSON) and append it, signed, to the separate evidence ledger.
@@ -386,9 +428,7 @@ pub fn verify_with(dir: &Path, pubkey_hex: &str) -> Res<String> {
 /// Validate one council step (JSON) and append it, signed, to the separate council ledger.
 /// Model fields are optional, but all five come together.
 pub fn log_council_with(dir: &Path, signer: &dyn CheckpointSigner, request: &str) -> Res<Value> {
-    let fields = entropa_nodecore::council_event(request, &signer.pubkey_hex())
-        .map_err(|e| e.to_string())?;
-    append_fields(dir, "council-ledger", signer, &fields)
+    write_checked(dir, Ledger::Council, signer, request).map_err(|e| e.to_string())
 }
 
 /// Like [`log_council_with`] with the node's own signer.

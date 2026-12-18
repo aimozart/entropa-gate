@@ -1,10 +1,11 @@
 //! The serverless ingest: the same operations over HTTP, for Cloud Run (one instance, one writer).
 //! Access control is the platform's (private service, caller identity); the body is never echoed.
 
+use crate::lease::{Lease, LeaseConfig, SystemClock};
+use crate::lease_gcs::GcsStore;
 use crate::{
-    export_built, log_council_with, log_evidence_with, log_with, shared_signer_for, snapshot,
-    sync_witnesses_from_env, verify_council_with, verify_evidence_with, verify_with, Ledger,
-    SharedSigner,
+    export_built, shared_signer_for, snapshot, sync_witnesses_from_env, verify_council_with,
+    verify_evidence_with, verify_with, write_checked, Ledger, SharedSigner, WriteError,
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
@@ -27,54 +28,81 @@ struct Node {
     decisions: Result<SharedSigner, String>,
     evidence: Result<SharedSigner, String>,
     council: Result<SharedSigner, String>,
+    /// When set, a write starts only while this server holds the writer lease (checked under the writer).
+    lease: Option<Arc<Lease>>,
 }
 
 type Shared = Arc<Node>;
 
-async fn decision(State(s): State<Shared>, body: String) -> (StatusCode, String) {
-    // the writer is held by the blocking write itself: a cancelled request does not free it before the write ends
+/// Why a write did not run.
+enum Refused {
+    /// The writer lease is not held (another writer has it, or it could not be confirmed).
+    NoLease,
+    /// The request was refused; its text goes back to the caller.
+    Request(String),
+    /// The node failed (store, files, signer); its text goes to the operator's log only.
+    Internal(String),
+}
+
+/// Run one write under the writer: the guard is moved into the blocking task, so a cancelled request does not free the
+/// writer before its write ends; the lease is checked there too, right before the write.
+async fn write_one(
+    s: Shared,
+    ledger: Ledger,
+    signer: Result<SharedSigner, String>,
+    body: String,
+) -> (StatusCode, String) {
     let guard = s.write.clone().lock_owned().await;
     let dir = s.dir.clone();
-    let signer = s.decisions.clone();
-    match tokio::task::spawn_blocking(move || {
+    let lease = s.lease.clone();
+    let done = tokio::task::spawn_blocking(move || {
         let _writer = guard;
-        log_with(&dir, &*signer?, &body)
+        if let Some(l) = lease {
+            if !l.may_write() {
+                return Err(Refused::NoLease);
+            }
+        }
+        let signer = signer.map_err(Refused::Internal)?;
+        write_checked(&dir, ledger, &*signer, &body).map_err(|e| match e {
+            WriteError::Request(m) => Refused::Request(m),
+            WriteError::Node(m) => Refused::Internal(m),
+        })
     })
-    .await
-    {
+    .await;
+    match done {
         Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
-        Ok(Err(e)) => (
+        Ok(Err(Refused::NoLease)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{\"error\":\"no writer lease\"}".to_string(),
+        ),
+        Ok(Err(Refused::Request(e))) => (
             StatusCode::BAD_REQUEST,
             format!("{{\"error\":{}}}", serde_json::Value::String(e)),
         ),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{\"error\":\"internal\"}".to_string(),
-        ),
+        Ok(Err(Refused::Internal(e))) => {
+            eprintln!("write failed: {e}");
+            internal()
+        }
+        Err(_) => internal(),
     }
 }
 
+/// The fixed answer for a failure on the node's side: nothing about paths, keys or the store reaches the caller.
+fn internal() -> (StatusCode, String) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{\"error\":\"internal\"}".to_string(),
+    )
+}
+
+async fn decision(State(s): State<Shared>, body: String) -> (StatusCode, String) {
+    let signer = s.decisions.clone();
+    write_one(s, Ledger::Decisions, signer, body).await
+}
+
 async fn evidence_post(State(s): State<Shared>, body: String) -> (StatusCode, String) {
-    // the writer is held by the blocking write itself: a cancelled request does not free it before the write ends
-    let guard = s.write.clone().lock_owned().await;
-    let dir = s.dir.clone();
     let signer = s.evidence.clone();
-    match tokio::task::spawn_blocking(move || {
-        let _writer = guard;
-        log_evidence_with(&dir, &*signer?, &body)
-    })
-    .await
-    {
-        Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
-        Ok(Err(e)) => (
-            StatusCode::BAD_REQUEST,
-            format!("{{\"error\":{}}}", serde_json::Value::String(e)),
-        ),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{\"error\":\"internal\"}".to_string(),
-        ),
-    }
+    write_one(s, Ledger::Evidence, signer, body).await
 }
 
 async fn verify_evidence_all(State(s): State<Shared>) -> (StatusCode, String) {
@@ -126,26 +154,8 @@ async fn export_ai(State(s): State<Shared>) -> (StatusCode, String) {
 }
 
 async fn council_post(State(s): State<Shared>, body: String) -> (StatusCode, String) {
-    // the writer is held by the blocking write itself: a cancelled request does not free it before the write ends
-    let guard = s.write.clone().lock_owned().await;
-    let dir = s.dir.clone();
     let signer = s.council.clone();
-    match tokio::task::spawn_blocking(move || {
-        let _writer = guard;
-        log_council_with(&dir, &*signer?, &body)
-    })
-    .await
-    {
-        Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
-        Ok(Err(e)) => (
-            StatusCode::BAD_REQUEST,
-            format!("{{\"error\":{}}}", serde_json::Value::String(e)),
-        ),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "{\"error\":\"internal\"}".to_string(),
-        ),
-    }
+    write_one(s, Ledger::Council, signer, body).await
 }
 
 async fn verify_council_all(State(s): State<Shared>) -> (StatusCode, String) {
@@ -259,6 +269,17 @@ pub fn router_with(
     evidence: Result<SharedSigner, String>,
     council: Result<SharedSigner, String>,
 ) -> Router {
+    router_with_lease(dir, decisions, evidence, council, None)
+}
+
+/// As [`router_with`], and with a writer lease every write must hold (503 while it is not held; reads still answer).
+pub fn router_with_lease(
+    dir: PathBuf,
+    decisions: Result<SharedSigner, String>,
+    evidence: Result<SharedSigner, String>,
+    council: Result<SharedSigner, String>,
+    lease: Option<Arc<Lease>>,
+) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/decision", post(decision))
@@ -278,7 +299,48 @@ pub fn router_with(
             council,
             write: Arc::new(tokio::sync::Mutex::new(())),
             dir,
+            lease,
         }))
+}
+
+/// The writer lease's object in the bucket, and how long a lease lasts and how much must be left to write.
+pub const LEASE_OBJECT: &str = "ledger/writer-lease";
+/// Lease timing: 30 s from the last renewal, writes stop with 10 s left; renewed every 10 s.
+pub const LEASE: LeaseConfig = LeaseConfig {
+    ttl: 30,
+    margin: 10,
+};
+const LEASE_TICK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The writer lease from the settings: PLATINUM_LEASE_BUCKET unset or empty means none (one machine, where the operating
+/// system's lock is enough); otherwise a lease on that bucket under a fresh random holder id, not yet held.
+pub fn lease_from_vars(get: impl Fn(&str) -> Option<String>) -> Result<Option<Arc<Lease>>, String> {
+    let Some(bucket) = get("PLATINUM_LEASE_BUCKET")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(None);
+    };
+    let store = GcsStore::new(&bucket)?;
+    let mut id = [0u8; 16];
+    getrandom::getrandom(&mut id).map_err(|_| "no random holder id".to_string())?;
+    Ok(Some(Arc::new(Lease::new(
+        Arc::new(store),
+        Arc::new(SystemClock),
+        LEASE_OBJECT,
+        &hex::encode(id),
+        LEASE,
+    ))))
+}
+
+/// Keep the lease: take it when free, renew it while held, on a thread of its own (the store calls block).
+fn keep_lease(lease: Arc<Lease>) {
+    std::thread::spawn(move || loop {
+        if let Err(e) = lease.tick() {
+            eprintln!("writer lease: {e}");
+        }
+        std::thread::sleep(LEASE_TICK);
+    });
 }
 
 /// Serve until the process is stopped. A stale `.lock` left by a crashed instance is cleared first:
@@ -291,11 +353,16 @@ pub fn run(dir: PathBuf) -> Result<(), String> {
     // loopback unless told otherwise: the deploy script sets BIND=0.0.0.0 itself
     let bind = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
     let limits = Limits::from_env();
-    let app = router_with(
+    let lease = lease_from_vars(|k| std::env::var(k).ok())?;
+    if let Some(l) = &lease {
+        keep_lease(l.clone());
+    }
+    let app = router_with_lease(
         dir.clone(),
         shared_signer_for(&dir, Ledger::Decisions),
         shared_signer_for(&dir, Ledger::Evidence),
         shared_signer_for(&dir, Ledger::Council),
+        lease,
     )
     .layer(RequestBodyTimeoutLayer::new(limits.body));
     let rt = tokio::runtime::Builder::new_multi_thread()
