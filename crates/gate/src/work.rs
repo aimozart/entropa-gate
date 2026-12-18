@@ -487,17 +487,27 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
 /// follow, for writing): an outbox entry is trusted as written by the node user, so nobody else may be able to write one.
 #[cfg(unix)]
 fn owner_only_writable(dir: &Path, p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| owned_private(dir, &m))
+}
+
+/// Unix: `m` (of a path or of an open file) belongs to the owner of `dir` and neither group nor others may write it.
+#[cfg(unix)]
+fn owned_private(dir: &Path, m: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    match (std::fs::symlink_metadata(dir), std::fs::symlink_metadata(p)) {
-        (Ok(node), Ok(m)) => m.uid() == node.uid() && m.permissions().mode() & 0o022 == 0,
-        _ => false,
-    }
+    std::fs::symlink_metadata(dir)
+        .is_ok_and(|node| m.uid() == node.uid() && m.permissions().mode() & 0o022 == 0)
 }
 
 /// Other platforms have no owner check here yet, so no outbox is trusted (fail closed; work records need a key file,
 /// which is refused there too).
 #[cfg(not(unix))]
 fn owner_only_writable(_dir: &Path, _p: &Path) -> bool {
+    false
+}
+
+/// Other platforms: as [`owner_only_writable`], nothing is trusted.
+#[cfg(not(unix))]
+fn owned_private(_dir: &Path, _m: &std::fs::Metadata) -> bool {
     false
 }
 
@@ -536,23 +546,29 @@ fn read_entry(dir: &Path, p: &Path) -> std::io::Result<Option<String>> {
 }
 
 /// Reads `p` only if it is a plain file (not a link), no larger than `cap` when there is one, and writable by the owner of
-/// `dir` alone. Refused: `InvalidData` (not a plain file, too large) or `PermissionDenied` (others may write it). `between`
-/// runs after the file is checked and before it is read (tests swap the path there).
+/// `dir` alone. Refused: `InvalidData` (not a plain file, too large) or `PermissionDenied` (others may write it). The checks
+/// are made on the file as opened and the bytes read from that same open file, so a file put in place of `p` after it was
+/// opened is never read; a link at `p` is refused before it is opened. `between` runs after the open and before the checks
+/// (tests swap the path there).
 fn read_owned_file(
     dir: &Path,
     p: &Path,
     cap: Option<u64>,
     between: impl FnOnce(),
 ) -> std::io::Result<Vec<u8>> {
-    let m = std::fs::symlink_metadata(p)?;
-    if !m.file_type().is_file() || cap.is_some_and(|c| m.len() > c) {
+    if !std::fs::symlink_metadata(p)?.file_type().is_file() {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    if !owner_only_writable(dir, p) {
+    let f = std::fs::File::open(p)?;
+    between();
+    let m = f.metadata()?;
+    if !m.is_file() || cap.is_some_and(|c| m.len() > c) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    if !owned_private(dir, &m) {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    between();
-    read_capped(std::fs::File::open(p)?, cap)
+    read_capped(f, cap)
 }
 
 /// All of `f`, refused as `InvalidData` past `cap`.
