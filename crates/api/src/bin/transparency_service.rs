@@ -4,9 +4,10 @@
 //! up independently so it can be verified live before anything old is decommissioned.
 //!
 //! Identity survives redeploys the same way the validators' does: `ENTROPA_PROBE_KEY`
-//! loads a persisted key; unset falls back to a fresh one (fine for a first boot, but
-//! a real deployment should set this so a customer's checkpoint-signer pubkey doesn't
-//! change out from under them on every redeploy).
+//! loads a persisted key; unset uses a fresh one (fine for a first boot, but a real
+//! deployment should set this so a customer's checkpoint-signer pubkey doesn't change
+//! out from under them on every redeploy). Set but not a valid key: the service refuses
+//! to start.
 
 use entropa_api::transparency_proto::{router, ProtoState};
 use entropa_core::pqc::Probe;
@@ -27,21 +28,25 @@ const EPOCH: &str = "epoch-1";
 
 #[tokio::main]
 async fn main() {
-    let probe = match std::env::var("ENTROPA_PROBE_KEY") {
-        Ok(key) if !key.trim().is_empty() => Probe::from_signing_key_hex(key.trim())
-            .unwrap_or_else(|| {
-                eprintln!(
-                    "⚠️  ENTROPA_PROBE_KEY is set but not a valid key — falling back to a \
-                     fresh identity"
-                );
-                Probe::spawn()
-            }),
-        _ => {
+    // Set but invalid refuses to start: a fresh identity would silently change the signer customers check against.
+    // read as raw bytes: a value that is set but is not valid text is refused too, never taken as unset
+    let raw = std::env::var_os("ENTROPA_PROBE_KEY");
+    let identity = match entropa_core::env_text::env_text("ENTROPA_PROBE_KEY", raw.as_deref()) {
+        Ok(v) => entropa_api::probe_key::identity_from_env(v),
+        Err(e) => Err(e),
+    };
+    let probe = match identity {
+        Ok(Some(p)) => p,
+        Ok(None) => {
             eprintln!(
                 "⚠️  ENTROPA_PROBE_KEY not set — using a fresh identity that will NOT survive \
                  a redeploy. Set it for any deployment customers actually rely on."
             );
             Probe::spawn()
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
         }
     };
     println!("🔑 transparency service identity: {}", probe.id());
