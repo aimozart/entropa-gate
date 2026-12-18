@@ -258,6 +258,42 @@
       }
     },
     {
+      "id": "tamper-records-tail-dropped",
+      "file": "tamper-records-tail-dropped.json",
+      "sha256_blake3": "b4d7870e333d6588bee70ee5be08bccf40fb19e26020dd7d8cd5e4c039def6b8",
+      "bytes": 223326,
+      "verdict": {
+        "class": "Verify"
+      }
+    },
+    {
+      "id": "tamper-records-all-dropped",
+      "file": "tamper-records-all-dropped.json",
+      "sha256_blake3": "72b9ba607e522cec5c427a8ee88a0498c3a66c72d02be091db21f09caad444f5",
+      "bytes": 91080,
+      "verdict": {
+        "class": "Verify"
+      }
+    },
+    {
+      "id": "tamper-checkpoint-extra-key",
+      "file": "tamper-checkpoint-extra-key.json",
+      "sha256_blake3": "85e24e834345c182dfbbc5e0975c275349d390d468b5b94fcce121a45560cb9f",
+      "bytes": 238067,
+      "verdict": {
+        "class": "Invalid"
+      }
+    },
+    {
+      "id": "tamper-checkpoint-upper-hex",
+      "file": "tamper-checkpoint-upper-hex.json",
+      "sha256_blake3": "ed7a194b5a1310aa1dafb7a1e90aa37fe66a21494d4c7db0966b715a61e034fd",
+      "bytes": 238056,
+      "verdict": {
+        "class": "Invalid"
+      }
+    },
+    {
       "id": "truncated-25",
       "file": "truncated-25.json",
       "sha256_blake3": "1c569f363d6b2b2fd07eea7bd354667a263a77480fb49a6d486a61abebd1f481",

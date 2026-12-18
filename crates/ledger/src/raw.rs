@@ -122,6 +122,24 @@ pub(crate) fn parse_checkpoint_text(text: &str) -> Result<AnyCheckpoint, LedgerE
     }
 }
 
+/// One v1 checkpoint given as a JSON value (a bundle's checkpoints and head): the same closed key set, number bound and
+/// lower-case hex as a v1 checkpoint line. `None` for anything else.
+pub(crate) fn checkpoint_v1_value(v: &serde_json::Value) -> Option<Checkpoint> {
+    let obj = v.as_object()?;
+    if obj.len() != V1_KEYS.len() || !V1_KEYS.iter().all(|k| obj.contains_key(*k)) {
+        return None;
+    }
+    for k in ["size", "timestamp"] {
+        if !obj[k].as_u64().is_some_and(|x| x <= MAX_SAFE_INT) {
+            return None;
+        }
+    }
+    if upper_case_hex_field(v) {
+        return None;
+    }
+    serde_json::from_value::<Checkpoint>(v.clone()).ok()
+}
+
 fn parse_checkpoint(line: &[u8]) -> Result<AnyCheckpoint, LedgerError> {
     let text = std::str::from_utf8(line).map_err(|_| corrupt("a checkpoint line is not text"))?;
     parse_checkpoint_text(text)

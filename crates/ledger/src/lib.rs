@@ -29,7 +29,7 @@ mod scenarios;
 mod store;
 mod vocab;
 
-pub use bundle::{verify_bundle, BundleReport};
+pub use bundle::{verify_bundle, verify_bundle_pinned, BundleReport};
 pub use council::{council_fields, CouncilStep};
 pub use event::{
     decode_event, encode_event, event_canonical_bytes, event_digest, sign_event, verify_event,

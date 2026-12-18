@@ -43,6 +43,9 @@ pub struct BundleReport {
     pub witnesses: usize,
     /// Events and approval or policy records whose own signature verified.
     pub signatures: usize,
+    /// Fingerprint (16 lower-case hex digits) of the log key that signed the checkpoints. The bundle supplies its own key,
+    /// so a verdict means "signed by THIS key": compare it with the key you expect, or verify with a pin.
+    pub log_fingerprint: String,
 }
 
 fn invalid(what: &str) -> LedgerError {
@@ -326,6 +329,23 @@ fn hash_of(v: &Value) -> Result<Hash, LedgerError> {
     Hash::try_from(b.as_slice()).map_err(|_| invalid("expected 32 bytes"))
 }
 
+/// Verify a bundle and require it to be signed by the log key with fingerprint `pin` (16 lower-case hex digits). A pin
+/// that is not such a fingerprint is `Invalid`; a bundle signed by any other log key is `Verify`.
+pub fn verify_bundle_pinned(json: &str, pin: &str) -> Result<BundleReport, LedgerError> {
+    if pin.len() != 16
+        || !pin
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid("the pinned key is not a fingerprint"));
+    }
+    let r = verify_bundle(json)?;
+    if r.log_fingerprint != pin {
+        return Err(verify_err("the bundle is signed by another log key"));
+    }
+    Ok(r)
+}
+
 /// Verify a bundle on its own: no store and no generator, only the JSON.
 pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
     if json.len() > MAX_BUNDLE_BYTES {
@@ -415,10 +435,12 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
     }
     // checkpoints
     let mut cps: Vec<Checkpoint> = Vec::new();
-    let mut report = BundleReport::default();
+    let mut report = BundleReport {
+        log_fingerprint: ap::key_id(&log_pub),
+        ..BundleReport::default()
+    };
     for c in array(&top["checkpoints"])? {
-        let cp: Checkpoint =
-            serde_json::from_value(c.clone()).map_err(|_| invalid("checkpoint"))?;
+        let cp = crate::raw::checkpoint_v1_value(c).ok_or_else(|| invalid("checkpoint"))?;
         if !cp.verify_signature(&log_pub) {
             return Err(verify_err("checkpoint signature"));
         }
@@ -429,9 +451,7 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         report.checkpoints += 1;
     }
     let head = cps.last().ok_or_else(|| invalid("no checkpoints"))?.clone();
-    if serde_json::from_value::<Checkpoint>(top["head"].clone()).map_err(|_| invalid("head"))?
-        != head
-    {
+    if crate::raw::checkpoint_v1_value(&top["head"]).ok_or_else(|| invalid("head"))? != head {
         return Err(invalid("head is not the last checkpoint"));
     }
     // records
@@ -478,6 +498,13 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         report.signatures += 1;
         report.records += 1;
         raw.push(bytes);
+    }
+    // every record the signed head covers must be here: each receipt proves only its own record, so records taken off
+    // the end (or all of them) would otherwise leave a bundle that verifies with fewer records
+    if raw.len() != head.size {
+        return Err(verify_err(
+            "the bundle does not hold every record its head covers",
+        ));
     }
     // receipts
     let receipts = array(&top["receipts"])?;

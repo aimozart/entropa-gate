@@ -104,6 +104,30 @@ fn cases() -> Vec<(String, String)> {
         v["checkpoints"][i]["signature"] = json!(flip_hex(&s, s.len() / 2));
         out.push((format!("flip-checkpoint-signature-{i:02}"), v.to_string()));
     }
+    // a bundle that holds fewer records than its signed head covers (each remaining receipt still proves its record)
+    for (name, keep) in [
+        ("records-tail-dropped", 1usize),
+        ("records-all-dropped", usize::MAX),
+    ] {
+        out.push(tamper(name, &|v| {
+            for key in ["records", "receipts"] {
+                let a = v[key].as_array_mut().unwrap();
+                let n = a.len();
+                a.truncate(if keep == usize::MAX { 0 } else { n - keep });
+            }
+        }));
+    }
+    // a signed checkpoint read less strictly than a checkpoint line: an extra key, upper-case hex
+    out.push(tamper("checkpoint-extra-key", &|v| {
+        v["checkpoints"][0]["note"] = json!("x")
+    }));
+    out.push(tamper("checkpoint-upper-hex", &|v| {
+        let s = v["checkpoints"][0]["signature"]
+            .as_str()
+            .unwrap()
+            .to_uppercase();
+        v["checkpoints"][0]["signature"] = json!(s);
+    }));
     for pct in [25usize, 50, 90] {
         let cut = small.len() * pct / 100;
         out.push((format!("truncated-{pct}"), small[..cut].to_string()));

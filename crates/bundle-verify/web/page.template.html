@@ -11,14 +11,16 @@
 <main>
 <h1>Check a bundle</h1>
 <p>Pick a downloaded bundle file. It is checked inside this page: nothing is uploaded, and this page has no way to send anything anywhere.</p>
+<label class="pick">Expected log key (optional: its 16-character fingerprint) <input id="pin" type="text" maxlength="64" spellcheck="false" autocomplete="off"></label>
 <label class="pick">Bundle file <input id="file" type="file" accept=".json,application/json"></label>
 <section id="result" aria-live="polite" data-code="">
 <p id="verdict">No file checked yet.</p>
+<p id="key" hidden></p>
 <dl id="counts" hidden></dl>
 </section>
 <p class="small">The checker is a small WebAssembly program (@WASM_BYTES@ bytes, SHA-256 <code>@WASM_SHA@</code>) that only verifies. It cannot sign, has no clock, no random numbers and no network. A bundle that fails any check is refused with one of the reasons below.</p>
 <ul class="small">
-<li><b>Verified</b>: every signature, proof and hash in the bundle checks out.</li>
+<li><b>Verified</b>: every signature, proof and hash in the bundle checks out against the log key it names. A bundle names its own key, so compare that key with the one you expect, or enter the expected key above: then a bundle signed by any other key is refused.</li>
 <li><b>Refused: does not verify</b>: the file is well formed but something in it was changed or does not match its signatures.</li>
 <li><b>Refused: not a valid bundle</b>: the file is not a bundle in the expected format.</li>
 <li><b>Refused: too large</b>: bigger than 5 MiB.</li>
