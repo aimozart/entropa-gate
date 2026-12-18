@@ -432,9 +432,13 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
     // checked before anything is made in it
     for d in [out.clone(), out.join("done")] {
         if std::fs::symlink_metadata(&d).is_err() {
-            std::fs::create_dir(&d).map_err(|_| fail())?;
+            // owner-only whatever the umask, so the check below never refuses the node's own outbox
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b.create(&d).map_err(|_| fail())?;
         }
-        if !plain_dir(&d) {
+        if !plain_dir(&d) || !owner_only_writable(dir, &d) {
             return Err(fail());
         }
     }
@@ -454,11 +458,12 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
     let mut next = highest(&out).max(highest(&out.join("done"))) + 1;
     for _ in 0..1000 {
         let p = out.join(format!("{next:08}.json"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&p)
-        {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        // owner-only whatever the umask, so a replay never refuses the node's own entry
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        match o.open(&p) {
             Ok(mut f) => {
                 return f
                     .write_all(pending.to_string().as_bytes())
@@ -470,6 +475,24 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
         }
     }
     Err(fail())
+}
+
+/// Unix: whether `p` belongs to the node directory's owner and neither group nor others may write it (the rule key files
+/// follow, for writing): an outbox entry is trusted as written by the node user, so nobody else may be able to write one.
+#[cfg(unix)]
+fn owner_only_writable(dir: &Path, p: &Path) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    match (std::fs::symlink_metadata(dir), std::fs::symlink_metadata(p)) {
+        (Ok(node), Ok(m)) => m.uid() == node.uid() && m.permissions().mode() & 0o022 == 0,
+        _ => false,
+    }
+}
+
+/// Other platforms have no owner check here yet, so no outbox is trusted (fail closed; work records need a key file,
+/// which is refused there too).
+#[cfg(not(unix))]
+fn owner_only_writable(_dir: &Path, _p: &Path) -> bool {
+    false
 }
 
 /// Whether `p` is a directory itself, not a link to one.
@@ -613,9 +636,20 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
         if std::fs::symlink_metadata(&d).is_ok() && !plain_dir(&d) {
             return Err(WorkError::Io("the outbox is not a plain directory".into()));
         }
+        if std::fs::symlink_metadata(&d).is_ok() && !owner_only_writable(dir, &d) {
+            return Err(WorkError::Io("the outbox may be written by others".into()));
+        }
     }
     let mut n = 0;
     for p in pending_files(dir) {
+        // an entry anyone but the node user could have written is not replayed (it stays where it is)
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file())
+            && !owner_only_writable(dir, &p)
+        {
+            return Err(WorkError::Io(
+                "an outbox entry may be written by others".into(),
+            ));
+        }
         let text = match read_entry(&p) {
             Ok(t) => t,
             // another writer replayed it meanwhile
@@ -628,7 +662,12 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
             Some(Ok(v)) if well_formed(&v) => v,
             _ => {
                 let aside = dir.join("outbox/stuck");
-                std::fs::create_dir_all(&aside)
+                let mut b = std::fs::DirBuilder::new();
+                // owner-only whatever the umask, so the next replay never refuses it
+                #[cfg(unix)]
+                std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+                b.recursive(true)
+                    .create(&aside)
                     .and_then(|()| {
                         std::fs::rename(&p, aside.join(p.file_name().unwrap_or_default()))
                     })
