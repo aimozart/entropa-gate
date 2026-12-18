@@ -9,6 +9,7 @@ use crate::{
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -19,6 +20,33 @@ use std::time::Duration;
 use tower_http::timeout::RequestBodyTimeoutLayer;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
+
+/// At most this many verify or export reads run at once unless PLATINUM_MAX_READS says otherwise (each holds a whole copy of
+/// a ledger while it runs, and where temporary files live in memory that copy is memory).
+pub const DEFAULT_MAX_READS: usize = 2;
+/// The highest read limit accepted (the default connection cap): a larger setting stops the server from starting.
+pub const MAX_READS_CEILING: usize = 64;
+/// The answer to a read past the limit: fixed, with no counts or paths.
+const BUSY_BODY: &str = "{\"error\":\"too many reads at once, retry later\"}";
+/// Seconds a refused reader is told to wait.
+const BUSY_RETRY_AFTER: &str = "5";
+
+/// The read limit from the value of PLATINUM_MAX_READS: unset or empty means [`DEFAULT_MAX_READS`]; anything but a whole
+/// number from 1 to [`MAX_READS_CEILING`] is refused (the server does not start), never replaced by the default.
+pub fn max_reads_from(value: Option<&std::ffi::OsStr>) -> Result<usize, String> {
+    let Some(v) = entropa_core::env_text::env_text("PLATINUM_MAX_READS", value)?
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(DEFAULT_MAX_READS);
+    };
+    match v.parse::<usize>() {
+        Ok(n) if (1..=MAX_READS_CEILING).contains(&n) => Ok(n),
+        _ => Err(format!(
+            "PLATINUM_MAX_READS must be a whole number from 1 to {MAX_READS_CEILING}: refusing to start"
+        )),
+    }
+}
 
 /// The node directory, the one-writer mutex and each ledger's signer, loaded once at start (a key that could not be
 /// loaded answers every request of its ledger with the load error).
@@ -32,6 +60,8 @@ struct Node {
     lease: Option<Arc<Lease>>,
     /// Tests only: runs in each verify or export after its copy of the ledger is taken and before it is read.
     pause: Option<ReadPause>,
+    /// One permit per verify or export running now; a read that finds none free is answered 503 at once.
+    reads: Arc<tokio::sync::Semaphore>,
 }
 
 /// A step run inside each verify or export while its copy of the ledger exists (tests hold reads there).
@@ -117,13 +147,24 @@ async fn council_post(State(s): State<Shared>, body: String) -> (StatusCode, Str
 
 /// How a verify or export reads its ledger: the writer is held only while the ledger is copied (and, for an export, while
 /// the witness sync writes into the ledger directory); the long replay reads the copy, which is removed when it ends.
+/// Each read first takes a read permit, without waiting: none free means 503 at once, before the writer is asked for. The
+/// permit moves into the work and is given back when the work ends and its copy is removed, also when the client went away
+/// (the work runs on) or the work panicked; it is not held while the answer is sent.
 async fn snapshot_read(
     s: Shared,
     sub: &'static str,
     signer: Result<SharedSigner, String>,
     export: bool,
     read: fn(&std::path::Path, &str) -> Result<String, String>,
-) -> (StatusCode, String) {
+) -> Response {
+    let Ok(permit) = s.reads.clone().try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::RETRY_AFTER, BUSY_RETRY_AFTER)],
+            BUSY_BODY,
+        )
+            .into_response();
+    };
     let writer = s.write.clone().lock_owned().await;
     let dir = s.dir.clone();
     let pause = s.pause.clone();
@@ -132,6 +173,8 @@ async fn snapshot_read(
         .map(|k| k.pubkey_hex())
         .map_err(Clone::clone);
     match tokio::task::spawn_blocking(move || {
+        // declared first, so given back last: after the copy below is removed
+        let _permit = permit;
         if export {
             // the witness sync writes into the ledger directory: under the writer
             sync_witnesses_from_env(&dir, sub)?;
@@ -155,34 +198,35 @@ async fn snapshot_read(
         Ok(Err(e)) => (StatusCode::CONFLICT, e),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal".to_string()),
     }
+    .into_response()
 }
 
-async fn verify_all(State(s): State<Shared>) -> (StatusCode, String) {
+async fn verify_all(State(s): State<Shared>) -> Response {
     let signer = s.decisions.clone();
     snapshot_read(s, "ledger", signer, false, verify_with).await
 }
 
-async fn export_ai(State(s): State<Shared>) -> (StatusCode, String) {
+async fn export_ai(State(s): State<Shared>) -> Response {
     let signer = s.decisions.clone();
     snapshot_read(s, "ledger", signer, true, verify_with).await
 }
 
-async fn verify_evidence_all(State(s): State<Shared>) -> (StatusCode, String) {
+async fn verify_evidence_all(State(s): State<Shared>) -> Response {
     let signer = s.evidence.clone();
     snapshot_read(s, "evidence-ledger", signer, false, verify_evidence_with).await
 }
 
-async fn export_ev(State(s): State<Shared>) -> (StatusCode, String) {
+async fn export_ev(State(s): State<Shared>) -> Response {
     let signer = s.evidence.clone();
     snapshot_read(s, "evidence-ledger", signer, true, verify_evidence_with).await
 }
 
-async fn verify_council_all(State(s): State<Shared>) -> (StatusCode, String) {
+async fn verify_council_all(State(s): State<Shared>) -> Response {
     let signer = s.council.clone();
     snapshot_read(s, "council-ledger", signer, false, verify_council_with).await
 }
 
-async fn export_co(State(s): State<Shared>) -> (StatusCode, String) {
+async fn export_co(State(s): State<Shared>) -> Response {
     let signer = s.council.clone();
     snapshot_read(s, "council-ledger", signer, true, verify_council_with).await
 }
@@ -213,7 +257,15 @@ pub fn router_with_lease(
     council: Result<SharedSigner, String>,
     lease: Option<Arc<Lease>>,
 ) -> Router {
-    router_full(dir, decisions, evidence, council, lease, None)
+    router_full(
+        dir,
+        decisions,
+        evidence,
+        council,
+        lease,
+        None,
+        DEFAULT_MAX_READS,
+    )
 }
 
 /// Tests only: as [`router_with`], with `pause` run inside each verify and export while its copy of the ledger exists.
@@ -225,7 +277,15 @@ pub fn router_with_read_pause(
     council: Result<SharedSigner, String>,
     pause: ReadPause,
 ) -> Router {
-    router_full(dir, decisions, evidence, council, None, Some(pause))
+    router_full(
+        dir,
+        decisions,
+        evidence,
+        council,
+        None,
+        Some(pause),
+        DEFAULT_MAX_READS,
+    )
 }
 
 fn router_full(
@@ -235,6 +295,7 @@ fn router_full(
     council: Result<SharedSigner, String>,
     lease: Option<Arc<Lease>>,
     pause: Option<ReadPause>,
+    max_reads: usize,
 ) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -257,6 +318,7 @@ fn router_full(
             dir,
             lease,
             pause,
+            reads: Arc::new(tokio::sync::Semaphore::new(max_reads)),
         }))
 }
 
@@ -310,16 +372,19 @@ pub fn run(dir: PathBuf) -> Result<(), String> {
     // loopback unless told otherwise: the deploy script sets BIND=0.0.0.0 itself
     let bind = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
     let limits = Limits::from_env();
+    let max_reads = max_reads_from(std::env::var_os("PLATINUM_MAX_READS").as_deref())?;
     let lease = lease_from_vars(|k| std::env::var(k).ok())?;
     if let Some(l) = &lease {
         keep_lease(l.clone());
     }
-    let app = router_with_lease(
+    let app = router_full(
         dir.clone(),
         shared_signer_for(&dir, Ledger::Decisions),
         shared_signer_for(&dir, Ledger::Evidence),
         shared_signer_for(&dir, Ledger::Council),
         lease,
+        None,
+        max_reads,
     )
     .layer(RequestBodyTimeoutLayer::new(limits.body));
     let rt = tokio::runtime::Builder::new_multi_thread()
