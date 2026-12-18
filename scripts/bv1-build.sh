@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:?usage: bv1-build.sh OUT_DIR}"; [ ! -e "$OUT" ] || { echo "refused: $OUT exists" >&2; exit 2; }
-export RUSTUP_TOOLCHAIN=stable CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/build/bv1-target}" TMPDIR="${TMPDIR:-/tmp/tmp-bv1}"
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}" CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/build/bv1-target}" TMPDIR="${TMPDIR:-/tmp/tmp-bv1}"
 mkdir -p "$OUT" "$TMPDIR"
 scripts/tests/wasm-verify-build.sh entropa-core entropa-witness entropa-approvals entropa-policy entropa-ledger entropa-bundle-verify
 cargo build --profile wasm --offline --locked --target wasm32-unknown-unknown -p entropa-bundle-verify
