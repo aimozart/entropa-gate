@@ -153,10 +153,18 @@ impl StateStore for FileStateStore {
         }
         let p = self.dir.join(format!("{log_id}.state"));
         let tmp = self.dir.join(format!("{log_id}.tmp"));
-        std::fs::write(&tmp, format!("{} {}\n", new.size, hex::encode(new.root)))
+        // on disk before the caller can return a statement for it: sync the file, rename, sync the directory
+        let mut f = std::fs::File::create(&tmp).map_err(|_| fail("cannot write the state"))?;
+        use std::io::Write;
+        f.write_all(format!("{} {}\n", new.size, hex::encode(new.root)).as_bytes())
             .map_err(|_| fail("cannot write the state"))?;
+        self.step(SyncStep::FileSync)?;
+        f.sync_all().map_err(|_| fail("cannot write the state"))?;
+        drop(f);
         self.step(SyncStep::Rename)?;
-        std::fs::rename(&tmp, &p).map_err(|_| fail("cannot replace the state"))
+        std::fs::rename(&tmp, &p).map_err(|_| fail("cannot replace the state"))?;
+        self.step(SyncStep::DirSync)?;
+        sync_dir(&self.dir).map_err(|_| fail("cannot write the state"))
     }
 
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
@@ -178,6 +186,18 @@ impl StateStore for FileStateStore {
         writeln!(f, "{}", evidence.replace(['\n', '\r'], " "))
             .map_err(|_| fail("cannot record evidence"))
     }
+}
+
+/// Force a directory's entries (a rename into it) to disk.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Off Unix a directory cannot be opened to be synced; the rename is left to the file system (see the known limits).
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// A boxed state store, so the HTTP layer is the same for files, S3 or anything else that implements the trait.
