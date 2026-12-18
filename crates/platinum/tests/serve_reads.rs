@@ -20,12 +20,17 @@ use tower::ServiceExt;
 const LIMIT: usize = 2;
 const BUSY_BODY: &str = "{\"error\":\"too many reads at once, retry later\"}";
 
+/// Makes every temporary directory name of this process unique, also for two calls in one clock tick.
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn node(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("serve-reads-{tag}-{}-{nanos}", std::process::id()));
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "serve-reads-{tag}-{}-{nanos}-{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     init(&d).unwrap();
     d
 }
@@ -249,8 +254,11 @@ fn healthy(port: u16) -> bool {
 /// Start `serve` with PLATINUM_MAX_READS set to `value` on a free loopback port: Ok when it answers /healthz, Err with
 /// what it wrote to stderr when it stops first.
 fn start_with(tag: &str, value: &std::ffi::OsStr) -> Result<Server, String> {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("serve-reads-bin-{tag}-{}", std::process::id()));
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "serve-reads-bin-{tag}-{}-{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     let ok = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
         .args(["init", d.to_str().unwrap()])
         .stdout(Stdio::null())
