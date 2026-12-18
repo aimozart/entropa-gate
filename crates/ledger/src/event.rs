@@ -170,7 +170,13 @@ pub fn encode_event(e: &Event) -> Result<String, LedgerError> {
     if text.len() > MAX_EVENT_BYTES {
         return Err(LedgerError::Limit("event is too large".into()));
     }
-    Ok(text)
+    // the writer's backstop: never hand out a payload the reader would refuse or read differently, whoever built the
+    // fields (one such record would make every later verification of its ledger fail, and the ledger is append-only)
+    match decode_event(&text) {
+        Ok(back) if back == *e => Ok(text),
+        Ok(_) => Err(invalid("event", "does not read back as the same event")),
+        Err(err) => Err(err),
+    }
 }
 
 fn lower_hex(s: &str, len: usize) -> bool {

@@ -39,7 +39,7 @@ if [ "$step" = deploy ] || [ "$step" = all ]; then
     --min-instances 0 --max-instances 1 --concurrency 8 --cpu 1 --memory 512Mi --timeout 60 \
     --add-volume name=ledger,type=cloud-storage,bucket=$BUCKET \
     --add-volume-mount volume=ledger,mount-path=/data \
-    --clear-secrets --set-env-vars ENTROPA_GCP_KMS_KEY=projects/$P/locations/$R/keyRings/entropa/cryptoKeys/entropa-ledger-signer/cryptoKeyVersions/1
+    --clear-secrets --set-env-vars ENTROPA_GCP_KMS_KEY=projects/$P/locations/$R/keyRings/entropa/cryptoKeys/entropa-ledger-signer/cryptoKeyVersions/1,BIND=0.0.0.0
   "$(dirname "$0")/deploy-evidence.sh" "cloud-run entropa-platinum deploy $(date -u +%FT%TZ)" || true
 fi
 # Run order: resources, iam, build, deploy (or 'all').

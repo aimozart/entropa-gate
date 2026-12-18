@@ -387,7 +387,7 @@ fn e5_a_directory_event_carries_its_extra_fields_and_other_kinds_must_not() {
     // a tx.screened event with a role set is refused
     let mut bad = sample_fields(&probe);
     bad.role = Some(RoleCode::Ai);
-    let payload = must(encode_event(&must(sign_event(&probe, &bad))));
+    let payload = unchecked_payload(&probe, &bad);
     assert!(matches!(
         decode_event(&payload),
         Err(LedgerError::Invalid(_))

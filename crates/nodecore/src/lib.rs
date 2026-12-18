@@ -5,9 +5,9 @@ use entropa_core::merkle::{leaf_hash, root as merkle_root};
 use entropa_core::transparency_log::{decode_record, encode_record, TransparencyLog};
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_ledger::{
-    council_fields, encode_event, evidence_fields, platinum_fields, sign_event, verify_event,
-    AgentMeta, ControlCode, CouncilStep, Decision, EventFields, EvidenceRecord, FileStore, Handle,
-    Kind, LabelCode, LedgerStore, PlatinumDecision, Provider, ReasonCode,
+    council_fields, decode_event, encode_event, evidence_fields, platinum_fields, sign_event,
+    verify_event, AgentMeta, ControlCode, CouncilStep, Decision, EventFields, EvidenceRecord,
+    FileStore, Handle, Kind, LabelCode, LedgerStore, PlatinumDecision, Provider, ReasonCode,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -119,9 +119,23 @@ fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str, NodeError> {
     v[k].as_str()
         .ok_or_else(|| NodeError::Invalid(format!("{k}: required text")))
 }
+/// A whole number the ledger can read back (0 to 2^53 - 1).
 fn num(v: &Value, k: &str) -> Result<u64, NodeError> {
     v[k].as_u64()
+        .filter(|n| *n <= MAX_TS)
         .ok_or_else(|| NodeError::Invalid(format!("{k}: required whole number")))
+}
+/// A short token the ledger can read back: 1 to 64 of letters, digits and `. _ : / -`.
+fn short_token<'a>(v: &'a Value, k: &str) -> Result<&'a str, NodeError> {
+    let t = text(v, k)?;
+    let ok = (1..=64).contains(&t.len())
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'));
+    if ok {
+        Ok(t)
+    } else {
+        invalid(format!("{k}: must be 1 to 64 letters, digits or . _ : / -"))
+    }
 }
 fn closed<T>(x: Option<T>, k: &str) -> Result<T, NodeError> {
     x.ok_or_else(|| NodeError::Invalid(format!("{k}: not in the closed list")))
@@ -134,27 +148,25 @@ fn parse(request: &str, allowed: &[&str]) -> Result<Value, NodeError> {
     let obj = v
         .as_object()
         .ok_or_else(|| NodeError::Invalid("request must be an object".into()))?;
-    if let Some(k) = obj
+    // the caller's own text never comes back in a refusal
+    if obj
         .keys()
-        .find(|k| !allowed.contains(&k.as_str()) && k.as_str() != "ts")
+        .any(|k| !allowed.contains(&k.as_str()) && k.as_str() != "ts")
     {
-        return invalid(format!(
-            "unknown field: {}",
-            k.chars().take(32).collect::<String>()
-        ));
+        return invalid("unknown field");
     }
     Ok(v)
 }
 fn model(v: &Value) -> Result<AgentMeta, NodeError> {
     Ok(AgentMeta {
         provider: closed(Provider::parse(text(v, "provider")?), "provider")?,
-        model_id: text(v, "model_id")?.to_string(),
+        model_id: short_token(v, "model_id")?.to_string(),
         input_tokens: num(v, "input_tokens")?,
         output_tokens: num(v, "output_tokens")?,
         cost_micro_usd: num(v, "cost_micro_usd")?,
     })
 }
-/// The largest time a ledger can read back (checkpoint numbers are whole numbers up to 2^53 - 1).
+/// The largest time, count or cost a ledger can read back (its numbers are whole numbers up to 2^53 - 1).
 const MAX_TS: u64 = (1 << 53) - 1;
 /// The time the caller states (recorded as given: the ledger orders by index, not by time), or now when there is none. A time
 /// that is not a whole number, or that the ledger could not read back, is refused here, before anything is signed or written.
@@ -408,6 +420,10 @@ pub fn verify_ledger(
         let Ok((payload, label)) = decode_record(&rec) else {
             return v(format!("record {i}: undecodable"));
         };
+        // a record that is not an event is not a forgery: say which of the two it is
+        if decode_event(&payload).is_err() {
+            return v(format!("record {i}: the event does not decode"));
+        }
         let Ok(ev) = verify_event(&payload, pubkey_hex) else {
             return v(format!("record {i}: signature does not verify"));
         };

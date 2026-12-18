@@ -124,6 +124,51 @@ fn key_file_private(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Unix: open the key file once (never following a link at the node's own path, never blocking on a FIFO), check the OPEN
+/// file (a regular file and, at the node's own path, owner-only and owned by the user running the node), and read the key
+/// from that same handle into memory that is wiped when it goes out of scope.
+#[cfg(unix)]
+fn read_probe(path: &Path, external: bool) -> Res<Probe> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut flags = libc::O_NONBLOCK | libc::O_CLOEXEC;
+    if !external {
+        flags |= libc::O_NOFOLLOW;
+    }
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+        .map_err(|e| match (e.kind(), e.raw_os_error()) {
+            (std::io::ErrorKind::NotFound, _) => "no key file (run init first)".to_string(),
+            (_, Some(libc::ELOOP)) => "a link at the key path is refused".to_string(),
+            _ => "cannot read the key file".to_string(),
+        })?;
+    let meta = f
+        .metadata()
+        .map_err(|_| "cannot read the key file".to_string())?;
+    if !meta.is_file() {
+        return fail("cannot read the key file");
+    }
+    // an external path points at a mounted secret (a managed secret store sets its own permissions and links)
+    if !external {
+        if !key_file_private(&meta) {
+            return fail("the key file must not be readable by group or others (chmod 600)");
+        }
+        if meta.uid() != rustix::process::geteuid().as_raw() {
+            return fail("the key file must belong to the user running the node");
+        }
+    }
+    let mut seed = zeroize::Zeroizing::new(String::new());
+    f.take(4096)
+        .read_to_string(&mut seed)
+        .map_err(|_| "cannot read the key file".to_string())?;
+    Probe::from_signing_key_hex(seed.trim())
+        .ok_or_else(|| "the key file is not a valid key".to_string())
+}
+
+/// Other platforms: opened once, checked on the open file and read from it.
+#[cfg(not(unix))]
 fn read_probe(path: &Path, external: bool) -> Res<Probe> {
     use entropa_core::key_read::{read_checked, KeyRead};
     // opened once: checked on the open file and read from it. An external path points at a mounted secret (a managed secret
@@ -136,6 +181,7 @@ fn read_probe(path: &Path, external: bool) -> Res<Probe> {
         }
         KeyRead::NotAFile | KeyRead::Unreadable => return fail("cannot read the key file"),
     };
+    let seed = zeroize::Zeroizing::new(seed);
     Probe::from_signing_key_hex(seed.trim())
         .ok_or_else(|| "the key file is not a valid key".to_string())
 }
@@ -166,6 +212,24 @@ pub fn node_signer_for(dir: &Path, ledger: Ledger) -> Res<Box<dyn CheckpointSign
         return Ok(Box::new(signer));
     }
     Ok(Box::new(load_probe_for(dir, ledger)?.0))
+}
+
+/// A signer that a server can share between requests.
+pub type SharedSigner = std::sync::Arc<dyn CheckpointSigner + Send + Sync>;
+
+/// Like [`node_signer_for`], as a [`SharedSigner`]: a server loads each ledger's signer once, at start.
+pub fn shared_signer_for(dir: &Path, ledger: Ledger) -> Res<SharedSigner> {
+    if std::env::var_os("ENTROPA_GCP_KMS_KEY").is_some() {
+        let cfg = entropa_kms::gcp::GcpKmsConfig::from_vars(|k| std::env::var(k).ok())
+            .map_err(|e| e.to_string())?;
+        let signer = entropa_kms::KmsSigner::new(
+            entropa_kms::gcp::GcpKmsClient::new(cfg),
+            entropa_kms::KeySpec::MlDsa65,
+        )
+        .map_err(|e| e.to_string())?;
+        return Ok(std::sync::Arc::new(signer));
+    }
+    Ok(std::sync::Arc::new(load_probe_for(dir, ledger)?.0))
 }
 
 /// The AI-decision ledger's signer (the node's default; see [`node_signer_for`]).
@@ -380,6 +444,42 @@ pub fn export_decisions(dir: &Path) -> Res<Value> {
 
 fn export_in(dir: &Path, sub: &str, ledger: Ledger, verified: String) -> Res<Value> {
     let pubkey = node_signer_for(dir, ledger)?.pubkey_hex();
+    export_under(dir, sub, verified, &pubkey)
+}
+
+/// Export the AI-decision ledger under an explicit public key (verified under it first).
+pub fn export_decisions_with(dir: &Path, pubkey_hex: &str) -> Res<Value> {
+    export_under(dir, "ledger", verify_with(dir, pubkey_hex)?, pubkey_hex)
+}
+
+/// Export the evidence ledger under an explicit public key (verified under it first).
+pub fn export_evidence_with(dir: &Path, pubkey_hex: &str) -> Res<Value> {
+    export_under(
+        dir,
+        "evidence-ledger",
+        verify_evidence_with(dir, pubkey_hex)?,
+        pubkey_hex,
+    )
+}
+
+/// Export the council ledger under an explicit public key (verified under it first).
+pub fn export_council_with(dir: &Path, pubkey_hex: &str) -> Res<Value> {
+    export_under(
+        dir,
+        "council-ledger",
+        verify_council_with(dir, pubkey_hex)?,
+        pubkey_hex,
+    )
+}
+
+fn export_under(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
+    sync_witnesses_from_env(dir, sub)?;
+    export_built(dir, sub, verified, pubkey_hex)
+}
+
+/// Send the ledger's latest checkpoint to the witnesses named in WITNESS_URLS (best effort: a witness being down never
+/// blocks an export). It writes witness state into the ledger directory, so a server runs it under its writer.
+pub fn sync_witnesses_from_env(dir: &Path, sub: &str) -> Res<()> {
     // read as raw bytes: a value that is not text is refused, never taken as "no witnesses"
     let raw_urls = std::env::var_os("WITNESS_URLS");
     if let Some(urls) = entropa_core::env_text::env_text("WITNESS_URLS", raw_urls.as_deref())? {
@@ -390,10 +490,64 @@ fn export_in(dir: &Path, sub: &str, ledger: Ledger, verified: String) -> Res<Val
             .collect();
         for r in sync_witnesses(dir, sub, &list) {
             if let Err(e) = r {
-                eprintln!("witness sync ({sub}) failed: {e}"); // best effort: a witness being down never blocks an export
+                eprintln!("witness sync ({sub}) failed: {e}");
             }
         }
     }
+    Ok(())
+}
+
+/// A copy of one ledger's files (never its lock), taken while the server's writer is held, so a long verification or
+/// export reads a consistent ledger without holding the writer. The copy is removed when this is dropped.
+pub struct Snapshot {
+    root: PathBuf,
+}
+
+impl Snapshot {
+    /// The node directory of the copy (the ledger is at the same `sub` below it).
+    pub fn dir(&self) -> &Path {
+        &self.root
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Copy the files of the ledger `dir/sub` (not its lock file) into a fresh private directory.
+pub fn snapshot(dir: &Path, sub: &str) -> Res<Snapshot> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let root = std::env::temp_dir().join(format!(
+        "entropa-platinum-snapshot-{}-{}-{n}",
+        std::process::id(),
+        now()
+    ));
+    let snap = Snapshot { root };
+    let from = dir.join(sub);
+    if !from.is_dir() {
+        std::fs::create_dir_all(snap.dir()).map_err(|_| "cannot take a snapshot".to_string())?;
+        return Ok(snap);
+    }
+    let to = snap.dir().join(sub);
+    std::fs::create_dir_all(&to).map_err(|_| "cannot take a snapshot".to_string())?;
+    for entry in std::fs::read_dir(&from).map_err(|_| "cannot take a snapshot".to_string())? {
+        let entry = entry.map_err(|_| "cannot take a snapshot".to_string())?;
+        let name = entry.file_name();
+        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+        if is_file && name != ".lock" {
+            std::fs::copy(entry.path(), to.join(&name))
+                .map_err(|_| "cannot take a snapshot".to_string())?;
+        }
+    }
+    Ok(snap)
+}
+
+/// The export bundle of the ledger `dir/sub` (already verified as `verified`), without the witness sync.
+pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
+    let pubkey = pubkey_hex.to_string();
     let store = FileStore::open(&dir.join(sub)).map_err(|e| format!("{e:?}"))?;
     let mut records = Vec::new();
     for i in 0..store.len() {
