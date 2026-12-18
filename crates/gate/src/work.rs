@@ -428,7 +428,16 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
     use std::io::Write;
     let out = dir.join("outbox");
     let fail = || WorkError::Io("cannot write the outbox".into());
-    std::fs::create_dir_all(out.join("done")).map_err(|_| fail())?;
+    // the outbox follows no link: a linked outbox/ or done/ would put the event somewhere outside the node, so each is
+    // checked before anything is made in it
+    for d in [out.clone(), out.join("done")] {
+        if std::fs::symlink_metadata(&d).is_err() {
+            std::fs::create_dir(&d).map_err(|_| fail())?;
+        }
+        if !plain_dir(&d) {
+            return Err(fail());
+        }
+    }
     let highest = |d: &Path| -> u64 {
         std::fs::read_dir(d)
             .map(|it| {
@@ -461,6 +470,33 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
         }
     }
     Err(fail())
+}
+
+/// Whether `p` is a directory itself, not a link to one.
+fn plain_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir())
+}
+
+/// An outbox entry's text, read only when it is a plain file (not a link) no larger than a whole event, which no honest
+/// entry reaches (its work block goes into one signed event). `InvalidData` when it is not such a file.
+fn read_entry(p: &Path) -> std::io::Result<Option<String>> {
+    let m = std::fs::symlink_metadata(p)?;
+    if !m.file_type().is_file() || m.len() > entropa_ledger::MAX_EVENT_BYTES as u64 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(
+        &mut std::io::Read::take(
+            std::fs::File::open(p)?,
+            entropa_ledger::MAX_EVENT_BYTES as u64 + 1,
+        ),
+        &mut text,
+    )
+    .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+    if text.len() > entropa_ledger::MAX_EVENT_BYTES {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(text))
 }
 
 fn pending_files(dir: &Path) -> Vec<PathBuf> {
@@ -571,16 +607,25 @@ pub fn outbox_pending(dir: &Path) -> usize {
 /// (its move to `done/` failed after the append) is not appended again, only moved. An entry that can never be appended (not JSON,
 /// or not the shape of a work event) is moved to `outbox/stuck/`, named by [`outbox_status`], and the later events go on.
 pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
+    let out = dir.join("outbox");
+    // the outbox and its done/ and stuck/ directories, where they exist, follow no link
+    for d in [out.clone(), out.join("done"), out.join("stuck")] {
+        if std::fs::symlink_metadata(&d).is_ok() && !plain_dir(&d) {
+            return Err(WorkError::Io("the outbox is not a plain directory".into()));
+        }
+    }
     let mut n = 0;
     for p in pending_files(dir) {
-        let text = match std::fs::read_to_string(&p) {
+        let text = match read_entry(&p) {
             Ok(t) => t,
             // another writer replayed it meanwhile
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // a link, not a plain file, or larger than any event: set aside unread, like a malformed entry
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => None,
             Err(_) => return Err(WorkError::Io("cannot read the outbox".into())),
         };
-        let v = match serde_json::from_str::<Value>(&text) {
-            Ok(v) if well_formed(&v) => v,
+        let v = match text.as_deref().map(serde_json::from_str::<Value>) {
+            Some(Ok(v)) if well_formed(&v) => v,
             _ => {
                 let aside = dir.join("outbox/stuck");
                 std::fs::create_dir_all(&aside)
