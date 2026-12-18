@@ -44,6 +44,8 @@ fn node(name: &str) -> PathBuf {
     let d = dir(name);
     let ds = d.to_str().unwrap();
     assert!(run(&["init", ds], None).status.success());
+    // the council ledger's key is optional and not made by init
+    assert!(run(&["keys-add", ds, "council"], None).status.success());
     for _ in 0..2 {
         assert!(run(&["log", ds], Some(REQ)).status.success());
     }
