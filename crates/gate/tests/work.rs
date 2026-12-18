@@ -604,6 +604,30 @@ fn t10_an_approval_signed_by_the_humans_own_key_is_recorded_and_a_changed_byte_i
     ));
 }
 
+/// The ledger files in `dir` made read-only, with their modes as they were. Since the writer's lock file is kept between
+/// opens, a read-only ledger directory alone no longer stops an append into its files, which already exist.
+#[cfg(unix)]
+fn ledger_files_read_only(dir: &Path) -> Vec<(PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut was = Vec::new();
+    for f in ["records.log", "checkpoints.log"] {
+        let p = dir.join(f);
+        if let Ok(m) = std::fs::metadata(&p) {
+            was.push((p.clone(), m.permissions().mode()));
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o400)).unwrap();
+        }
+    }
+    was
+}
+/// Put back the modes `ledger_files_read_only` changed.
+#[cfg(unix)]
+fn ledger_files_restore(was: Vec<(PathBuf, u32)>) {
+    use std::os::unix::fs::PermissionsExt;
+    for (p, mode) in was {
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
 // Unix only: makes a node key, and key files are refused off Unix
 #[cfg(unix)]
 #[test]
@@ -614,7 +638,9 @@ fn t11_when_the_ledger_cannot_be_written_the_event_waits_in_the_outbox_and_is_ap
     record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
     let w = n.dir.join("work");
     std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let was = ledger_files_read_only(&w);
     let r = record_work(&n.dir, &b, &req("green_commit"), NOW + 1);
+    ledger_files_restore(was);
     std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(r, Err(WorkError::Queued));
     assert_eq!(outbox_pending(&n.dir), 1);
@@ -744,7 +770,9 @@ fn t17_an_approval_that_cannot_be_written_is_a_plain_error_and_never_queued_with
     let rid = ask(&n, &a, ActionClass::Publish, NOW);
     let ap = n.dir.join("approvals");
     std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let was = ledger_files_read_only(&ap);
     let r = attested(&n, &a, &rid, NOW + 1);
+    ledger_files_restore(was);
     std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         outbox_pending(&n.dir),
@@ -772,7 +800,9 @@ fn t18_a_replay_whose_move_to_done_fails_does_not_append_the_event_twice() {
     record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
     let w = n.dir.join("work");
     std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let was = ledger_files_read_only(&w);
     let r = record_work(&n.dir, &b, &req("green_commit"), NOW + 1);
+    ledger_files_restore(was);
     std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(r, Err(WorkError::Queued));
     let done = n.dir.join("outbox/done");
@@ -841,6 +871,7 @@ fn t21_a_gap_in_the_outbox_numbers_is_tolerated_and_a_queued_event_is_never_writ
     record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
     let w = n.dir.join("work");
     std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let was = ledger_files_read_only(&w);
     let first = record_work(&n.dir, &b, &req("green_commit"), NOW + 1);
     let out = n.dir.join("outbox");
     let only: Vec<_> = std::fs::read_dir(&out)
@@ -855,6 +886,7 @@ fn t21_a_gap_in_the_outbox_numbers_is_tolerated_and_a_queued_event_is_never_writ
     let before = std::fs::read(out.join("00000003.json")).unwrap();
     let second = record_work(&n.dir, &b, &req("test_run"), NOW + 2);
     let third = record_work(&n.dir, &b, &req("finding"), NOW + 3);
+    ledger_files_restore(was);
     std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(first, Err(WorkError::Queued));
     assert_eq!(second, Err(WorkError::Queued), "a gap is tolerated");
