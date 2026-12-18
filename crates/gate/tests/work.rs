@@ -472,17 +472,25 @@ fn appr_dir(n: &Node, human_key: Option<&Probe>, attest: bool) -> Appr {
         bob_id,
     }
 }
+/// The id of the test node, as an approval request names it.
+fn node_id_of(n: &Node) -> String {
+    entropa_approvals::node_id(
+        std::fs::read_to_string(n.dir.join("node.pub"))
+            .unwrap()
+            .trim(),
+    )
+}
 fn signed(k: &Probe, e: &ApprovalEvent) -> String {
     encode_approval(&sign_approval(k, e).unwrap()).unwrap()
 }
 /// bob asks for `class` on subject H1; returns the request id.
 fn ask(n: &Node, a: &Appr, class: ActionClass, ts: u64) -> String {
-    let e = ApprovalEvent::request(&a.bob_id, ts, class, H1, "work", 3600);
+    let e = ApprovalEvent::request_for_node(&node_id_of(n), &a.bob_id, ts, class, H1, "work", 3600);
     record_approval(&n.dir, &signed(&a.bob, &e), ts).unwrap();
     e.request_id
 }
 fn attested(n: &Node, a: &Appr, rid: &str, ts: u64) -> Result<u64, WorkError> {
-    let e = ApprovalEvent::approve(&a.alice_id, ts, rid, Some(&a.human), None);
+    let e = ApprovalEvent::approve(&a.alice_id, ts, rid, Some(&a.human), None).v2();
     record_approval(&n.dir, &signed(&a.alice, &e), ts)
 }
 
@@ -555,7 +563,7 @@ fn t9b_after_the_human_has_a_key_and_the_grant_is_removed_a_new_attestation_is_r
     let human_key = Probe::from_signing_key_hex(&"0c".repeat(32)).unwrap();
     let a2 = appr_dir(&n, Some(&human_key), false);
     let r2 = ask(&n, &a2, ActionClass::Merge, NOW + 2);
-    let e = ApprovalEvent::approve(&a2.alice_id, NOW + 3, &r2, Some(&a.human), None);
+    let e = ApprovalEvent::approve(&a2.alice_id, NOW + 3, &r2, Some(&a.human), None).v2();
     assert_eq!(
         record_approval(&n.dir, &signed(&a2.alice, &e), NOW + 3),
         Err(WorkError::Refused("attestation_not_permitted"))
@@ -575,7 +583,7 @@ fn t10_an_approval_signed_by_the_humans_own_key_is_recorded_and_a_changed_byte_i
     let human_key = Probe::from_signing_key_hex(&"0c".repeat(32)).unwrap();
     let a = appr_dir(&n, Some(&human_key), false);
     let rid = ask(&n, &a, ActionClass::Delete, NOW);
-    let e = ApprovalEvent::approve(&a.human, NOW + 1, &rid, None, None);
+    let e = ApprovalEvent::approve(&a.human, NOW + 1, &rid, None, None).v2();
     let good = signed(&human_key, &e);
     let mut bad = good.clone();
     let at = bad.rfind("\"sig\"").unwrap() + 12;
@@ -1478,7 +1486,15 @@ fn t37_a_trust_revocation_or_directory_file_others_can_write_or_a_link_is_not_tr
                 std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
             }
         }
-        let e = ApprovalEvent::request(&a.bob_id, NOW, ActionClass::Publish, H1, "work", 3600);
+        let e = ApprovalEvent::request_for_node(
+            &node_id_of(&n),
+            &a.bob_id,
+            NOW,
+            ActionClass::Publish,
+            H1,
+            "work",
+            3600,
+        );
         assert!(
             record_approval(&n.dir, &signed(&a.bob, &e), NOW).is_err(),
             "approvals-directory.json {how}: recorded"
