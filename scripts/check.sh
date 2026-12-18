@@ -10,6 +10,7 @@ scripts/tests/cfg-unix.sh
 scripts/tests/no-urandom-keys.sh
 scripts/tests/cfg-unix-tests.sh
 scripts/tests/actions-pinned.sh
+scripts/tests/approval-vectors.sh
 scripts/tests/no-urandom.sh
 scripts/tests/no-unsafe-outside-winsec.sh
 scripts/tests/winsec-publishable.sh
