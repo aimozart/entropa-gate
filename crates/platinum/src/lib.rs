@@ -285,6 +285,14 @@ fn append_fields(
     fields: &EventFields,
 ) -> Res<Value> {
     let r = entropa_nodecore::append(dir, sub, signer, fields).map_err(|e| e.to_string())?;
+    // a repair of a line a crash or a full disk cut off is said once, on stderr (the answer itself is unchanged)
+    for line in &r.repairs {
+        eprintln!("{line}");
+    }
+    // records a crashed writer left without a checkpoint were set aside before this append: say so, once each
+    for line in &r.set_aside {
+        eprintln!("{sub}: {line}");
+    }
     Ok(json!({"index": r.index, "subject_hash": r.subject_hash, "size": r.size, "root": r.root}))
 }
 

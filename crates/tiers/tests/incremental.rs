@@ -183,10 +183,28 @@ fn i5_a_failing_signer_writes_nothing() {
 }
 
 #[test]
+fn i6b_a_lock_file_left_behind_does_not_block_the_writer() {
+    let d = dir("i6b");
+    let kid = key_id(&seed_probe("i6b"));
+    std::fs::write(d.join("evidence-ledger/.lock"), b"").unwrap(); // left by a crash: nobody holds it
+    let w = writer(&d, "i6b");
+    assert_eq!(w.append_event(&fields(0, &kid)).unwrap(), 0);
+    assert_eq!(verify(&d, "i6b"), 1);
+}
+
+#[test]
 fn i6_a_writer_refuses_while_a_filestore_lock_exists() {
     let d = dir("i6");
     let kid = key_id(&seed_probe("i6"));
-    std::fs::write(d.join("evidence-ledger/.lock"), b"").unwrap(); // someone has the store open
+    // someone has the store open: a real lock on the lock file, held by this process
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(d.join("evidence-ledger/.lock"))
+        .unwrap();
+    held.try_lock().unwrap();
     let w = writer(&d, "i6");
     let e = w.append_event(&fields(0, &kid)).unwrap_err();
     assert!(e.contains("open elsewhere") || e.contains("locked"), "{e}");

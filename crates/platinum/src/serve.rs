@@ -134,7 +134,6 @@ async fn verify_all(State(s): State<Shared>) -> (StatusCode, String) {
 /// Serve until the process is stopped. A stale `.lock` left by a crashed instance is cleared first:
 /// the service runs with one instance, so no other writer exists.
 pub fn run(dir: PathBuf) -> Result<(), String> {
-    let _ = std::fs::remove_file(dir.join("ledger").join(".lock"));
     let port = std::env::var("PORT")
         .ok()
         .and_then(|p| p.parse::<u16>().ok())

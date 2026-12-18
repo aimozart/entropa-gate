@@ -236,22 +236,53 @@ impl LedgerStore for MemoryStore {
 }
 
 /// A store kept in a local directory (`records.log`, `checkpoints.log`, `witnesses.log`, one hex or
-/// JSON line per entry) with a lock file so only one writer has it open. A stale lock file left by a
-/// crash must be removed by a person.
+/// JSON line per entry). Only one writer has it open: the writer holds an operating-system lock on the
+/// file `.lock` for as long as the store is open, and the system releases it when the writer's process
+/// ends, however it ends, so a crash leaves nothing a person must remove. The file itself is never
+/// deleted (deleting it would let one process lock the old file while another locks a new one).
 #[derive(Debug)]
 pub struct FileStore {
     dir: PathBuf,
-    lock: PathBuf,
+    /// The writer's handle on `.lock`, which carries the lock (closing it releases the lock); None for a reader.
+    _lock: Option<fs::File>,
     core: Core,
     read_only: bool,
+    repairs: Vec<String>,
 }
 
-impl Drop for FileStore {
-    /// Releases the writer lock.
-    fn drop(&mut self) {
-        if !self.read_only {
-            let _ = fs::remove_file(&self.lock);
+/// The bytes after the last newline of `bytes`, when the file does not end with one: (length kept, the cut tail).
+fn cut_tail(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    if bytes.is_empty() || bytes.ends_with(b"\n") {
+        return None;
+    }
+    let keep = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    Some((keep, &bytes[keep..]))
+}
+
+/// Take the writer lock on `dir/.lock`: refused at once if another handle holds it.
+fn take_writer_lock(dir: &Path) -> Result<fs::File, LedgerError> {
+    // read and write access: Windows can lock only a handle opened for reading or writing; the file holds no data
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(".lock"))
+        .map_err(io)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(fs::TryLockError::WouldBlock) => Err(LedgerError::Io(
+            "the store is open elsewhere (another writer holds its lock file)".into(),
+        )),
+        Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+            Err(LedgerError::Io(
+                "this file system does not support file locks, so only one writer could not be made sure of; use a local disk".into(),
+            ))
         }
+        Err(fs::TryLockError::Error(e)) => Err(LedgerError::Io(format!(
+            "cannot take the store's lock ({:?})",
+            e.kind()
+        ))),
     }
 }
 
@@ -276,24 +307,20 @@ fn lines(path: &Path) -> Result<Vec<String>, LedgerError> {
 }
 
 impl FileStore {
-    /// Open or create the store in `dir`. Fails if another writer holds the lock, if a file ends in
-    /// a partial line, or if the records no longer match the stored checkpoints.
+    /// Open or create the store in `dir`. Fails if another writer holds the lock, or if the records no longer match
+    /// the stored checkpoints. A last line cut off without its newline is first saved aside and dropped (see `repairs`),
+    /// unless a stored checkpoint counts it, which fails.
     pub fn open(dir: &Path) -> Result<FileStore, LedgerError> {
         fs::create_dir_all(dir).map_err(io)?;
-        let lock = dir.join(".lock");
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(|_| {
-                LedgerError::Io("the store is open elsewhere or a lock file is left behind".into())
-            })?;
+        let lock = take_writer_lock(dir)?;
         let mut store = FileStore {
             dir: dir.to_path_buf(),
-            lock,
+            _lock: Some(lock),
             core: Core::default(),
             read_only: false,
+            repairs: Vec::new(),
         };
+        store.repair_cut_tails()?;
         store.load()?;
         Ok(store)
     }
@@ -306,12 +333,150 @@ impl FileStore {
         }
         let mut store = FileStore {
             dir: dir.to_path_buf(),
-            lock: dir.join(".lock"), // never created or removed by a read-only store (the drop guard and test ro3 pin that)
+            _lock: None, // a read-only store never creates, locks or removes the lock file (test ro3 pins that)
             core: Core::default(),
             read_only: true,
+            repairs: Vec::new(),
         };
         store.load()?;
         Ok(store)
+    }
+
+    /// What the writer open repaired, one line each (empty when nothing was cut off).
+    pub fn repairs(&self) -> &[String] {
+        &self.repairs
+    }
+
+    /// WRITER open only: a last line that a crash or a full disk cut off (no newline at the end) of `records.log` or
+    /// `checkpoints.log` is saved to `<file>.partial-<n>` (synced) and then dropped. A cut record line that a stored checkpoint
+    /// counts (an acknowledged record was damaged) is refused, and nothing is changed.
+    fn repair_cut_tails(&mut self) -> Result<(), LedgerError> {
+        let read = |f: &str| match fs::read(self.dir.join(f)) {
+            Ok(b) => Ok(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(io(e)),
+        };
+        let (records, checkpoints) = (read("records.log")?, read("checkpoints.log")?);
+        let (rec_cut, cp_cut) = (cut_tail(&records), cut_tail(&checkpoints));
+        if rec_cut.is_none() && cp_cut.is_none() {
+            return Ok(());
+        }
+        if let Some((keep, _)) = rec_cut {
+            let whole = records[..keep].iter().filter(|b| **b == b'\n').count();
+            let cp_keep = cp_cut.map_or(checkpoints.len(), |(k, _)| k);
+            let text = std::str::from_utf8(&checkpoints[..cp_keep])
+                .map_err(|_| corrupt("a checkpoint line is not text"))?;
+            for line in text.lines() {
+                let size = match crate::raw::parse_checkpoint_text(line)? {
+                    AnyCheckpoint::V1(c) => c.size,
+                    AnyCheckpoint::V2(c) => c.size,
+                };
+                if size > whole {
+                    return Err(corrupt("a cut record line is counted by a checkpoint"));
+                }
+            }
+        }
+        for (file, cut) in [("records.log", rec_cut), ("checkpoints.log", cp_cut)] {
+            let Some((keep, tail)) = cut else { continue };
+            let mut n = 1;
+            let (side, mut f) = loop {
+                let side = format!("{file}.partial-{n}");
+                match OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(self.dir.join(&side))
+                {
+                    Ok(f) => break (side, f),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                    Err(e) => return Err(io(e)),
+                }
+            };
+            // the cut bytes are kept before anything is dropped
+            f.write_all(tail).map_err(io)?;
+            f.sync_all().map_err(io)?;
+            let w = OpenOptions::new()
+                .write(true)
+                .open(self.dir.join(file))
+                .map_err(io)?;
+            w.set_len(keep as u64).map_err(io)?;
+            w.sync_all().map_err(io)?;
+            self.repairs.push(format!(
+                "dropped a partial last line of {file} ({} bytes, cut off by a crash or a full disk), saved to {side}",
+                tail.len()
+            ));
+        }
+        Ok(())
+    }
+
+    /// WRITER only: set aside the whole record lines after the first `keep`, which a crash between a record line and its
+    /// checkpoint leaves behind (written, never acknowledged). Their bytes are saved first to `records.log.uncovered-<n>`
+    /// (synced), then they are dropped. A record the last checkpoint covers is never set aside (refused), a checkpoint is never
+    /// touched, and a read-only store refuses. Returns one line saying what was set aside, or None when nothing was.
+    pub fn set_aside_records_after(&mut self, keep: usize) -> Result<Option<String>, LedgerError> {
+        if self.read_only {
+            return Err(LedgerError::Io("the store is open read-only".into()));
+        }
+        let covered = match self.core.checkpoints.last() {
+            Some(AnyCheckpoint::V1(c)) => c.size,
+            Some(AnyCheckpoint::V2(c)) => c.size,
+            None => 0,
+        };
+        if keep < covered {
+            return Err(LedgerError::Invalid(
+                "a record a checkpoint covers is never set aside".into(),
+            ));
+        }
+        let n = self.core.records.len();
+        if keep >= n {
+            return Ok(None);
+        }
+        let path = self.dir.join("records.log");
+        let bytes = fs::read(&path).map_err(io)?;
+        let mut off = 0;
+        if keep > 0 {
+            let mut seen = 0;
+            for (i, b) in bytes.iter().enumerate() {
+                if *b == b'\n' {
+                    seen += 1;
+                    if seen == keep {
+                        off = i + 1;
+                        break;
+                    }
+                }
+            }
+            if seen < keep {
+                return Err(corrupt("the record file is shorter than the store"));
+            }
+        }
+        let tail = &bytes[off..];
+        if !tail.ends_with(b"\n") || tail.iter().filter(|b| **b == b'\n').count() != n - keep {
+            return Err(corrupt("the record file does not match the store"));
+        }
+        let mut k = 1;
+        let (side, mut f) = loop {
+            let side = format!("records.log.uncovered-{k}");
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(self.dir.join(&side))
+            {
+                Ok(f) => break (side, f),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => k += 1,
+                Err(e) => return Err(io(e)),
+            }
+        };
+        // the bytes are kept before anything is dropped
+        f.write_all(tail).map_err(io)?;
+        f.sync_all().map_err(io)?;
+        let w = OpenOptions::new().write(true).open(&path).map_err(io)?;
+        w.set_len(off as u64).map_err(io)?;
+        w.sync_all().map_err(io)?;
+        self.core = Core::default();
+        self.load()?;
+        Ok(Some(format!(
+            "set aside {} record(s) written but never covered by a checkpoint (never acknowledged), saved to {side}",
+            n - keep
+        )))
     }
 
     fn load(&mut self) -> Result<(), LedgerError> {
@@ -356,6 +521,19 @@ impl FileStore {
             .append(true)
             .open(self.dir.join(file))
             .map_err(io)?;
+        #[cfg(feature = "faults")]
+        {
+            let point = if file == "records.log" {
+                "torn-record"
+            } else {
+                "torn-checkpoint"
+            };
+            if crate::faults::hit(point) {
+                let _ = f.write_all(&line.as_bytes()[..line.len() / 2]);
+                let _ = f.sync_data();
+                std::process::abort();
+            }
+        }
         f.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
         f.sync_data().map_err(io)
     }

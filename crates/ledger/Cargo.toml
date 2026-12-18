@@ -24,6 +24,8 @@ proptest = "1"
 default = ["signing", "engine"]
 signing = ["entropa-core/signing", "entropa-approvals/signing", "entropa-policy/signing", "entropa-witness/signing"]
 engine = ["entropa-policy/engine"]
+# crash tests only: abort at named points of the write path; never on by default or through another crate, refused in release builds
+faults = []
 
 [lints]
 workspace = true

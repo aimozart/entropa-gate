@@ -142,7 +142,8 @@ fn s4_a_changed_record_is_caught_on_open_because_the_checkpoint_no_longer_matche
 }
 
 #[test]
-fn s5_a_torn_last_line_is_refused_not_silently_repaired() {
+fn s5_a_torn_last_line_is_refused_by_a_read_only_open_and_a_writer_saves_records_and_checkpoints_aside(
+) {
     for file in ["records.log", "checkpoints.log", "witnesses.log"] {
         let dir = tmpdir("torn");
         {
@@ -151,13 +152,36 @@ fn s5_a_torn_last_line_is_refused_not_silently_repaired() {
             must(s.put_witness("{\"w\":1}"));
         }
         let path = dir.join(file);
-        let mut text = fs::read_to_string(&path).unwrap_or_default();
+        let whole = fs::read_to_string(&path).unwrap_or_default();
+        let mut text = whole.clone();
         text.push_str("abc"); // no trailing newline: a write that did not finish
         fs::write(&path, text).unwrap();
+        // reading stays strict for every file
         assert!(
-            matches!(expect_err(FileStore::open(&dir)), LedgerError::Corrupt(_)),
+            matches!(
+                expect_err(FileStore::open_read_only(&dir)),
+                LedgerError::Corrupt(_)
+            ),
             "{file}"
         );
+        if file == "witnesses.log" {
+            // the witness file is not repaired: a writer open still refuses it
+            assert!(
+                matches!(expect_err(FileStore::open(&dir)), LedgerError::Corrupt(_)),
+                "{file}"
+            );
+        } else {
+            // a writer open saves the cut bytes aside first, then drops them, and keeps the rest
+            let s = must(FileStore::open(&dir));
+            assert_eq!(s.len(), 1, "{file}");
+            drop(s);
+            assert_eq!(
+                fs::read(dir.join(format!("{file}.partial-1"))).unwrap(),
+                b"abc",
+                "{file}"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), whole, "{file}");
+        }
     }
 }
 
