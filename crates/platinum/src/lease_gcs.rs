@@ -167,7 +167,14 @@ impl ObjectStore for GcsStore {
         match r.status().as_u16() {
             412 => Err(StoreError::Precondition),
             200 => {
-                let v: serde_json::Value = r.json().map_err(other)?;
+                // the answer is read under the same cap as an object, never whole
+                let mut body = Vec::new();
+                std::io::Read::read_to_end(&mut std::io::Read::take(r, MAX_OBJECT + 1), &mut body)
+                    .map_err(other)?;
+                if body.len() as u64 > MAX_OBJECT {
+                    return Err(StoreError::Other("the answer is too large".to_string()));
+                }
+                let v: serde_json::Value = serde_json::from_slice(&body).map_err(other)?;
                 v["generation"]
                     .as_str()
                     .and_then(|g| g.parse::<u64>().ok())
