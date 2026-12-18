@@ -1120,3 +1120,121 @@ fn t29_the_revocation_list_in_force_is_never_missing_or_empty_during_a_replace()
         "reads that found the list missing or empty"
     );
 }
+
+/// One honest event queued: the work ledger is made unwritable for one record call. Returns the outbox entry's path.
+#[cfg(unix)]
+fn one_queued(n: &Node) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let b = bob(n);
+    record_work(&n.dir, &b, &req("red_commit"), NOW).unwrap();
+    let w = n.dir.join("work");
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let was = ledger_files_read_only(&w);
+    let r = record_work(&n.dir, &b, &req("green_commit"), NOW + 1);
+    ledger_files_restore(was);
+    std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(r, Err(WorkError::Queued));
+    let only: Vec<PathBuf> = std::fs::read_dir(n.dir.join("outbox"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    assert_eq!(only.len(), 1);
+    only[0].clone()
+}
+
+// Unix only: makes a node key and symbolic links
+#[cfg(unix)]
+#[test]
+fn t30_an_outbox_entry_that_is_a_link_is_never_followed() {
+    let n = node();
+    let entry = one_queued(&n);
+    let t = tempfile::tempdir().unwrap();
+    let outside = t.path().join("outside.json");
+    std::fs::rename(&entry, &outside).unwrap();
+    let bytes = std::fs::read(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &entry).unwrap();
+    let _ = replay_outbox(&n.dir, NOW + 2);
+    assert!(
+        records(&n).starts_with("OK records=1 "),
+        "an event was appended through a link: {}",
+        records(&n)
+    );
+    assert_eq!(
+        std::fs::read(&outside).unwrap(),
+        bytes,
+        "the link's target changed"
+    );
+}
+
+// Unix only: makes a node key and symbolic links
+#[cfg(unix)]
+#[test]
+fn t31_an_outbox_done_or_outbox_directory_that_is_a_link_is_never_used() {
+    // done/ a link to a directory outside the node
+    let n = node();
+    let entry = one_queued(&n);
+    let t = tempfile::tempdir().unwrap();
+    let elsewhere = t.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let done = n.dir.join("outbox/done");
+    if done.exists() {
+        std::fs::remove_dir(&done).unwrap();
+    }
+    std::os::unix::fs::symlink(&elsewhere, &done).unwrap();
+    let _ = replay_outbox(&n.dir, NOW + 2);
+    assert_eq!(
+        std::fs::read_dir(&elsewhere).unwrap().count(),
+        0,
+        "an entry was moved through a link"
+    );
+    assert!(entry.exists() || records(&n).starts_with("OK records=1 "));
+    // outbox/ itself a link to a directory outside the node: nothing is queued there
+    let n2 = node();
+    let b = bob(&n2);
+    record_work(&n2.dir, &b, &req("red_commit"), NOW).unwrap();
+    let away = t.path().join("away");
+    std::fs::create_dir(&away).unwrap();
+    let out = n2.dir.join("outbox");
+    if out.exists() {
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+    std::os::unix::fs::symlink(&away, &out).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let w = n2.dir.join("work");
+        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let was = ledger_files_read_only(&w);
+        let r = record_work(&n2.dir, &b, &req("green_commit"), NOW + 1);
+        ledger_files_restore(was);
+        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(r.is_err());
+    }
+    assert_eq!(
+        std::fs::read_dir(&away).unwrap().count(),
+        0,
+        "an event was queued through a link"
+    );
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t32_an_outbox_entry_larger_than_any_event_is_set_aside_unread() {
+    let n = node();
+    let entry = one_queued(&n);
+    // the same entry, padded with whitespace past the size of a whole event: still valid JSON, never an honest entry
+    let mut text = std::fs::read(&entry).unwrap();
+    text.resize(entropa_ledger::MAX_EVENT_BYTES + 1, b' ');
+    std::fs::write(&entry, &text).unwrap();
+    assert_eq!(replay_outbox(&n.dir, NOW + 2), Ok(0));
+    assert!(records(&n).starts_with("OK records=1 "), "{}", records(&n));
+    assert!(
+        n.dir
+            .join("outbox/stuck")
+            .join(entry.file_name().unwrap())
+            .exists(),
+        "the entry was not set aside"
+    );
+}
