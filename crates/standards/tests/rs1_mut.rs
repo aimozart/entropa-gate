@@ -50,10 +50,13 @@ fn m3_signals_density_and_repetition_are_exact() {
     assert!((r - 1.0).abs() < 1e-9, "{r}");
 }
 
+/// Makes every temporary directory name of this process unique, also for two calls in one clock tick.
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn file(body: &Value) -> (std::path::PathBuf, String) {
     let d = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "rs1m-{}-{}",
+        "rs1m-{}-{}-{}",
         std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
