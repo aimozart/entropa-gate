@@ -160,19 +160,24 @@ pub fn sign_event(signer: &impl CheckpointSigner, f: &EventFields) -> Result<Eve
     })
 }
 
-/// The record payload (JSON text) of a signed event.
-pub fn encode_event(e: &Event) -> Result<String, LedgerError> {
+/// The one text an event is written as: its fields and signature as canonical JSON. The reader accepts no other text for it.
+fn canonical_text(e: &Event) -> String {
     let mut v = fields_value(&e.fields);
     if let Value::Object(m) = &mut v {
         m.insert("sig".into(), json!(e.sig));
     }
-    let text = canonical_json(&v);
+    canonical_json(&v)
+}
+
+/// The record payload (JSON text) of a signed event.
+pub fn encode_event(e: &Event) -> Result<String, LedgerError> {
+    let text = canonical_text(e);
     if text.len() > MAX_EVENT_BYTES {
         return Err(LedgerError::Limit("event is too large".into()));
     }
     // the writer's backstop: never hand out a payload the reader would refuse or read differently, whoever built the
     // fields (one such record would make every later verification of its ledger fail, and the ledger is append-only)
-    match decode_event(&text) {
+    match decode_fields(&text) {
         Ok(back) if back == *e => Ok(text),
         Ok(_) => Err(invalid("event", "does not read back as the same event")),
         Err(err) => Err(err),
@@ -254,8 +259,21 @@ fn closed_opt<T>(
     }
 }
 
-/// Strictly decode an event payload.
+/// Strictly decode an event payload: every field rule of [`decode_fields`], and the payload must be the one text the
+/// writer gives that event.
 pub fn decode_event(payload: &str) -> Result<Event, LedgerError> {
+    let ev = decode_fields(payload)?;
+    // One event has one payload: the writer's bytes. Whitespace or another key order would give the same signed event
+    // a second payload, and so a second leaf hash.
+    if canonical_text(&ev) != payload {
+        return Err(invalid("payload", "not in canonical form"));
+    }
+    Ok(ev)
+}
+
+/// Every rule of the reader except the canonical form: the writer's backstop reads its own text with this (it calls no
+/// writer, so a writer and a reader never call each other).
+fn decode_fields(payload: &str) -> Result<Event, LedgerError> {
     if payload.len() > MAX_EVENT_BYTES {
         return Err(LedgerError::Limit("event is too large".into()));
     }
@@ -373,13 +391,7 @@ pub fn decode_event(payload: &str) -> Result<Event, LedgerError> {
         }
         _ => return Err(invalid("sig", "must be lowercase hex")),
     };
-    let ev = Event { fields, sig };
-    // One event has one payload: the writer's bytes. Whitespace or another key order would give the same signed event
-    // a second payload, and so a second leaf hash.
-    if encode_event(&ev)? != payload {
-        return Err(invalid("payload", "not in canonical form"));
-    }
-    Ok(ev)
+    Ok(Event { fields, sig })
 }
 
 /// Decode an event and verify its signature under `pubkey_hex`.
