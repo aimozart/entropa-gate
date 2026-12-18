@@ -6,8 +6,20 @@ use axum::response::IntoResponse;
 /// by the JSON API — the SPA's own client-side router handles the actual page
 /// (login vs. list vs. detail).
 pub(crate) async fn admin_ui() -> impl IntoResponse {
-    axum::response::Html(ADMIN_UI_HTML)
+    crate::html::page(
+        axum::http::StatusCode::OK,
+        ADMIN_UI_HTML.to_string(),
+        &ADMIN_UI_POLICY,
+    )
 }
+
+/// The admin UI loads its own script and style files and calls only its own API.
+const ADMIN_UI_POLICY: crate::html::PagePolicy = crate::html::PagePolicy {
+    script: "'self'",
+    style: "'self'",
+    img: "'self' data:",
+    connect: "'self'",
+};
 
 static ADMIN_UI_HTML: &str = include_str!("../../../../admin-ui/dist/index.html");
 static ADMIN_UI_JS: &str = include_str!("../../../../admin-ui/dist/assets/admin.js");
