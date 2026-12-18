@@ -9,7 +9,7 @@ docker run --rm --network none --read-only \
   IMAGE entropa-mockview verify /led PUBLIC_KEY_HEX
 ```
 
-- With the real ledger it prints `OK records=1000 checkpoints=1000` and exits 0. [evidence: docs/evidence/public/container-verify.txt]
+- With the real ledger it prints `OK records=1000 checkpoints=1000` and exits 0. Since the verify commands name their log key, a second line follows: `Verified against log key FINGERPRINT` (the recorded evidence predates that line). [evidence: docs/evidence/public/container-verify.txt]
 - With one byte of the records file changed, it refuses (a checkpoint does not match the records) and exits 1. [evidence: docs/evidence/public/container-verify.txt]
 - With a wrong public key it refuses (a signature does not verify) and exits 1; with a folder that holds no ledger it refuses and exits 1. [evidence: docs/evidence/public/container-verify.txt]
 

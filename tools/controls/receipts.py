@@ -34,8 +34,16 @@ class Node:
                                flagged=flagged, detail=detail, run_id=run_id))
         return json.loads(self._run("log-evidence", stdin=body))
 
+    @staticmethod
+    def _ok_line(out: str) -> str:
+        # the OK line comes first; the verdict line on the log key follows it and is not the result
+        for line in out.splitlines():
+            if line.startswith("OK records="):
+                return line
+        raise ReceiptError(f"verify printed no OK line: {out.strip()[:300]}")
+
     def verify(self) -> str:
-        return self._run("verify-evidence").strip().splitlines()[-1]
+        return self._ok_line(self._run("verify-evidence"))
 
     def export(self) -> dict:
         return json.loads(self._run("export-evidence"))
@@ -45,7 +53,7 @@ class Node:
 
     def verify_ai(self) -> str:
         """Verify the AI-decision ledger (the node's other ledger)."""
-        return self._run("verify").strip().splitlines()[-1]
+        return self._ok_line(self._run("verify"))
 
     def log_decision(self, payload: dict) -> dict:
         return json.loads(self._run("log", stdin=json.dumps(payload)))

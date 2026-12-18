@@ -1,4 +1,4 @@
-//! The command line: `init --dir D`, `record --dir D` (one JSON request on stdin), `verify --dir D`, `status --dir D [--config C]`.
+//! The command line: `init --dir D`, `record --dir D` (one JSON request on stdin), `verify --dir D [--log-key FINGERPRINT]`, `status --dir D [--config C]`.
 use crate::config::Config;
 use crate::opts::{self, Spec};
 use crate::{keys, node, GateError};
@@ -15,7 +15,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// Run the command line; returns the exit code (0 ok, 1 refused or failed, 2 usage). Errors are short and never echo input.
 pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let usage = |err: &mut dyn Write| {
-        let _ = writeln!(err, "usage: entropa-gate init|record|verify|status|explorer --dir DIR [--config FILE] [--out DIR]   (record reads one JSON request on stdin)");
+        let _ = writeln!(err, "usage: entropa-gate init|record|verify|status|explorer --dir DIR [--config FILE] [--out DIR] [--log-key FINGERPRINT]   (record reads one JSON request on stdin)");
         2
     };
     if args.first().map(String::as_str) == Some("licence") {
@@ -28,8 +28,13 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         return crate::check::run(args, out, err);
     }
     let spec = match args.first().map(String::as_str) {
-        Some("init" | "record" | "verify") => Some(Spec {
+        Some("init" | "record") => Some(Spec {
             once: &["--dir"],
+            many: &[],
+            flags: &[],
+        }),
+        Some("verify") => Some(Spec {
+            once: &["--dir", "--log-key"],
             many: &[],
             flags: &[],
         }),
@@ -39,7 +44,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
             flags: &[],
         }),
         Some("explorer") => Some(Spec {
-            once: &["--dir", "--config", "--out"],
+            once: &["--dir", "--config", "--out", "--log-key"],
             many: &[],
             flags: &[],
         }),
@@ -53,6 +58,11 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         return usage(err);
     };
     let dir = PathBuf::from(dir);
+    // a pinned log key that is not a fingerprint is a usage error, like any other malformed option
+    let pin = flag(args, "--log-key");
+    if pin.as_deref().is_some_and(|p| !is_fingerprint(p)) {
+        return usage(err);
+    }
     let result: Result<String, GateError> = match cmd.as_str() {
         "init" => keys::init(&dir).map(|()| "initialised".to_string()),
         "record" => {
@@ -65,8 +75,11 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
                 Err(_) => Err(GateError::Invalid("request is not UTF-8".into())),
             }
         }
-        "verify" => node::verify(&dir),
-        "explorer" => explorer_cmd(args, &dir),
+        "verify" => pinned(&dir, pin.as_deref())
+            .and_then(|verdict| node::verify(&dir).map(|ok| format!("{ok}\n{verdict}"))),
+        "explorer" => pinned(&dir, pin.as_deref()).and_then(|verdict| {
+            explorer_cmd(args, &dir).map(|lines| format!("{lines}\n{verdict}"))
+        }),
         "status" => node::status(&dir).and_then(|s| {
             let org = match flag(args, "--config") {
                 Some(p) => {
@@ -93,6 +106,27 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
             1
         }
     }
+}
+
+/// The verdict line on the log key: `Unpinned (no key given)` without a pin, `Verified against log key FINGERPRINT` when the
+/// node's log key is the pinned one, and a refusal (before anything is verified or written) when it is another key.
+fn pinned(dir: &std::path::Path, pin: Option<&str>) -> Result<String, GateError> {
+    let Some(pin) = pin else {
+        return Ok("Unpinned (no key given)".to_string());
+    };
+    let fp = node::key_id(dir)?;
+    if fp == pin {
+        Ok(format!("Verified against log key {fp}"))
+    } else {
+        Err(GateError::Verify(format!(
+            "the ledger's log key {fp} is not the pinned key"
+        )))
+    }
+}
+
+/// A log key fingerprint as `--log-key` takes it: exactly 16 lower-case hex digits.
+fn is_fingerprint(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn explorer_cmd(args: &[String], dir: &std::path::Path) -> Result<String, GateError> {

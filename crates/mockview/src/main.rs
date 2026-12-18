@@ -20,7 +20,12 @@ fn verify(args: &[String]) -> i32 {
         &args[3],
     ) {
         Ok(t) => {
-            println!("{t}");
+            // the key was given, so the verdict is pinned to it: name it by its fingerprint (the first 16 hex digits of
+            // BLAKE3 over the key bytes, as every other verify command names a log key)
+            let fp = hex::decode(&args[3])
+                .map(|b| hex::encode(&blake3::hash(&b).as_bytes()[..8]))
+                .unwrap_or_default();
+            println!("{t}\nVerified against log key {fp}");
             0
         }
         Err(e) => {

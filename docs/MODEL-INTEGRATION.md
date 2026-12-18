@@ -100,7 +100,9 @@ entropa-gate status --dir demo-ledger | grep -E '^(records|checkpoints):'
 <!-- run:verify.txt -->
 ```text
 OK records=4 checkpoints=4
+Unpinned (no key given)
 ```
+The second line says which log key the verdict rests on. Without `--log-key` it is `Unpinned (no key given)`: the ledger was checked against the key in the node directory, whatever that key is. With `--log-key FINGERPRINT` (16 hex digits, obtained from a second place) it is `Verified against log key FINGERPRINT`, and a ledger signed by another key is refused.
 <!-- run:status.txt -->
 ```text
 records: 4
