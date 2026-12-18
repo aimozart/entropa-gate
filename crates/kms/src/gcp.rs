@@ -92,6 +92,27 @@ pub fn sign_request_body(msg: &[u8]) -> String {
     )
 }
 
+/// An access token for Google Cloud APIs: from `GCP_ACCESS_TOKEN` when set (tests, a workstation), else from the
+/// metadata server (Cloud Run). The caller must send it only to Google's own fixed API hosts.
+pub fn access_token(timeout: Duration) -> Result<String, KmsError> {
+    if let Ok(t) = std::env::var("GCP_ACCESS_TOKEN") {
+        if !t.trim().is_empty() {
+            return Ok(t.trim().to_string());
+        }
+    }
+    let r = reqwest::blocking::Client::new()
+        .get("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token")
+        .header("Metadata-Flavor", "Google")
+        .timeout(timeout)
+        .send()
+        .map_err(|_| KmsError("no credentials: metadata server unreachable".into()))?;
+    let v: Value = r.json().map_err(|_| bad("token"))?;
+    v["access_token"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| bad("token"))
+}
+
 /// The network client.
 pub struct GcpKmsClient {
     cfg: GcpKmsConfig,
@@ -104,22 +125,7 @@ impl GcpKmsClient {
     }
 
     fn token(&self) -> Result<String, KmsError> {
-        if let Ok(t) = std::env::var("GCP_ACCESS_TOKEN") {
-            if !t.trim().is_empty() {
-                return Ok(t.trim().to_string());
-            }
-        }
-        let r = reqwest::blocking::Client::new()
-            .get("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token")
-            .header("Metadata-Flavor", "Google")
-            .timeout(self.cfg.timeout)
-            .send()
-            .map_err(|_| KmsError("no credentials: metadata server unreachable".into()))?;
-        let v: Value = r.json().map_err(|_| bad("token"))?;
-        v["access_token"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| bad("token"))
+        access_token(self.cfg.timeout)
     }
 
     fn call(&self, req: reqwest::blocking::RequestBuilder) -> Result<String, KmsError> {
