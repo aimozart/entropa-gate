@@ -347,6 +347,7 @@ pub fn record_work(
     request: &str,
     now: u64,
 ) -> Result<WorkReceipt, WorkError> {
+    node_dir_private(dir)?;
     let trust = node_trust(dir).ok_or(WorkError::Refused("not_configured"))?;
     let revocations = read_trusted(dir, "work-revocations.bin")
         .ok_or(WorkError::Refused("revocation_missing"))?;
@@ -505,6 +506,26 @@ fn owner_only_writable(_dir: &Path, _p: &Path) -> bool {
     false
 }
 
+/// Unix: the node directory holds the outbox, the trust files and the ledgers; if group or others could write it, they could
+/// put their own file in place of any of them, so it is refused (never changed silently: the message names the fix).
+#[cfg(unix)]
+fn node_dir_private(dir: &Path) -> Result<(), WorkError> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(dir) {
+        Ok(m) if m.permissions().mode() & 0o022 == 0 => Ok(()),
+        Ok(_) => Err(WorkError::Io(
+            "the node directory may be written by group or others; make it owner-only (chmod go-w on the node directory) and try again".into(),
+        )),
+        Err(_) => Err(WorkError::Io("cannot read the node directory".into())),
+    }
+}
+
+/// Other platforms: no owner-only check here yet; work records need a key file, which is refused there anyway.
+#[cfg(not(unix))]
+fn node_dir_private(_dir: &Path) -> Result<(), WorkError> {
+    Ok(())
+}
+
 /// Whether `p` is a directory itself, not a link to one.
 fn plain_dir(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_dir())
@@ -640,6 +661,7 @@ pub fn outbox_pending(dir: &Path) -> usize {
 /// (its move to `done/` failed after the append) is not appended again, only moved. An entry that can never be appended (not JSON,
 /// or not the shape of a work event) is moved to `outbox/stuck/`, named by [`outbox_status`], and the later events go on.
 pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
+    node_dir_private(dir)?;
     let out = dir.join("outbox");
     // the outbox and its done/ and stuck/ directories, where they exist, follow no link
     for d in [out.clone(), out.join("done"), out.join("stuck")] {
@@ -952,6 +974,7 @@ pub fn node_id(dir: &Path) -> Res<String> {
 /// events already recorded, under the current directory; and an approval or denial on a keyless human's word is for a
 /// class in [`ATTESTED_CLASSES`]. A ledger that cannot be written gives `Io`: approvals are not queued.
 pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, WorkError> {
+    node_dir_private(dir)?;
     const BAD: WorkError = WorkError::Refused("bad_event");
     if signed_event.len() > MAX_WORK_REQUEST {
         return Err(BAD);
