@@ -203,7 +203,7 @@ fn work_cmd(
 ) -> i32 {
     use crate::work::{self, WorkError};
     let usage = |err: &mut dyn Write| {
-        let _ = writeln!(err, "usage: entropa-gate work configure|revocations|record|replay|status|verify|export|directory|approve --dir DIR ...   (record and approve read one request on stdin)");
+        let _ = writeln!(err, "usage: entropa-gate work configure|revocations|record|replay|status|verify|export|directory|approve|node-id --dir DIR ...   (record and approve read one request on stdin)");
         2
     };
     let spec = match args.get(1).map(String::as_str) {
@@ -222,7 +222,7 @@ fn work_cmd(
             many: &[],
             flags: &[],
         },
-        Some("replay" | "approve" | "status") => Spec {
+        Some("replay" | "approve" | "status" | "node-id") => Spec {
             once: &["--dir"],
             many: &[],
             flags: &[],
@@ -346,6 +346,8 @@ fn work_cmd(
             }
             return i32::from(!st.stuck.is_empty());
         }
+        // the id an approval request for this node must name
+        "node-id" => work::node_id(&dir),
         "approve" => {
             let Some(ev) = read_stdin(stdin) else {
                 return work_err(WorkError::Refused("bad_event"), err);
