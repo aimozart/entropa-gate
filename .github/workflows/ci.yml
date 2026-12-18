@@ -57,6 +57,12 @@ jobs:
           rustup target add wasm32-unknown-unknown
       - name: fetch the locked crates (the build runs offline)
         run: cargo fetch --locked
+      - name: the newest node in the runner's tool cache (the headless Chrome check uses node's built-in WebSocket, node 22 or later)
+        shell: bash
+        run: |
+          n=$(ls -d /opt/hostedtoolcache/node/*/x64 2>/dev/null | sort -V | tail -1)
+          if [ -n "$n" ]; then echo "$n/bin" >> "$GITHUB_PATH"; fi
+          "${n:+$n/bin/}node" -e 'if (typeof WebSocket !== "function") { console.error("node " + process.version + " has no built-in WebSocket: the headless Chrome check needs node 22 or later"); process.exit(1); }'
       - name: the runner's node and Chrome
         run: node --version && google-chrome --version
       - name: build the browser verifier and run the corpus (native, node, headless Chrome)
