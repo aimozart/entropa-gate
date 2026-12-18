@@ -43,11 +43,26 @@ impl CheckpointSigner for BoxSigner {
     }
 }
 
+/// One step of writing a new state, in the order the store takes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncStep {
+    /// The new state is forced to disk in its temporary file.
+    FileSync,
+    /// The temporary file replaces the state file.
+    Rename,
+    /// The directory entry of the replacement is forced to disk.
+    DirSync,
+}
+
+/// Called before each step of a state write; an error stops the write there and the cosign is refused (no statement).
+pub type SyncHook = Arc<dyn Fn(SyncStep) -> std::io::Result<()> + Send + Sync>;
+
 /// State kept as one small file per log (`<log_id>.state`); the version tag is the hash of its content, so the
 /// compare-and-swap detects any other writer. One service instance is expected; the in-process lock covers threads.
 pub struct FileStateStore {
     dir: PathBuf,
     lock: Mutex<()>,
+    hook: Option<SyncHook>,
 }
 
 pub(crate) fn fail(m: &str) -> StoreError {
@@ -74,7 +89,22 @@ impl FileStateStore {
         Ok(Self {
             dir: dir.to_path_buf(),
             lock: Mutex::new(()),
+            hook: None,
         })
+    }
+
+    /// Open the state directory with a hook called before each step of every state write (see [`SyncStep`]).
+    pub fn open_with_sync_hook(dir: &Path, hook: SyncHook) -> Result<Self, String> {
+        let mut s = Self::open(dir)?;
+        s.hook = Some(hook);
+        Ok(s)
+    }
+
+    fn step(&self, step: SyncStep) -> Result<(), StoreError> {
+        match &self.hook {
+            Some(h) => h(step).map_err(|_| fail("cannot write the state")),
+            None => Ok(()),
+        }
     }
 
     fn read(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
@@ -125,6 +155,7 @@ impl StateStore for FileStateStore {
         let tmp = self.dir.join(format!("{log_id}.tmp"));
         std::fs::write(&tmp, format!("{} {}\n", new.size, hex::encode(new.root)))
             .map_err(|_| fail("cannot write the state"))?;
+        self.step(SyncStep::Rename)?;
         std::fs::rename(&tmp, &p).map_err(|_| fail("cannot replace the state"))
     }
 
