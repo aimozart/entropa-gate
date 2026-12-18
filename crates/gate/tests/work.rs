@@ -1387,3 +1387,44 @@ fn t35_no_request_field_of_any_kind_becomes_a_path() {
     // 6 values, each in every field: 11 decision fields and 38 work fields over the nine kinds
     assert_eq!(outcomes.len(), 6 * 49);
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t36_a_duplicate_is_found_by_content_whatever_its_spelling_and_a_replayed_copy_is_not_appended_twice(
+) {
+    let n = node();
+    let b = bob(&n);
+    let e = format!(
+        r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":3,"total":11,"ts":{NOW}}}"#
+    );
+    record_work(&n.dir, &b, &e, NOW).unwrap();
+    // the same event spelled differently: other key order, white space, escaped characters
+    let respelled = [
+        format!(
+            r#"{{"total":11,"failing":3,"branch_sha256":"{H1}","commit":"{C1}","event":"red_commit","ts":{NOW}}}"#
+        ),
+        format!(
+            "{{ \"event\" : \"red_commit\" ,\n \"commit\":\"{C1}\", \"branch_sha256\":\"{H1}\",\"failing\":3,\"total\":11,\"ts\":{NOW} }}"
+        ),
+        format!(
+            r#"{{"event":"red_commit","commit":"{C1}","branch_sha256":"{H1}","failing":3,"total":11,"ts":{NOW}}}"#
+        ),
+    ];
+    for r in &respelled {
+        assert_eq!(
+            refused(record_work(&n.dir, &b, r, NOW + 1)),
+            "duplicate_event",
+            "{r}"
+        );
+    }
+    assert!(records(&n).starts_with("OK records=1 "));
+    // an event queued, appended by a replay, then its kept copy put back into the outbox: not appended a second time
+    let n = node();
+    let entry = one_queued(&n);
+    assert_eq!(replay_outbox(&n.dir, NOW + 2), Ok(1));
+    let kept = n.dir.join("outbox/done").join(entry.file_name().unwrap());
+    std::fs::copy(&kept, &entry).unwrap();
+    let _ = replay_outbox(&n.dir, NOW + 3);
+    assert!(records(&n).starts_with("OK records=2 "), "{}", records(&n));
+}
