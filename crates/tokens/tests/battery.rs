@@ -398,7 +398,13 @@ fn algorithm_and_key_id_confusion(r: &mut Report, w: &World, rng: &mut Rng) {
                             .unwrap()
                             .to_uppercase(),
                     ];
-                    assert!(jset(&mut j, &["key_id"], Json::Str(rng.pick(&bad).clone())));
+                    // a value equal to the real key id (the upper-cased one when it has no letter) is no attack: draw again
+                    let real = entropa_tokens::key_id_of(&w.issuer.pubkey_hex()).unwrap();
+                    let mut kid = rng.pick(&bad).clone();
+                    while kid == real {
+                        kid = rng.pick(&bad).clone();
+                    }
+                    assert!(jset(&mut j, &["key_id"], Json::Str(kid)));
                 }
             }
             r.attack(
