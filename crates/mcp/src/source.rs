@@ -85,11 +85,25 @@ pub enum ExportReadError {
     TooLarge,
 }
 
-/// Read an exported log file of at most `cap` bytes as text.
+/// Read an exported log file of at most `cap` bytes as text. The file is opened once; the checks apply to the open
+/// handle (a regular file, its size) and the limit to the bytes actually read, so a file swapped or grown after the
+/// check, or one whose size reads as 0, is still held to it. A link is followed (platform-mounted files often are links).
 pub fn read_export(path: &std::path::Path, cap: u64) -> Result<String, ExportReadError> {
-    let meta = std::fs::metadata(path).map_err(|_| ExportReadError::Unreadable)?;
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|_| ExportReadError::Unreadable)?;
+    let meta = f.metadata().map_err(|_| ExportReadError::Unreadable)?;
+    if !meta.is_file() {
+        return Err(ExportReadError::NotRegular);
+    }
     if meta.len() > cap {
         return Err(ExportReadError::TooLarge);
     }
-    std::fs::read_to_string(path).map_err(|_| ExportReadError::Unreadable)
+    let mut buf = Vec::new();
+    f.take(cap.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| ExportReadError::Unreadable)?;
+    if buf.len() as u64 > cap {
+        return Err(ExportReadError::TooLarge);
+    }
+    String::from_utf8(buf).map_err(|_| ExportReadError::Unreadable)
 }
