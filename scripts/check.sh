@@ -9,6 +9,7 @@ scripts/tests/gitattributes-lf.sh
 scripts/tests/cfg-unix.sh
 scripts/tests/no-urandom-keys.sh
 scripts/tests/cfg-unix-tests.sh
+scripts/tests/ci-browser-verifier.sh
 scripts/tests/actions-pinned.sh
 scripts/tests/no-urandom.sh
 scripts/tests/no-unsafe-outside-winsec.sh

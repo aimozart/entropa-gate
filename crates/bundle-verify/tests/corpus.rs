@@ -41,7 +41,7 @@ fn bytes(id: &str, c: &Value) -> Vec<u8> {
 fn b1_every_corpus_case_has_the_native_verdict_as_a_closed_code() {
     let m = manifest();
     let cases = m["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 38);
+    assert_eq!(cases.len(), 42);
     for c in cases {
         let id = c["id"].as_str().unwrap();
         let want = code_of(c["verdict"]["class"].as_str().unwrap());

@@ -9,7 +9,8 @@ const x = instance.exports;
 const dec = new TextDecoder();
 export function verify(bytes) {
   const p = x.input_reserve(bytes.length);
-  new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+  // over the limit nothing is reserved (address 0): nothing is written, and verify answers "too large"
+  if (p !== 0) new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
   const code = x.verify();
   const json = dec.decode(new Uint8Array(x.memory.buffer, x.output_ptr(), x.output_len()));
   return { code, json: JSON.parse(json) };
@@ -30,6 +31,39 @@ const big = new TextEncoder().encode(`{"pad":"${"x".repeat(16 * 1024 * 1024)}"}`
 const b = verify(big);
 console.log(`16 MiB case: wasm=${b.code} (3 = limit) ${b.code === 3 ? "SAME" : "DIFFER"}`);
 if (b.code !== 3) differ++; else same++;
+// pinned verification (verify_pinned), as the native pin tests: each bundle that verifies, pinned to the log key its own
+// data names (pinned, that key in the verdict), to a key differing in one character (code 2, the key not named), and to
+// pins that are no fingerprint (code 1)
+export function verifyPinned(bytes, pin) {
+  const pinBytes = new TextEncoder().encode(pin);
+  const q = x.pin_reserve(pinBytes.length);
+  new Uint8Array(x.memory.buffer, q, pinBytes.length).set(pinBytes);
+  const p = x.input_reserve(bytes.length);
+  if (p !== 0) new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+  const code = x.verify_pinned();
+  const text = dec.decode(new Uint8Array(x.memory.buffer, x.output_ptr(), x.output_len()));
+  return { code, text };
+}
+const pinned = m.cases.filter((c) => c.verdict.class === "ok").map((c) => [c.id, fs.readFileSync(path.join(corpusDir, c.file))]);
+pinned.push(["explorer-golden-seed1-n5", fs.readFileSync("crates/explorer/tests/golden/bundle_seed1_n5.json")]);
+for (const [id, bytes] of pinned) {
+  const fp = JSON.parse(dec.decode(bytes)).log.fingerprint;
+  const checks = [];
+  const right = verifyPinned(bytes, fp);
+  const rv = right.code === 0 ? JSON.parse(right.text) : {};
+  checks.push(["right key", right.code === 0 && rv.pinned === true && rv.log_fingerprint === fp, right.code]);
+  const other = (fp[0] === "0" ? "1" : "0") + fp.slice(1);
+  const wrong = verifyPinned(bytes, other);
+  checks.push(["wrong key", wrong.code === 2 && !wrong.text.includes(fp), wrong.code]);
+  for (const bad of ["", "ABCDEF0123456789", "0123", "zzzzzzzzzzzzzzzz"]) {
+    const r = verifyPinned(bytes, bad);
+    checks.push([`malformed pin ${JSON.stringify(bad)}`, r.code === 1, r.code]);
+  }
+  for (const [what, ok, code] of checks) {
+    ok ? same++ : differ++;
+    console.log(`${ok ? "SAME  " : "DIFFER"} pinned ${id} ${what} wasm=${code}`);
+  }
+}
 // timing: repeated verification of the medium valid bundle until 10,000 records have been verified (a bundle is limited to 5 MiB, so 10,000 records are not one bundle)
 const med = fs.readFileSync(path.join(corpusDir, "valid-medium.json"));
 const r0 = verify(med).json.records;

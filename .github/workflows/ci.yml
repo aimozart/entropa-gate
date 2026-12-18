@@ -42,6 +42,41 @@ jobs:
       - name: free disk and size of the build output
         if: always()
         run: df -h / && du -sh target 2>/dev/null || true
+  browser-verifier:
+    # the browser (wasm) verifier built with no randomness source, run over the whole bundle corpus (and pinned to a log
+    # key) in node and in the real page under headless Chrome; any verdict that differs from the native one fails the job
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: toolchain (from rust-toolchain.toml) and the wasm32 target, on the runner
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          echo "RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
+          rustup target add wasm32-unknown-unknown
+      - name: fetch the locked crates (the build runs offline)
+        run: cargo fetch --locked
+      - name: the newest node in the runner's tool cache (the headless Chrome check uses node's built-in WebSocket, node 22 or later)
+        shell: bash
+        run: |
+          n=$(ls -d /opt/hostedtoolcache/node/*/x64 2>/dev/null | sort -V | tail -1)
+          if [ -n "$n" ]; then echo "$n/bin" >> "$GITHUB_PATH"; fi
+          "${n:+$n/bin/}node" -e 'if (typeof WebSocket !== "function") { console.error("node " + process.version + " has no built-in WebSocket: the headless Chrome check needs node 22 or later"); process.exit(1); }'
+      - name: the runner's node and Chrome
+        run: node --version && google-chrome --version
+      - name: build the browser verifier and run the corpus (native, node, headless Chrome)
+        shell: bash # -eo pipefail: a failing build or a differing verdict fails the step through the tee
+        run: scripts/bv1-build.sh "$RUNNER_TEMP/bv1" 2>&1 | tee "$RUNNER_TEMP/bv1.log"
+      - name: keep the verifier and the run log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: browser-verifier
+          path: |
+            ${{ runner.temp }}/bv1/entropa_bundle_verify.wasm
+            ${{ runner.temp }}/bv1/wasm.sha256
+            ${{ runner.temp }}/bv1.log
   coverage:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04

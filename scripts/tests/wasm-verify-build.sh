@@ -3,7 +3,7 @@
 # Uses the `stable` toolchain (same rustc as the pinned one) because that is where the wasm32 target is installed. Usage: scripts/tests/wasm-verify-build.sh [crate ...] (default: entropa-core)
 set -u
 cd "$(dirname "$0")/../.."
-export RUSTUP_TOOLCHAIN=stable CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/build/bv1-target}" TMPDIR="${TMPDIR:-/tmp/tmp-bv1}"
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}" CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/build/bv1-target}" TMPDIR="${TMPDIR:-/tmp/tmp-bv1}"
 mkdir -p "$TMPDIR"
 crates=("$@"); [ ${#crates[@]} -gt 0 ] || crates=(entropa-core)
 rc=0
