@@ -122,6 +122,26 @@ fn rt1_every_event_kind_round_trips_through_the_writer_and_the_reader() {
         })
         .expect("a council step");
     seen.insert(round_trip(&probe, &c).as_str());
+    // a work event (a test run), as the work ledger's builder writes it
+    let w = must(work_fields(
+        WorkMeta {
+            event: WorkCode::TestRun,
+            subject: "builder".into(),
+            token_id: "0".repeat(32),
+            id: None,
+            commit: Some("a".repeat(40)),
+            other_commit: None,
+            sha256: Some("b".repeat(64)),
+            other_sha256: None,
+            pr: None,
+            counts: vec![7, 0, 1],
+            severity: None,
+        },
+        Handle::ALL[0],
+        &kid,
+        START,
+    ));
+    seen.insert(round_trip(&probe, &w).as_str());
     let all: BTreeSet<&str> = Kind::ALL.iter().map(|k| k.as_str()).collect();
     assert_eq!(seen, all, "every kind made the trip");
 }
