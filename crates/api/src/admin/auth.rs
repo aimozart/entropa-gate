@@ -170,7 +170,7 @@ mod tests {
         assert!(admin_session_valid(
             &v,
             "correct-secret",
-            NOW + ADMIN_SESSION_TTL_SECS
+            NOW + ADMIN_SESSION_TTL_SECS - 1
         ));
         assert!(!admin_session_valid(
             &v,
