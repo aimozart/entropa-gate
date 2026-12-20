@@ -15,9 +15,62 @@ pub fn key_id(pubkey_hex: &str) -> String {
     }
 }
 
+/// A character a reader cannot see or that changes how the text around it is shown: controls (C0, DEL, C1), format
+/// characters (bidirectional marks, embeddings, overrides and isolates, zero-width characters, the byte-order mark, the
+/// soft hyphen, tag characters and the other invisible format characters), line and paragraph separators, and
+/// variation selectors.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c as u32,
+            0x00AD
+                | 0x0600..=0x0605
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0001
+                | 0xE0020..=0xE007F
+                | 0xE0100..=0xE01EF
+        )
+}
+
+/// At most [`PREVIEW_CHARS`] characters of `s`, with every hidden character shown as `\u{hex}` and a backslash as
+/// `\\`, so the preview is visible text and an escape in it cannot be confused with record text. An escape is never
+/// cut: the preview ends before one that does not fit. Returns whether anything was left out.
 fn clip(s: &str) -> (String, bool) {
-    let n = s.chars().count();
-    (s.chars().take(PREVIEW_CHARS).collect(), n > PREVIEW_CHARS)
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let unit = if c == '\\' {
+            "\\\\".to_string()
+        } else if hidden(c) {
+            format!("\\u{{{:x}}}", c as u32)
+        } else {
+            c.to_string()
+        };
+        let n = unit.chars().count();
+        if used + n > PREVIEW_CHARS {
+            return (out, true);
+        }
+        out.push_str(&unit);
+        used += n;
+    }
+    (out, false)
 }
 
 /// Data-minimal preview of record bytes. The text is untrusted and says so.
