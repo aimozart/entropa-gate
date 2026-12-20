@@ -15,7 +15,7 @@ mod witness;
 
 pub use decode::{decode_request, decode_statement};
 pub use statement::{log_id_for, statement_canonical_bytes, statement_digest, verify_statement};
-pub use witness::Witness;
+pub use witness::{Witness, DEFAULT_MAX_FUTURE_SECS};
 
 /// The marker the S5b stubs answered with. Kept so the S5b test helpers still compile; the
 /// finished crate never produces it.
@@ -53,6 +53,10 @@ pub enum WitnessError {
     BadConsistency,
     /// Another writer advanced the state first; nothing was signed, retry.
     StoreConflict,
+    /// The checkpoint's timestamp is further in the future of the witness clock than allowed.
+    TimestampInFuture,
+    /// The checkpoint's timestamp is lower than the last one this witness stored for the log.
+    TimestampBackwards,
     /// The state store failed.
     Store(String),
     /// The signer failed.
@@ -103,6 +107,26 @@ pub trait StateStore {
     ) -> Result<(), StoreError>;
     /// Append evidence of an equivocation (both checkpoints as received).
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError>;
+    /// The stored state, the last checkpoint timestamp stored with it (`None` when the store keeps none, or the state was
+    /// written before timestamps were kept) and its version tag.
+    fn get_with_time(
+        &self,
+        log_id: &str,
+    ) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
+        Ok(self.get(log_id)?.map(|(s, v)| (s, None, v)))
+    }
+    /// Replace the state and the last checkpoint timestamp in one step if the version is still `expected`. A store that
+    /// keeps no timestamp stores the state only.
+    fn compare_and_swap_with_time(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+        log_timestamp: u64,
+    ) -> Result<(), StoreError> {
+        let _ = log_timestamp;
+        self.compare_and_swap(log_id, expected, new)
+    }
 }
 
 impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
@@ -119,6 +143,21 @@ impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
     }
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         (**self).record_equivocation(log_id, evidence)
+    }
+    fn get_with_time(
+        &self,
+        log_id: &str,
+    ) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
+        (**self).get_with_time(log_id)
+    }
+    fn compare_and_swap_with_time(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+        log_timestamp: u64,
+    ) -> Result<(), StoreError> {
+        (**self).compare_and_swap_with_time(log_id, expected, new, log_timestamp)
     }
 }
 
@@ -181,6 +220,12 @@ impl std::fmt::Display for WitnessError {
                 write!(f, "consistency proof does not connect the checkpoints")
             }
             WitnessError::StoreConflict => write!(f, "another writer advanced the state, retry"),
+            WitnessError::TimestampInFuture => {
+                write!(f, "checkpoint timestamp is too far in the future")
+            }
+            WitnessError::TimestampBackwards => {
+                write!(f, "checkpoint timestamp is before the last one stored")
+            }
             WitnessError::Store(m) => write!(f, "state store failed: {m}"),
             WitnessError::Sign(m) => write!(f, "signing failed: {m}"),
         }

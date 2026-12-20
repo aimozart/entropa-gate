@@ -19,7 +19,12 @@ pub struct Witness<S: StateStore, G: CheckpointSigner> {
     /// Per configured log: the statement last signed for a checkpoint at the stored state, so an identical replay is
     /// answered without a new signature. At most one entry per configured log; in memory only.
     replays: Mutex<HashMap<String, Replay>>,
+    /// How far (seconds) a checkpoint's timestamp may be ahead of the witness clock.
+    max_future_secs: u64,
 }
+
+/// The default for how far a checkpoint's timestamp may be ahead of the witness clock: 10 minutes.
+pub const DEFAULT_MAX_FUTURE_SECS: u64 = 600;
 
 /// A statement signed for an unchanged state, and the checkpoint and state it answers.
 struct Replay {
@@ -54,7 +59,14 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
             store,
             signer,
             replays: Mutex::new(HashMap::new()),
+            max_future_secs: DEFAULT_MAX_FUTURE_SECS,
         })
+    }
+
+    /// The same witness with another limit on how far (seconds) a checkpoint's timestamp may be ahead of its clock.
+    pub fn with_max_future_secs(mut self, secs: u64) -> Self {
+        self.max_future_secs = secs;
+        self
     }
 
     /// The witness public key, lowercase hex.
