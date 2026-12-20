@@ -1547,6 +1547,9 @@ dependencies = [
  "entropa-kms",
  "entropa-witness",
  "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "serde_json",
  "tokio",
 ]
