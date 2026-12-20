@@ -16,6 +16,7 @@ Three steps. They need no network and no account. The commands below were run on
 ## What it checks, and what it does not
 
 - It checks that every record and checkpoint was signed by the key you gave it and that the checkpoints match the records. It refuses a changed byte, a wrong key and a path with no ledger. [evidence: docs/evidence/public/container-verify.txt]
+- It does not see records removed from the end together with the checkpoints that cover them: a ledger cut back to an earlier checkpoint verifies, with a smaller record count. Keep the record count and last checkpoint of a verdict you rely on, and compare a later copy against them. [evidence: crates/mockview/tests/cut_back.rs]
 - It works on read-only media and needs no write access to the folder. [evidence: docs/evidence/ro-verify/]
 - It does not tell you that the key belongs to who you think, that the program is honest unless you checked its signature, or that the traffic was real: the demo traffic is generated. [evidence: stage record, not published]
 
