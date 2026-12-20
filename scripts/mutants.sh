@@ -14,4 +14,7 @@ jobs="${ENTROPA_MUTANTS_JOBS:-${JOBS:-4}}"
 timeout_s="${ENTROPA_MUTANTS_TIMEOUT:-${MUTANTS_TIMEOUT:-30}}"
 export ENTROPA_FAST_TESTS="${ENTROPA_FAST_TESTS:-1}"
 echo "mutants: jobs=$jobs timeout=${timeout_s}s fast_tests=$ENTROPA_FAST_TESTS $(dev_limits)" >&2
+# the report goes to /work/target/mutants: on a fresh checkout the build directory mounted there does not exist yet, and cargo mutants
+# does not create the report's parent, so it is made here first
+mkdir -p "${ENTROPA_TARGET_CACHE:-$ROOT/target}"
 IN_DEV_PASS_ENV="ENTROPA_FAST_TESTS" in_dev env -u CARGO_TARGET_DIR cargo mutants "${args[@]}" --jobs "$jobs" --timeout "$timeout_s" --output /work/target/mutants

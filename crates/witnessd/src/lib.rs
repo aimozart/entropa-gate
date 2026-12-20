@@ -43,11 +43,26 @@ impl CheckpointSigner for BoxSigner {
     }
 }
 
+/// One step of writing a new state, in the order the store takes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncStep {
+    /// The new state is forced to disk in its temporary file.
+    FileSync,
+    /// The temporary file replaces the state file.
+    Rename,
+    /// The directory entry of the replacement is forced to disk.
+    DirSync,
+}
+
+/// Called before each step of a state write; an error stops the write there and the cosign is refused (no statement).
+pub type SyncHook = Arc<dyn Fn(SyncStep) -> std::io::Result<()> + Send + Sync>;
+
 /// State kept as one small file per log (`<log_id>.state`); the version tag is the hash of its content, so the
 /// compare-and-swap detects any other writer. One service instance is expected; the in-process lock covers threads.
 pub struct FileStateStore {
     dir: PathBuf,
     lock: Mutex<()>,
+    hook: Option<SyncHook>,
 }
 
 pub(crate) fn fail(m: &str) -> StoreError {
@@ -74,7 +89,22 @@ impl FileStateStore {
         Ok(Self {
             dir: dir.to_path_buf(),
             lock: Mutex::new(()),
+            hook: None,
         })
+    }
+
+    /// Open the state directory with a hook called before each step of every state write (see [`SyncStep`]).
+    pub fn open_with_sync_hook(dir: &Path, hook: SyncHook) -> Result<Self, String> {
+        let mut s = Self::open(dir)?;
+        s.hook = Some(hook);
+        Ok(s)
+    }
+
+    fn step(&self, step: SyncStep) -> Result<(), StoreError> {
+        match &self.hook {
+            Some(h) => h(step).map_err(|_| fail("cannot write the state")),
+            None => Ok(()),
+        }
     }
 
     fn read(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
@@ -123,9 +153,18 @@ impl StateStore for FileStateStore {
         }
         let p = self.dir.join(format!("{log_id}.state"));
         let tmp = self.dir.join(format!("{log_id}.tmp"));
-        std::fs::write(&tmp, format!("{} {}\n", new.size, hex::encode(new.root)))
+        // on disk before the caller can return a statement for it: sync the file, rename, sync the directory
+        let mut f = std::fs::File::create(&tmp).map_err(|_| fail("cannot write the state"))?;
+        use std::io::Write;
+        f.write_all(format!("{} {}\n", new.size, hex::encode(new.root)).as_bytes())
             .map_err(|_| fail("cannot write the state"))?;
-        std::fs::rename(&tmp, &p).map_err(|_| fail("cannot replace the state"))
+        self.step(SyncStep::FileSync)?;
+        f.sync_all().map_err(|_| fail("cannot write the state"))?;
+        drop(f);
+        self.step(SyncStep::Rename)?;
+        std::fs::rename(&tmp, &p).map_err(|_| fail("cannot replace the state"))?;
+        self.step(SyncStep::DirSync)?;
+        sync_dir(&self.dir).map_err(|_| fail("cannot write the state"))
     }
 
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
@@ -147,6 +186,18 @@ impl StateStore for FileStateStore {
         writeln!(f, "{}", evidence.replace(['\n', '\r'], " "))
             .map_err(|_| fail("cannot record evidence"))
     }
+}
+
+/// Force a directory's entries (a rename into it) to disk.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Off Unix a directory cannot be opened to be synced; the rename is left to the file system (see the known limits).
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// A boxed state store, so the HTTP layer is the same for files, S3 or anything else that implements the trait.

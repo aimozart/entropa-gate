@@ -2,7 +2,7 @@
 
 use crate::canon::{parse, write, CanonError, Json};
 use crate::claims::{check_narrower, is_hex, Claims};
-use crate::revoke::check_revocation;
+use crate::revoke::{check_revocation, RevocationsSeen};
 use crate::verify::{check_policy, digest, key_id_of, sig_ok, Deny, Policy, Trust, Verified, ALG};
 use crate::IssueError;
 use entropa_core::Probe;
@@ -120,6 +120,29 @@ pub fn verify_a(
     revocations: Option<&[u8]>,
     parent: Option<&[u8]>,
 ) -> Result<Verified, Deny> {
+    verify_a_with(bytes, trust, policy, revocations, parent, None)
+}
+
+/// As [`verify_a`], and the revocation list must be no older than the newest one `seen` has accepted from its issuer key.
+pub fn verify_a_seen(
+    bytes: &[u8],
+    trust: &Trust,
+    policy: &Policy,
+    revocations: Option<&[u8]>,
+    parent: Option<&[u8]>,
+    seen: &RevocationsSeen,
+) -> Result<Verified, Deny> {
+    verify_a_with(bytes, trust, policy, revocations, parent, Some(seen))
+}
+
+fn verify_a_with(
+    bytes: &[u8],
+    trust: &Trust,
+    policy: &Policy,
+    revocations: Option<&[u8]>,
+    parent: Option<&[u8]>,
+    seen: Option<&RevocationsSeen>,
+) -> Result<Verified, Deny> {
     let t = parse_a(bytes)?;
     signature_ok(&t, trust)?;
     check_policy(&t.claims, policy)?;
@@ -142,7 +165,7 @@ pub fn verify_a(
         (Some(_), None) => return Err(Deny::ParentMissing),
         (None, None) => {}
     }
-    check_revocation(&ids, revocations, trust, policy)?;
+    check_revocation(&ids, revocations, trust, policy, seen)?;
     Ok(Verified {
         token_id: t.claims.token_id.clone(),
         claims: t.claims,

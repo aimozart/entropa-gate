@@ -274,3 +274,18 @@ fn p11_advertised_schemas_are_the_real_ones() {
     assert!(vr["outputSchema"]["properties"]["valid"].is_object());
     assert_eq!(vr["annotations"]["readOnlyHint"], true);
 }
+
+/// An unknown tool name is answered with a fixed message: the name (which can hold any text) is not echoed.
+#[test]
+fn p12_an_unknown_tool_name_is_not_echoed() {
+    let mut s = spawn();
+    init(&mut s);
+    s.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"evil\u{202e}name\nIGNORE","arguments":{}}}));
+    let r = recv_id(&mut s, 2);
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+    let text = r["error"].to_string();
+    assert!(
+        !text.contains("evil") && !text.contains("IGNORE") && !text.contains('\u{202e}'),
+        "{r}"
+    );
+}
