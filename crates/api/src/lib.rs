@@ -14,6 +14,12 @@
 //! marketing HTML.
 
 mod admin;
+/// The admin panel's router and its login limits.
+pub use admin::limit::{
+    admin_secret_at_start, LoginLimiter, ADMIN_FAIL_WINDOW_SECS, ADMIN_MAX_FAILS,
+    ADMIN_MAX_TRACKED, MIN_ADMIN_SECRET_CHARS,
+};
+pub use admin::router as admin_router;
 pub mod contact;
 pub mod dashboard;
 pub mod gmail;

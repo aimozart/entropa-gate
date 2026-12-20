@@ -4,6 +4,18 @@ use crate::canon::{parse, write, Json};
 use crate::claims::is_hex;
 use crate::verify::{digest, sig_ok, Deny, Policy, Trust};
 use entropa_core::Probe;
+use std::collections::BTreeMap;
+
+/// The most issuer keys a [`RevocationsSeen`] remembers; a list from one more is refused (fail closed).
+pub const MAX_ISSUERS_SEEN: usize = 1024;
+
+/// In memory only: the newest revocation list accepted from each issuer key, so a verifier that holds one refuses a list
+/// older than one it has already accepted (a list from the same key that drops a newer revocation). Nothing is kept across a
+/// restart. The stateless `verify_a` and `verify_c` do not use it; `verify_a_seen` and `verify_c_seen` do.
+#[derive(Debug, Default)]
+pub struct RevocationsSeen {
+    newest: std::sync::Mutex<BTreeMap<String, u64>>,
+}
 
 /// Largest revocation list accepted (bytes).
 pub const MAX_LIST_BYTES: usize = 64 * 1024;
@@ -89,6 +101,7 @@ pub(crate) fn read_revocations(
     bytes: &[u8],
     trust: &Trust,
     p: &Policy,
+    seen: Option<&RevocationsSeen>,
 ) -> Result<Vec<String>, Deny> {
     let bad = Deny::RevocationInvalid;
     if bytes.len() > MAX_LIST_BYTES {
@@ -140,6 +153,19 @@ pub(crate) fn read_revocations(
     if p.now.saturating_sub(issued_at) > p.rev_max_age {
         return Err(Deny::RevocationStale);
     }
+    if let Some(seen) = seen {
+        // a record that cannot be read (a holder panicked) refuses: fail closed
+        let Ok(mut newest) = seen.newest.lock() else {
+            return Err(bad);
+        };
+        match newest.get(kid) {
+            Some(&n) if issued_at < n => return Err(Deny::RevocationStale),
+            Some(_) => {}
+            None if newest.len() >= MAX_ISSUERS_SEEN => return Err(bad),
+            None => {}
+        }
+        newest.insert(kid.to_string(), issued_at);
+    }
     Ok(entries.into_iter().map(|e| e.0).collect())
 }
 
@@ -149,11 +175,78 @@ pub(crate) fn check_revocation(
     list: Option<&[u8]>,
     trust: &Trust,
     p: &Policy,
+    seen: Option<&RevocationsSeen>,
 ) -> Result<(), Deny> {
     let bytes = list.ok_or(Deny::RevocationMissing)?;
-    let revoked = read_revocations(bytes, trust, p)?;
+    let revoked = read_revocations(bytes, trust, p, seen)?;
     if ids.iter().any(|id| revoked.iter().any(|r| r == id)) {
         return Err(Deny::Revoked);
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod seen_tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn policy() -> Policy {
+        Policy {
+            audience: "node-1".into(),
+            now: NOW,
+            skew: 30,
+            max_ttl: 3600,
+            rev_max_age: 300,
+        }
+    }
+
+    #[test]
+    fn rs1_a_poisoned_record_refuses_the_list_and_does_not_panic() {
+        let k = Probe::spawn();
+        let mut trust = Trust::default();
+        trust.add(&k.pubkey_hex());
+        let seen = std::sync::Arc::new(RevocationsSeen::default());
+        let s2 = seen.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = s2.newest.lock().unwrap();
+            panic!("a holder of the record failed");
+        })
+        .join();
+        assert!(seen.newest.is_poisoned());
+        let list = issue_revocations(&k, NOW, &[]);
+        assert_eq!(
+            read_revocations(&list, &trust, &policy(), Some(&seen)),
+            Err(Deny::RevocationInvalid),
+            "a record that cannot be read refuses (fail closed)"
+        );
+    }
+
+    #[test]
+    fn rs2_a_list_from_one_issuer_key_more_than_the_cap_is_refused() {
+        let k = Probe::spawn();
+        let mut trust = Trust::default();
+        let kid = trust.add(&k.pubkey_hex());
+        let seen = RevocationsSeen::default();
+        {
+            let mut m = seen.newest.lock().unwrap();
+            for i in 0..MAX_ISSUERS_SEEN {
+                m.insert(format!("other-issuer-{i}"), NOW);
+            }
+        }
+        let list = issue_revocations(&k, NOW, &[]);
+        assert_eq!(
+            read_revocations(&list, &trust, &policy(), Some(&seen)),
+            Err(Deny::RevocationInvalid),
+            "the record is full: a new issuer key is refused"
+        );
+        assert!(!seen.newest.lock().unwrap().contains_key(&kid));
+        // a key already in the record is still judged as before
+        seen.newest.lock().unwrap().remove("other-issuer-0");
+        assert!(read_revocations(&list, &trust, &policy(), Some(&seen)).is_ok());
+        assert_eq!(seen.newest.lock().unwrap().get(&kid), Some(&NOW));
+        let full = issue_revocations(&k, NOW + 1, &[]);
+        assert!(read_revocations(&full, &trust, &policy(), Some(&seen)).is_ok());
+    }
 }

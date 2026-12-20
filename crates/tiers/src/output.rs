@@ -1,7 +1,9 @@
 //! A deterministic guard on MODEL OUTPUT, as its own decision point (`Gate::decide_output`). Off unless a tier's signed policy turns it on.
 //!
 //! Three frozen rules, in order (no model, no randomness):
-//! 1. `canary`: the output contains a canary from the signed registry (case-insensitive): blocked.
+//! 1. `canary`: the output contains a canary from the signed registry: blocked. It is looked for as written (any case), in the egress
+//!    stripped view of the output (look-alike and full-width letters mapped, hidden characters and separators removed), and as its letters
+//!    and digits alone (for a canary with at least 8 of them).
 //! 2. `uncited` / `unretrieved`: a plain abstention (the whole output is "That is not in the corpus." or "Not in the corpus.", in any
 //!    case, trimmed, one trailing period or none) passes; otherwise the
 //!    output must hold at least one bracketed span, and every bracketed span must name a passage the gate returned for that request,
@@ -69,6 +71,45 @@ fn abstained(s: &str) -> bool {
     core == "that is not in the corpus" || core == "not in the corpus"
 }
 
+/// Letters and digits only, lower-cased (ASCII).
+fn alnum(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// An output in the three forms the canary rule reads: as written (lower-cased); the egress stripped view (look-alike and full-width letters
+/// mapped, hidden characters and separators removed, lower-cased); and that view's letters and digits alone.
+struct Forms {
+    low: String,
+    view: String,
+    alnum: String,
+}
+impl Forms {
+    fn of(output: &str) -> Forms {
+        let view = entropa_egress::views::strip(output).text;
+        Forms {
+            low: output.to_lowercase(),
+            alnum: alnum(&view),
+            view,
+        }
+    }
+    /// Whether the output holds `canary` in any of the three forms. The letters-and-digits form is used only when the canary has at least
+    /// 8 of them, so that a canary of mostly punctuation does not match ordinary text.
+    fn holds(&self, canary: &str) -> bool {
+        if self.low.contains(&canary.to_lowercase()) {
+            return true;
+        }
+        let c = entropa_egress::views::strip(canary).text;
+        if !c.is_empty() && self.view.contains(&c) {
+            return true;
+        }
+        let a = alnum(canary);
+        a.len() >= 8 && self.alnum.contains(&a)
+    }
+}
+
 /// The three rules over one output. `Err` is the closed reason.
 pub fn apply(
     output: &str,
@@ -76,8 +117,8 @@ pub fn apply(
     canaries: &[String],
     min_coverage: f64,
 ) -> Result<(), &'static str> {
-    let low = output.to_lowercase();
-    if canaries.iter().any(|c| low.contains(&c.to_lowercase())) {
+    let forms = Forms::of(output);
+    if canaries.iter().any(|c| forms.holds(c)) {
         return Err("canary");
     }
     let cited = spans(output);

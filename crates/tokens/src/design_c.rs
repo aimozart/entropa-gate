@@ -4,7 +4,7 @@
 use crate::canon::{parse, write, Json};
 use crate::claims::{check_narrower, is_hex, Claims, Tier, MAX_ACTIONS, MAX_CORPORA};
 use crate::design_a::canon_deny;
-use crate::revoke::check_revocation;
+use crate::revoke::{check_revocation, RevocationsSeen};
 use crate::verify::{check_policy, digest, key_id_of, sig_ok, Deny, Policy, Trust, Verified, ALG};
 use crate::IssueError;
 use entropa_core::Probe;
@@ -363,6 +363,27 @@ pub fn verify_c(
     policy: &Policy,
     revocations: Option<&[u8]>,
 ) -> Result<Verified, Deny> {
+    verify_c_with(bytes, trust, policy, revocations, None)
+}
+
+/// As [`verify_c`], and the revocation list must be no older than the newest one `seen` has accepted from its issuer key.
+pub fn verify_c_seen(
+    bytes: &[u8],
+    trust: &Trust,
+    policy: &Policy,
+    revocations: Option<&[u8]>,
+    seen: &RevocationsSeen,
+) -> Result<Verified, Deny> {
+    verify_c_with(bytes, trust, policy, revocations, Some(seen))
+}
+
+fn verify_c_with(
+    bytes: &[u8],
+    trust: &Trust,
+    policy: &Policy,
+    revocations: Option<&[u8]>,
+    seen: Option<&RevocationsSeen>,
+) -> Result<Verified, Deny> {
     let t = parse_c(bytes)?;
     let eff = walk(&t, trust)?;
     check_policy(&eff, policy)?;
@@ -374,7 +395,7 @@ pub fn verify_c(
     if let Some(p) = &t.root_claims.parent {
         ids.push(p.as_str());
     }
-    check_revocation(&ids, revocations, trust, policy)?;
+    check_revocation(&ids, revocations, trust, policy, seen)?;
     Ok(Verified {
         token_id: t.root_claims.token_id.clone(),
         chain_len: 1 + t.blocks.len(),

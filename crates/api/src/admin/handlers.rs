@@ -139,21 +139,38 @@ pub(crate) struct LoginRequest {
     secret: String,
 }
 
-pub(crate) async fn api_login(Json(body): Json<LoginRequest>) -> axum::response::Response {
-    let Some(configured) = crate::secret::usable_secret(std::env::var("ENTROPA_ADMIN_SECRET").ok())
-    else {
+pub(crate) async fn api_login(
+    headers: axum::http::HeaderMap,
+    conn: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    Json(body): Json<LoginRequest>,
+) -> axum::response::Response {
+    let Some(configured) = super::limit::long_enough(crate::secret::usable_secret(
+        std::env::var("ENTROPA_ADMIN_SECRET").ok(),
+    )) else {
         return unauthorized_404();
     };
+    let key = super::limit::client_of(&headers, conn.map(|c| c.0 .0));
+    let now = now_secs();
+    let limiter = super::limit::limiter();
+    if !limiter.allowed(&key, now) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "too many attempts"})),
+        )
+            .into_response();
+    }
     if body.secret.is_empty()
         || !crate::secret::secret_eq(body.secret.as_bytes(), configured.as_bytes())
     {
+        limiter.failed(&key, now);
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "wrong secret"})),
         )
             .into_response();
     }
-    let cookie = admin_session_cookie(&configured, now_secs());
+    limiter.succeeded(&key);
+    let cookie = admin_session_cookie(&configured, now);
     (
         [(axum::http::header::SET_COOKIE, cookie)],
         Json(json!({"ok": true})),

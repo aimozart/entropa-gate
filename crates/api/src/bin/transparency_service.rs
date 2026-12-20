@@ -49,6 +49,12 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // a short admin secret refuses to start (the admin panel would answer online guesses of it)
+    let admin = std::env::var("ENTROPA_ADMIN_SECRET").ok();
+    if let Err(e) = entropa_api::admin_secret_at_start(admin.as_deref()) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
     println!("🔑 transparency service identity: {}", probe.id());
 
     let state = ProtoState::resume(EPOCH, probe).await;
@@ -98,5 +104,11 @@ async fn main() {
         .await
         .expect("bind :8080");
     println!("🌳 Transparency log service live at http://localhost:8080 — Merkle log, no quorum");
-    axum::serve(listener, router(state)).await.expect("serve");
+    // the connection's address is kept so that the admin login limit can key a client that sends no forwarding header
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .expect("serve");
 }
