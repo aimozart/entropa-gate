@@ -535,6 +535,36 @@ pub struct OfflineVerifier {
     pub revocations: Option<Vec<u8>>,
 }
 
+/// As [`OfflineVerifier`], holding in memory the newest revocation list it has accepted from each issuer key, so it refuses
+/// an older list from the same key (see `entropa_tokens::RevocationsSeen`; nothing is kept across a restart).
+pub struct SeenOfflineVerifier {
+    /// The verifier whose trust, audience, limits and list are used.
+    pub verifier: OfflineVerifier,
+    /// The newest list accepted from each issuer key.
+    pub seen: entropa_tokens::RevocationsSeen,
+}
+
+impl TokenVerifier for SeenOfflineVerifier {
+    fn verify(&self, token: &[u8], parent: Option<&[u8]>, now: u64) -> Result<Verified, Deny> {
+        let v = &self.verifier;
+        let p = entropa_tokens::Policy {
+            audience: v.audience.clone(),
+            now,
+            skew: v.skew,
+            max_ttl: v.max_ttl,
+            rev_max_age: v.rev_max_age,
+        };
+        entropa_tokens::verify_a_seen(
+            token,
+            &v.trust,
+            &p,
+            v.revocations.as_deref(),
+            parent,
+            &self.seen,
+        )
+    }
+}
+
 impl TokenVerifier for OfflineVerifier {
     fn verify(&self, token: &[u8], parent: Option<&[u8]>, now: u64) -> Result<Verified, Deny> {
         let p = entropa_tokens::Policy {

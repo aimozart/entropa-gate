@@ -219,7 +219,10 @@ mod linux {
     fn v2_decide_advised_records_scored_timeout_crash_and_bad_frame_and_the_decision_stays_allowed()
     {
         let w = world();
-        let (p, pin) = model("v2", 300);
+        // a 2000 ms budget here (not 300): the budget counts the start of a fresh child (the hang case kills the worker, so the crash
+        // case starts a new one) and an aborted child's output closes only after the host's core-dump helper returns; on a loaded CI
+        // runner that took longer than 300 ms and the crash was recorded as a timeout. The outcomes asserted are unchanged.
+        let (p, pin) = model("v2", 2000);
         let d = SupervisedDetector::new(cfg("v2"), &p, &pin).expect("the adapter starts");
         let pins = Pins(Some(pin.clone()));
         for (payload, want) in [

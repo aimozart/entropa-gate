@@ -67,7 +67,14 @@ fn main() {
                 std::hint::black_box(&v);
                 hang()
             }
-            "env" => reply(&mut out, std::env::vars_os().count().to_string().as_bytes()),
+            // a coverage build's profile runtime sets __LLVM_PROFILE_RT_INIT_ONCE inside this process after it starts, so a child
+            // given no environment still sees that one name; it is not counted (that exact name only: any other variable is)
+            "env" => {
+                let n = std::env::vars_os()
+                    .filter(|(k, _)| k != "__LLVM_PROFILE_RT_INIT_ONCE")
+                    .count();
+                reply(&mut out, n.to_string().as_bytes())
+            }
             _ => reply(&mut out, b"0"),
         }
     }

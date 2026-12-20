@@ -149,6 +149,41 @@ mod linux {
         assert_eq!(scored(&timed(&s, "env", 2000).0), Some(0));
     }
 
+    /// The fake child's `env` count leaves out only the coverage runtime's own name: a variable that is passed is still counted,
+    /// so r7 cannot pass because of that exclusion.
+    #[test]
+    fn r7b_the_fake_child_still_counts_a_variable_it_is_given() {
+        use std::io::{Read, Write};
+        let count = |vars: &[(&str, &str)]| {
+            let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_entropa-fake-detector"));
+            c.env_clear()
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped());
+            for (k, v) in vars {
+                c.env(k, v);
+            }
+            let mut child = c.spawn().unwrap();
+            let mut i = child.stdin.take().unwrap();
+            i.write_all(&3u32.to_be_bytes()).unwrap();
+            i.write_all(b"env").unwrap();
+            drop(i);
+            let mut o = Vec::new();
+            child.stdout.take().unwrap().read_to_end(&mut o).unwrap();
+            child.wait().unwrap();
+            String::from_utf8(o[4..].to_vec()).unwrap()
+        };
+        assert_eq!(count(&[("PATH", "/nowhere")]), "1");
+        assert_eq!(
+            count(&[("PATH", "/nowhere"), ("__LLVM_PROFILE_RT_INIT_ONCE", "x")]),
+            "1"
+        );
+        assert_eq!(
+            count(&[("__LLVM_PROFILE_RT_INIT_ONCE_X", "x")]),
+            "1",
+            "only the exact name is left out"
+        );
+    }
+
     #[test]
     fn r8_a_request_over_the_size_cap_is_refused_before_any_child_sees_it() {
         let mut c = cfg();

@@ -20,6 +20,9 @@ blake3 = { workspace = true }
 hex = { workspace = true }
 sha2 = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 entropa-platinum = { path = "../platinum" }
 proptest = "1"

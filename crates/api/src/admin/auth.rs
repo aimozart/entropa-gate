@@ -101,18 +101,41 @@ pub(crate) fn unauthorized_404() -> axum::response::Response {
     (StatusCode::NOT_FOUND, "").into_response()
 }
 
+/// Whether a request carries an admin credential at all (a bearer header or a session cookie): only those are counted as tries.
+fn presents_credential(headers: &HeaderMap) -> bool {
+    headers.contains_key(axum::http::header::AUTHORIZATION)
+        || headers
+            .get_all(axum::http::header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .any(|c| c.contains(&format!("{SESSION_COOKIE}=")))
+}
+
 /// Axum middleware: gate every `/admin/*` route behind `check_admin_auth`. 404s
 /// (not 401/403) on failure — doesn't reveal that an admin panel exists at all to
-/// an unauthenticated caller.
+/// an unauthenticated caller. A client over the failure limit (see `limit`) is refused
+/// without its credential being checked; a wrong credential counts as a failure.
 pub(crate) async fn require_admin_auth(
     headers: HeaderMap,
+    conn: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let configured = crate::secret::usable_secret(std::env::var("ENTROPA_ADMIN_SECRET").ok());
+    let configured = super::limit::long_enough(crate::secret::usable_secret(
+        std::env::var("ENTROPA_ADMIN_SECRET").ok(),
+    ));
+    let key = super::limit::client_of(&headers, conn.map(|c| c.0 .0));
+    let now = now_secs();
+    let limiter = super::limit::limiter();
+    if !limiter.allowed(&key, now) {
+        return unauthorized_404();
+    }
     if check_admin_auth(&headers, configured.as_deref()) {
         next.run(request).await
     } else {
+        if presents_credential(&headers) {
+            limiter.failed(&key, now);
+        }
         unauthorized_404()
     }
 }
