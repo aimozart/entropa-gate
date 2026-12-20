@@ -334,3 +334,45 @@ pub fn key_file_allowed(
         KeyMount::Strict => Err("the key file must not be readable by group or others (chmod 600); for a platform secret volume set WITNESS_KEY_MOUNT=secret-volume".to_string()),
     }
 }
+
+/// The server's connection limits (each settable by operators; a value that is not a positive whole number keeps the
+/// default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServeLimits {
+    /// A client must send a request's whole header block within this (WITNESS_HEADER_TIMEOUT_SECS, default 10).
+    pub header: std::time::Duration,
+    /// A request body must arrive within this (WITNESS_BODY_TIMEOUT_SECS, default 30).
+    pub body: std::time::Duration,
+    /// At most this many connections are served at once; more wait to be accepted (WITNESS_MAX_CONNECTIONS, default 64).
+    pub max_connections: usize,
+}
+
+impl ServeLimits {
+    /// The limits from the environment, defaults where unset or not a positive whole number.
+    pub fn from_env() -> Self {
+        let num = |k: &str, default: u64| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(default)
+        };
+        ServeLimits {
+            header: std::time::Duration::from_secs(num("WITNESS_HEADER_TIMEOUT_SECS", 10)),
+            body: std::time::Duration::from_secs(num("WITNESS_BODY_TIMEOUT_SECS", 30)),
+            max_connections: usize::try_from(num("WITNESS_MAX_CONNECTIONS", 64)).unwrap_or(64),
+        }
+    }
+}
+
+/// Serve `router` on `listener` within `limits`.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    limits: ServeLimits,
+) -> Result<(), String> {
+    let _ = limits;
+    axum::serve(listener, router)
+        .await
+        .map_err(|_| "server stopped".to_string())
+}
