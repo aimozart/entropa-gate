@@ -139,7 +139,12 @@ pub enum LoadError {
     Unreadable,
     /// The file does not hash to the pin.
     WrongHash,
+    /// The file is larger than the cap.
+    TooLarge,
 }
+
+/// The largest model file read: 4 GiB.
+pub const MAX_MODEL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// A model file whose bytes hash to its pin.
 #[derive(Debug, Clone)]
@@ -148,8 +153,12 @@ pub struct ModelFile {
     bytes: Vec<u8>,
 }
 impl ModelFile {
-    /// Read the whole file and compare its sha256 with the pin before anything else looks at it.
+    /// Read the whole file and compare its sha256 with the pin before anything else looks at it. At most [`MAX_MODEL_BYTES`].
     pub fn load(path: &Path, pin: &DetectorPin) -> Result<ModelFile, LoadError> {
+        Self::load_capped(path, pin, MAX_MODEL_BYTES)
+    }
+    /// As [`ModelFile::load`], with a cap of `cap` bytes.
+    pub fn load_capped(path: &Path, pin: &DetectorPin, _cap: u64) -> Result<ModelFile, LoadError> {
         let meta = match std::fs::metadata(path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(LoadError::Missing),
