@@ -9,6 +9,7 @@ description = "Entropa API — the single-writer Merkle transparency log's inges
 
 [dependencies]
 entropa-core = { path = "../core" }
+entropa-contact = { path = "../contact" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 serde = { workspace = true }

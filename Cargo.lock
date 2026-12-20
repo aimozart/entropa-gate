@@ -1127,6 +1127,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "blake3",
+ "entropa-contact",
  "entropa-core",
  "hex",
  "hmac 0.12.1",
