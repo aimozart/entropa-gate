@@ -3,7 +3,7 @@
 use axum::{
     extract::{Path, Query, State},
     http::{Method, StatusCode},
-    response::{Html, IntoResponse},
+    response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
@@ -12,7 +12,7 @@ use tower_http::cors::{Any, CorsLayer};
 
 use entropa_core::transparency_log::{decode_record_or_marker, encode_record, verify_receipt};
 
-use crate::html::{esc, BLOCK_PAGE_HEAD};
+use crate::html::{esc, BLOCK_PAGE_HEAD, CLOSE_TAB_SCRIPT};
 
 use super::state::ProtoState;
 
@@ -267,18 +267,26 @@ async fn record_page(
     let has_next = next < height;
     let nav = format!(
         "{}<span class=\"sep\">·</span>{}",
-        prev.map(|p| format!("<a href=\"/block/{partner}/{p}\">← record {p}</a>"))
-            .unwrap_or_else(|| "<span class=\"muted\">← first</span>".to_string()),
+        prev.map(|p| format!(
+            "<a href=\"/block/{partner}/{p}\">← record {p}</a>",
+            partner = esc(&partner)
+        ))
+        .unwrap_or_else(|| "<span class=\"muted\">← first</span>".to_string()),
         if has_next {
-            format!("<a href=\"/block/{partner}/{next}\">record {next} →</a>")
+            format!(
+                "<a href=\"/block/{partner}/{next}\">record {next} →</a>",
+                partner = esc(&partner)
+            )
         } else {
             "<span class=\"muted\">latest →</span>".to_string()
         }
     );
 
-    Html(format!(
-        "{BLOCK_PAGE_HEAD}<body><div class=\"wrap\">\
-        <a class=\"back\" href=\"#\" onclick=\"window.close();return false;\">← Close this tab</a>\
+    crate::html::page(
+        StatusCode::OK,
+        format!(
+            "{BLOCK_PAGE_HEAD}<body><div class=\"wrap\">\
+        <a class=\"back\" id=\"close-tab\" href=\"#\">← Close this tab</a>\
         <h1>Record {index}</h1>\
         <table class=\"fields\">\
         <tr><th>Payload</th><td>{payload}</td></tr>\
@@ -290,16 +298,17 @@ async fn record_page(
         <tr><th>Independently verified</th><td>{verified}</td></tr>\
         </table>\
         <div class=\"nav\">{nav}</div>\
-        </div></body></html>",
-        payload = esc(&payload),
-        label = esc(label.as_deref().unwrap_or("—")),
-        leaf_hash = leaf_hash,
-        root = hex::encode(receipt.checkpoint.root),
-        size = receipt.checkpoint.size,
-        sig = short(&receipt.checkpoint.signature, 32),
-        verified = if verified { "✅ yes" } else { "❌ no" },
-    ))
-    .into_response()
+        </div><script>{CLOSE_TAB_SCRIPT}</script></body></html>",
+            payload = esc(&payload),
+            label = esc(label.as_deref().unwrap_or("—")),
+            leaf_hash = leaf_hash,
+            root = hex::encode(receipt.checkpoint.root),
+            size = receipt.checkpoint.size,
+            sig = short(&receipt.checkpoint.signature, 32),
+            verified = if verified { "✅ yes" } else { "❌ no" },
+        ),
+        &crate::html::BLOCK_PAGE_POLICY,
+    )
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -311,15 +320,15 @@ fn short(s: &str, n: usize) -> String {
 }
 
 fn not_found(index: usize) -> axum::response::Response {
-    (
+    crate::html::page(
         StatusCode::NOT_FOUND,
-        Html(format!(
+        format!(
             "{BLOCK_PAGE_HEAD}<body><div class=\"wrap\"><a class=\"back\" \
-             href=\"#\" onclick=\"window.close();return false;\">← Close this tab</a>\
-             <h1>Record {index} not found</h1></div></body></html>"
-        )),
+             id=\"close-tab\" href=\"#\">← Close this tab</a>\
+             <h1>Record {index} not found</h1></div><script>{CLOSE_TAB_SCRIPT}</script></body></html>"
+        ),
+        &crate::html::BLOCK_PAGE_POLICY,
     )
-        .into_response()
 }
 
 /// Build the router — genuinely new endpoints for the new architecture, not a shim

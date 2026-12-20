@@ -6,14 +6,26 @@ use crate::{
     LogConfig, State, StateStore, StatementFields, StoreError, WitnessError, NO_PREVIOUS_ROOT,
 };
 use entropa_core::merkle::verify_consistency;
+use entropa_core::transparency_log::Checkpoint;
 use entropa_core::CheckpointSigner;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// The witness: configured logs, a state store and a signer.
 pub struct Witness<S: StateStore, G: CheckpointSigner> {
     logs: HashMap<String, LogConfig>,
     store: S,
     signer: G,
+    /// Per configured log: the statement last signed for a checkpoint at the stored state, so an identical replay is
+    /// answered without a new signature. At most one entry per configured log; in memory only.
+    replays: Mutex<HashMap<String, Replay>>,
+}
+
+/// A statement signed for an unchanged state, and the checkpoint and state it answers.
+struct Replay {
+    checkpoint: Checkpoint,
+    state: State,
+    statement: String,
 }
 
 impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
@@ -41,6 +53,7 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
             logs: map,
             store,
             signer,
+            replays: Mutex::new(HashMap::new()),
         })
     }
 
@@ -74,6 +87,20 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
                 (Some(old), Some(version))
             }
         };
+        let new_state = State {
+            size: cp.size,
+            root: cp.root,
+        };
+        // an identical replay at the stored state: every check above has passed; answer what was signed for it
+        if previous == Some(new_state) {
+            if let Ok(r) = self.replays.lock() {
+                if let Some(c) = r.get(&req.log_id) {
+                    if c.state == new_state && c.checkpoint == *cp {
+                        return Ok(c.statement.clone());
+                    }
+                }
+            }
+        }
         let fields = StatementFields {
             log_id: req.log_id.clone(),
             size: cp.size as u64,
@@ -95,17 +122,24 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
                 "the signature does not verify under the witness key".into(),
             ));
         }
-        let new_state = State {
-            size: cp.size,
-            root: cp.root,
-        };
+        let statement = statement_json(&fields, &sig);
         // An unchanged state needs no write: the statement only repeats what is already stored.
         if previous != Some(new_state) {
             self.store
                 .compare_and_swap(&req.log_id, version.as_deref(), &new_state)
                 .map_err(store_failure)?;
+        } else if let Ok(mut r) = self.replays.lock() {
+            // keyed by a configured log id only (unknown logs were refused above), so one entry per log
+            r.insert(
+                req.log_id.clone(),
+                Replay {
+                    checkpoint: cp.clone(),
+                    state: new_state,
+                    statement: statement.clone(),
+                },
+            );
         }
-        Ok(statement_json(&fields, &sig))
+        Ok(statement)
     }
 
     /// Rollback, equivocation and consistency checks against the stored state.
