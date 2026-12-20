@@ -1464,6 +1464,7 @@ dependencies = [
  "entropa-standards",
  "entropa-tokens",
  "hex",
+ "libc",
  "proptest",
  "serde_json",
  "sha2 0.10.9",
