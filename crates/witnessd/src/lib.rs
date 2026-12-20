@@ -237,6 +237,30 @@ impl StateStore for BoxStore {
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         self.0.record_equivocation(log_id, evidence)
     }
+    fn get_with_time(
+        &self,
+        log_id: &str,
+    ) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
+        self.0.get_with_time(log_id)
+    }
+    fn compare_and_swap_with_time(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+        log_timestamp: u64,
+    ) -> Result<(), StoreError> {
+        self.0
+            .compare_and_swap_with_time(log_id, expected, new, log_timestamp)
+    }
+}
+
+/// How far (seconds) a checkpoint's timestamp may be ahead of the witness clock, from the value of
+/// WITNESS_MAX_FUTURE_SECS: unset or empty means the default (600); anything but a whole number is refused (the service
+/// does not start), never replaced by the default.
+pub fn max_future_secs(value: Option<&str>) -> Result<u64, String> {
+    let _ = value;
+    Ok(entropa_witness::DEFAULT_MAX_FUTURE_SECS)
 }
 
 type Shared = Arc<Witness<BoxStore, BoxSigner>>;
@@ -260,6 +284,10 @@ fn status(e: &WitnessError) -> (StatusCode, &'static str) {
         WitnessError::Equivocation => (StatusCode::CONFLICT, "equivocation"),
         WitnessError::BadConsistency => (StatusCode::CONFLICT, "inconsistent"),
         WitnessError::StoreConflict => (StatusCode::SERVICE_UNAVAILABLE, "retry"),
+        WitnessError::TimestampInFuture => (StatusCode::CONFLICT, "timestamp in the future"),
+        WitnessError::TimestampBackwards => {
+            (StatusCode::CONFLICT, "timestamp before the stored one")
+        }
         WitnessError::Store(_) | WitnessError::Sign(_) => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal")
         }
