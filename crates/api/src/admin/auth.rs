@@ -180,6 +180,22 @@ mod tests {
     }
 
     #[test]
+    fn a_session_is_refused_from_its_expiry_second_on() {
+        // like the capability tokens (refused when now >= expiry): the expiry second is not inside the session
+        let v = sign_admin_session("correct-secret", NOW);
+        assert!(admin_session_valid(
+            &v,
+            "correct-secret",
+            NOW + ADMIN_SESSION_TTL_SECS - 1
+        ));
+        assert!(!admin_session_valid(
+            &v,
+            "correct-secret",
+            NOW + ADMIN_SESSION_TTL_SECS
+        ));
+    }
+
+    #[test]
     fn an_altered_or_foreign_session_is_refused() {
         let v = sign_admin_session("correct-secret", NOW);
         assert!(!admin_session_valid(&v, "other-secret", NOW));

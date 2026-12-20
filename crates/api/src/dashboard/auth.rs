@@ -119,6 +119,17 @@ mod session_tests {
     }
 
     #[test]
+    fn a_session_is_refused_from_its_expiry_second_on() {
+        // like the capability tokens (refused when now >= expiry): the expiry second is not inside the session
+        let token = sign_session("acme", 1_700_000_000, "secret");
+        assert_eq!(
+            verify_session(&token, "secret", 1_699_999_999),
+            Some("acme".to_string())
+        );
+        assert_eq!(verify_session(&token, "secret", 1_700_000_000), None);
+    }
+
+    #[test]
     fn an_expired_session_is_rejected() {
         let token = sign_session("acme", 1_700_000_000, "secret");
         assert_eq!(verify_session(&token, "secret", 1_700_000_001), None);
