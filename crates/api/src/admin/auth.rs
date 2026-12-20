@@ -42,7 +42,7 @@ pub(crate) fn admin_session_valid(value: &str, secret: &str, now: u64) -> bool {
     let Ok(expires_at) = exp.parse::<u64>() else {
         return false;
     };
-    if expires_at.to_string() != exp || now > expires_at {
+    if expires_at.to_string() != exp || now >= expires_at {
         return false;
     }
     admin_session_mac(secret, expires_at)

@@ -46,7 +46,7 @@ pub fn verify_session(token: &str, secret: &str, now_secs: u64) -> Option<String
         return None;
     };
     let expires_at: u64 = expires_at_str.parse().ok()?;
-    if now_secs > expires_at {
+    if now_secs >= expires_at {
         return None;
     }
     let expected_mac = hmac_hex(secret, &format!("{slug}.{expires_at_str}"))?;
