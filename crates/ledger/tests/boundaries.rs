@@ -414,9 +414,18 @@ fn x11_event_decoder_edges() {
         &probe,
         &sample_fields(&probe),
     ))));
-    // exactly 16 KiB of JSON (padded with whitespace) is read, one more byte is a limit error
+    // the largest canonical event (its signature at the 8192-hex bound) is read; exactly 16 KiB of JSON made by padding with
+    // whitespace is not canonical and is refused as invalid; one more byte is a limit error
+    let mut largest = must(decode_event(&payload));
+    largest.sig = "ab".repeat(4096);
+    let largest_text = must(encode_event(&largest));
+    assert!(largest_text.len() <= MAX_EVENT_BYTES);
+    assert_eq!(must(decode_event(&largest_text)), largest);
     let pad = |total: usize| format!("{payload}{}", " ".repeat(total - payload.len()));
-    must(decode_event(&pad(MAX_EVENT_BYTES)));
+    assert!(matches!(
+        decode_event(&pad(MAX_EVENT_BYTES)),
+        Err(LedgerError::Invalid(_))
+    ));
     assert!(matches!(
         decode_event(&pad(MAX_EVENT_BYTES + 1)),
         Err(LedgerError::Limit(_))
