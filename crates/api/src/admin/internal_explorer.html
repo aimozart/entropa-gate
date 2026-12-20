@@ -51,6 +51,8 @@
   tbody a{color:var(--accent2);text-decoration:none}
   tbody a:hover{text-decoration:underline}
   tbody tr:hover{background:rgba(129,140,248,.05)}
+  tbody a.plain{color:inherit;text-decoration:none}
+  .nolabel{color:var(--muted)}
 </style>
 </head>
 <body>
@@ -122,7 +124,34 @@
   let partner = document.getElementById("view-partner").value.trim() || "soak-test-customer";
 
   function short(s, n) { return s && s.length > n ? s.slice(0, n) + "…" : (s || ""); }
-  function esc(s) { return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  // Data reaches the page only as text (textContent) or through attribute properties; never as markup.
+  function node(tag, className, text) {
+    const e = document.createElement(tag);
+    if (className) e.className = className;
+    if (text !== undefined) e.textContent = String(text);
+    return e;
+  }
+  function link(url, className, child) {
+    const a = node("a", className);
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.append(child);
+    return a;
+  }
+  function download(url, name) {
+    const a = node("a", "", "Download →");
+    a.href = url;
+    a.download = name;
+    return a;
+  }
+  function message(text) {
+    const td = node("td", "empty", text);
+    td.colSpan = 5;
+    const tr = node("tr");
+    tr.append(td);
+    document.getElementById("body").replaceChildren(tr);
+  }
 
   function setStatus(state, label) {
     document.getElementById("status-dot").className = "dot " + state;
@@ -149,7 +178,7 @@
       render(document.getElementById("search").value);
     } catch (e) {
       setStatus("red", "offline");
-      document.getElementById("body").innerHTML = "<tr><td colspan='5' class='empty'>Could not load — the sequencer may be busy. Try again shortly.</td></tr>";
+      message("Could not load — the sequencer may be busy. Try again shortly.");
     }
   }
 
@@ -160,20 +189,28 @@
   }
 
   function render(query) {
-    const body = document.getElementById("body");
     const filtered = view.filter((r) => matches(r, query)).slice().reverse();
     if (!filtered.length) {
-      body.innerHTML = "<tr><td colspan='5' class='empty'>no records match</td></tr>";
+      message("no records match");
       return;
     }
-    body.innerHTML = filtered.map((r) => {
-      const iso = new Date(r.timestamp * 1000).toISOString();
-      const detailUrl = API + "/block/" + encodeURIComponent(partner) + "/" + r.index;
-      const labelCell = r.label ? esc(r.label) : "<span style='color:var(--muted)'>— no label —</span>";
-      const openDetail = "window.open('" + detailUrl + "', '_blank'); return false;";
-      return "<tr><td><a href='" + detailUrl + "' target='_blank' rel='noopener noreferrer' onclick=\"" + openDetail + "\">#" + r.index + "</a></td><td class='mono'>" + iso + "</td><td><a href='" + detailUrl + "' target='_blank' rel='noopener noreferrer' onclick=\"" + openDetail + "\" style='color:inherit;text-decoration:none'>" + labelCell +
-        "</a></td><td class='mono payload'>" + short(r.payload, 20) + "</td><td class='mono'>" + short(r.hash, 24) + "</td></tr>";
-    }).join("");
+    const rows = filtered.map((r) => {
+      const detailUrl = API + "/block/" + encodeURIComponent(partner) + "/" + encodeURIComponent(String(r.index));
+      const tr = node("tr");
+      const num = node("td");
+      num.append(link(detailUrl, "", document.createTextNode("#" + r.index)));
+      const labelCell = node("td");
+      labelCell.append(link(detailUrl, "plain", r.label ? document.createTextNode(String(r.label)) : node("span", "nolabel", "— no label —")));
+      tr.append(
+        num,
+        node("td", "mono", new Date(r.timestamp * 1000).toISOString()),
+        labelCell,
+        node("td", "mono payload", short(r.payload, 20)),
+        node("td", "mono", short(r.hash, 24)),
+      );
+      return tr;
+    });
+    document.getElementById("body").replaceChildren(...rows);
   }
 
   document.getElementById("view-partner-btn").addEventListener("click", () => {
@@ -204,7 +241,7 @@
     view.forEach((r) => lines.push(`${r.index}\t${new Date(r.timestamp * 1000).toISOString()}\t${r.payload}\t${r.hash}`));
     const blob = new Blob([lines.join("\n")], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
-    resultEl.innerHTML = `${view.length} record(s). <a href="${url}" download="entropa-internal-export-${fromVal}-to-${toVal}.txt">Download →</a>`;
+    resultEl.replaceChildren(view.length + " record(s). ", download(url, "entropa-internal-export-" + fromVal + "-to-" + toVal + ".txt"));
   });
 
   document.getElementById("rotate-btn").addEventListener("click", async () => {
@@ -228,7 +265,7 @@
       const rawKey = data.raw_key;
       const blob = new Blob([`Entropa API key — ${slug}\n\n${rawKey}\n\nShown once. The previous key stopped working immediately.\n`], { type: "text/plain" });
       const url = URL.createObjectURL(blob);
-      resultEl.innerHTML = `<code class="mono">${esc(rawKey)}</code> &nbsp; <a href="${url}" download="entropa-${slug}-api-key.txt">Download →</a>`;
+      resultEl.replaceChildren(node("code", "mono", rawKey), " \u00a0 ", download(url, "entropa-" + slug + "-api-key.txt"));
     } catch (e) {
       resultEl.textContent = "Rotate failed — network error.";
     }

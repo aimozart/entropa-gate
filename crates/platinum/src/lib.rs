@@ -22,7 +22,9 @@ pub mod lease;
 pub mod lease_gcs;
 pub mod serve;
 mod witnesses;
-pub use witnesses::{kept_statements, sync_witnesses};
+pub use witnesses::{
+    ask_witnesses, kept_statements, plan_sync, sync_witnesses, write_back, SyncPlan, WitnessReply,
+};
 
 /// Result with a short, input-free error text.
 pub type Res<T> = Result<T, String>;
@@ -520,21 +522,28 @@ fn export_under(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Re
 /// Send the ledger's latest checkpoint to the witnesses named in WITNESS_URLS (best effort: a witness being down never
 /// blocks an export). It writes witness state into the ledger directory, so a server runs it under its writer.
 pub fn sync_witnesses_from_env(dir: &Path, sub: &str) -> Res<()> {
-    // read as raw bytes: a value that is not text is refused, never taken as "no witnesses"
-    let raw_urls = std::env::var_os("WITNESS_URLS");
-    if let Some(urls) = entropa_core::env_text::env_text("WITNESS_URLS", raw_urls.as_deref())? {
-        let list: Vec<String> = urls
-            .split(',')
-            .map(|u| u.trim().to_string())
-            .filter(|u| !u.is_empty())
-            .collect();
-        for r in sync_witnesses(dir, sub, &list) {
-            if let Err(e) = r {
-                eprintln!("witness sync ({sub}) failed: {e}");
-            }
+    for r in sync_witnesses(dir, sub, &witness_urls_from_env()?) {
+        if let Err(e) = r {
+            eprintln!("witness sync ({sub}) failed: {e}");
         }
     }
     Ok(())
+}
+
+/// The witnesses named in WITNESS_URLS (comma-separated; unset means none).
+pub fn witness_urls_from_env() -> Res<Vec<String>> {
+    // read as raw bytes: a value that is not text is refused, never taken as "no witnesses"
+    let raw_urls = std::env::var_os("WITNESS_URLS");
+    Ok(
+        match entropa_core::env_text::env_text("WITNESS_URLS", raw_urls.as_deref())? {
+            Some(urls) => urls
+                .split(',')
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty())
+                .collect(),
+            None => Vec::new(),
+        },
+    )
 }
 
 /// A copy of one ledger's files (never its lock), taken while the server's writer is held, so a long verification or
