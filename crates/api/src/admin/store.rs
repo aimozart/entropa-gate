@@ -43,25 +43,47 @@ pub(crate) async fn list_partners() -> Vec<PartnerRecord> {
     try_list_partners().await.unwrap_or_default()
 }
 
-/// Every partner in the registry; Err when the registry could not be read (no token, a network error, a non-success
-/// answer or one that is not a document list). With no GCP project configured, the registry is empty.
+/// Every partner in the registry, every page of it; Err when the registry could not be read (no token, a network error, a
+/// non-success answer or one that is not a document list, on any page). With no GCP project configured, the registry is
+/// empty.
 pub(crate) async fn try_list_partners() -> Result<Vec<PartnerRecord>, ()> {
     let Some(proj) = project() else {
         return Ok(Vec::new());
     };
     let client = reqwest::Client::new();
     let token = access_token(&client).await.ok_or(())?;
-    let url = format!("{}/{COLLECTION}", base_url(&proj));
-    let resp = client
-        .get(&url)
-        .bearer_auth(&token)
-        .send()
-        .await
-        .map_err(|_| ())?;
-    let status_ok = resp.status().is_success();
-    let value = resp.json::<Value>().await.map_err(|_| ())?;
-    crate::partner_directory::parse_partner_list(&value, status_ok)
+    let mut partners = Vec::new();
+    let mut page_token: Option<String> = None;
+    // every page: a partner left out would start with an empty tree
+    for _ in 0..MAX_PARTNER_PAGES {
+        let mut url = format!("{}/{COLLECTION}?pageSize=300", base_url(&proj));
+        if let Some(pt) = &page_token {
+            url.push_str(&format!("&pageToken={pt}"));
+        }
+        let resp = client
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|_| ())?;
+        let status_ok = resp.status().is_success();
+        let value = resp.json::<Value>().await.map_err(|_| ())?;
+        partners.extend(crate::partner_directory::parse_partner_list(
+            &value, status_ok,
+        )?);
+        page_token = value
+            .get("nextPageToken")
+            .and_then(|t| t.as_str())
+            .map(String::from);
+        if page_token.is_none() {
+            return Ok(partners);
+        }
+    }
+    Err(())
 }
+
+/// Pages of the partner registry read at most (300 partners a page).
+const MAX_PARTNER_PAGES: usize = 1000;
 
 pub(crate) async fn get_partner(slug: &str) -> Option<PartnerRecord> {
     let proj = project()?;

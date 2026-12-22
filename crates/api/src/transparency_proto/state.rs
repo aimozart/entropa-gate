@@ -223,21 +223,24 @@ impl ProtoState {
     }
 
     /// Resume from Firestore: for every partner in the existing Admin CRM registry
-    /// (`admin::store::list_partners` -- reusing infrastructure that already exists
+    /// (`admin::store::try_list_partners` -- reusing infrastructure that already exists
     /// and is proven, rather than a new Firestore listing query), load and replay
     /// their private tree's persisted records. A partner with no records yet simply
     /// gets no entry -- their tree is created lazily on first submission. See
     /// `transparency_persistence`'s own doc comment for the honest O(n)-per-partner
-    /// replay limitation this accepts for now.
+    /// replay limitation this accepts for now. Err, and the service does not start, when the registry or any partner's
+    /// records cannot be read whole: a tree resumed short would have its next record saved at a stored index.
     pub async fn resume(epoch: &str, signer: Probe) -> Result<Self, String> {
         let signer = Arc::new(signer);
-        let known_partners = crate::admin::store::list_partners().await;
+        let known_partners = crate::admin::store::try_list_partners()
+            .await
+            .map_err(|()| "the partner registry could not be read".to_string())?;
         let mut partners = HashMap::new();
         let mut total_records = 0usize;
         for partner in &known_partners {
             let records = transparency_persistence::load_all_records(epoch, &partner.slug)
                 .await
-                .unwrap_or_default();
+                .map_err(|e| format!("partner {}: {e}", partner.slug))?;
             if records.is_empty() {
                 continue;
             }

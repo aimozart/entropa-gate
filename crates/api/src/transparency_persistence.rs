@@ -64,21 +64,23 @@ pub async fn save_record(
     let client = reqwest::Client::new();
 
     const MAX_ATTEMPTS: u32 = 3;
+    let record_hex = hex::encode(record);
     for attempt in 1..=MAX_ATTEMPTS {
         let Some(token) = access_token(&client).await else {
             continue;
         };
-        let url = format!("{path}/{index}");
+        let doc_url = format!("{path}/{index}");
         let body = serde_json::json!({
             "fields": {
                 "index": { "integerValue": index.to_string() },
-                "record_hex": { "stringValue": hex::encode(record) },
+                "record_hex": { "stringValue": record_hex },
                 "submitted_at": { "integerValue": submitted_at.to_string() },
             }
         });
+        // create only: a record already stored at this index is never replaced
         match client
-            .patch(&url)
-            .bearer_auth(token)
+            .patch(format!("{doc_url}?currentDocument.exists=false"))
+            .bearer_auth(&token)
             .header("Content-Type", "application/json")
             .json(&body)
             .timeout(std::time::Duration::from_secs(10))
@@ -87,6 +89,21 @@ pub async fn save_record(
         {
             Ok(resp) if resp.status().is_success() => return true,
             Ok(resp) => {
+                // the write was refused: when the index already holds a record, it is ours (an earlier attempt landed and
+                // its answer was lost) or another one, which this append must never replace
+                match stored_at(&client, &token, &doc_url).await {
+                    Some(Some((hex, ts))) if hex == record_hex && ts == submitted_at => {
+                        return true
+                    }
+                    Some(Some(_)) => {
+                        eprintln!(
+                            "transparency_persistence: a different record is already stored at index {index}; \
+                             this append is refused and nothing is overwritten"
+                        );
+                        return false;
+                    }
+                    _ => {}
+                }
                 if attempt == MAX_ATTEMPTS {
                     eprintln!(
                         "transparency_persistence: save failed for record {index}: HTTP {} \
@@ -106,6 +123,41 @@ pub async fn save_record(
         }
     }
     false
+}
+
+/// The record stored at `doc_url` as (hex, time): `Some(None)` when there is none, `None` when it cannot be read.
+async fn stored_at(
+    client: &reqwest::Client,
+    token: &str,
+    doc_url: &str,
+) -> Option<Option<(String, u64)>> {
+    let resp = client
+        .get(doc_url)
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Some(None);
+    }
+    if !resp.status().is_success() {
+        return None;
+    }
+    let doc: Value = resp.json().await.ok()?;
+    let f = doc.get("fields")?;
+    let hex = f
+        .get("record_hex")?
+        .get("stringValue")?
+        .as_str()?
+        .to_string();
+    let ts = f
+        .get("submitted_at")
+        .and_then(|v| v.get("integerValue"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some(Some((hex, ts)))
 }
 
 /// A visible marker for a position whose real content was permanently lost
@@ -155,7 +207,8 @@ fn pad_gaps_with_tombstones(mut records: Vec<(usize, Vec<u8>, u64)>) -> Vec<(Vec
 /// sequence (a record that failed to persist and was never retried) is padded
 /// with a visible tombstone rather than silently shifting every later record's
 /// position -- see `pad_gaps_with_tombstones`. See this module's own doc
-/// comment for the honest O(n) limitation.
+/// comment for the honest O(n) limitation. Err when anything cannot be read (no token, a failed or non-success page, an
+/// answer that is not a document list, a stored record that does not read): a partial tree is never returned.
 pub async fn load_all_records(epoch: &str, partner: &str) -> Result<Vec<(Vec<u8>, u64)>, String> {
     let Some(project) = project() else {
         return Ok(Vec::new());
@@ -165,7 +218,7 @@ pub async fn load_all_records(epoch: &str, partner: &str) -> Result<Vec<(Vec<u8>
     };
     let client = reqwest::Client::new();
     let Some(token) = access_token(&client).await else {
-        return Ok(Vec::new());
+        return Err("no token to read the stored records".to_string());
     };
 
     let mut records = Vec::new();
@@ -190,33 +243,30 @@ pub async fn load_all_records(epoch: &str, partner: &str) -> Result<Vec<(Vec<u8>
             .await
         {
             Ok(resp) => resp,
-            Err(e) => {
-                eprintln!("transparency_persistence: load_all_records request failed: {e}");
-                break;
-            }
+            // a partial read is never taken as the whole tree: the next record would be saved over a stored one
+            Err(e) => return Err(format!("a page of stored records could not be read: {e}")),
         };
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            eprintln!(
-                "transparency_persistence: load_all_records got HTTP {status}: {body} -- \
-                 resuming with whatever was successfully loaded before this page, not silently \
-                 as a clean empty log"
-            );
-            break;
+            return Err(format!(
+                "a page of stored records could not be read: HTTP {}",
+                resp.status()
+            ));
         }
-        let value = match resp.json::<Value>().await {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("transparency_persistence: load_all_records bad JSON: {e}");
-                break;
-            }
-        };
-        if let Some(docs) = value.get("documents").and_then(|d| d.as_array()) {
+        let value = resp
+            .json::<Value>()
+            .await
+            .map_err(|e| format!("a page of stored records is not JSON: {e}"))?;
+        if value.get("error").is_some() {
+            return Err("a page of stored records is an error answer".to_string());
+        }
+        if let Some(docs) = value.get("documents") {
+            let docs = docs
+                .as_array()
+                .ok_or("a page of stored records is not a document list")?;
             for doc in docs {
-                if let Some(triple) = record_from_fields(doc) {
-                    records.push(triple);
-                }
+                let triple = record_from_fields(doc)
+                    .ok_or("a stored record does not read (index, content)")?;
+                records.push(triple);
             }
         }
         page_token = value
