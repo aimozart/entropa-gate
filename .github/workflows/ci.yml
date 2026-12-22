@@ -29,7 +29,9 @@ env:
   TRY_CONTRACT_CALLS: "2000"
   # the crash drills (f5 kills a writer at seeded moments, one child process per run); 1,000 by default
   CRASH_CASES: "100"
-  IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES H1_CASES DLP_CASES ENTROPA_REQUIRE_TOOLS AT_BATTERY_PER_CLASS INCREMENTAL_BIG_APPENDS HARDENING_CASES TRY_CONTRACT_CALLS CRASH_CASES"
+  # the model-based property tests of stateful parts (random operation sequences); 64 by default
+  STATE_CASES: "16"
+  IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES H1_CASES DLP_CASES ENTROPA_REQUIRE_TOOLS AT_BATTERY_PER_CLASS INCREMENTAL_BIG_APPENDS HARDENING_CASES TRY_CONTRACT_CALLS CRASH_CASES STATE_CASES"
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -116,6 +118,7 @@ jobs:
       INCREMENTAL_BIG_APPENDS: ""
       HARDENING_CASES: ""
       TRY_CONTRACT_CALLS: ""
+      STATE_CASES: ""
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: free disk (remove preinstalled toolchains no job uses)

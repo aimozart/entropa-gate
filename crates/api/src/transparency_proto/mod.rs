@@ -24,6 +24,8 @@ mod export;
 #[cfg(test)]
 mod export_lock_tests;
 mod handlers;
+#[cfg(test)]
+mod ingest_props;
 mod push;
 mod rate_tier;
 #[cfg(test)]
