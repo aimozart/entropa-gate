@@ -588,3 +588,72 @@ async fn body_in_time(
         }
     }
 }
+
+#[cfg(test)]
+mod state_text_props {
+    //! The stored-state reader: any text is read or refused with the one closed error, never a panic; a state and its time
+    //! survive the writer and the reader; and the only text read is the writer's own. PR-time cases are few; set WTP_CASES
+    //! for more.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use proptest::prelude::*;
+
+    fn cases() -> u32 {
+        std::env::var("WTP_CASES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10_000)
+    }
+
+    /// Text near the stored-state shape: numbers with signs and leading zeros, hex of every case and length, every kind
+    /// of whitespace, extra tokens, and arbitrary characters.
+    fn near_state() -> impl Strategy<Value = String> {
+        let token = prop_oneof![
+            "[+-]?[0-9]{1,22}",
+            "[0-9a-fA-F]{60,68}",
+            "[0-9a-f]{64}",
+            "[ \t\r\n\u{a0}]{0,3}",
+            any::<String>(),
+        ];
+        proptest::collection::vec(token, 0..6).prop_map(|t| t.join(" "))
+    }
+
+    fn state() -> impl Strategy<Value = (State, Option<u64>)> {
+        (
+            any::<usize>(),
+            any::<[u8; 32]>(),
+            proptest::option::of(any::<u64>()),
+        )
+            .prop_map(|(size, root, t)| (State { size, root }, t))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn wtp1_any_text_is_read_or_refused_with_the_closed_error(text in prop_oneof![near_state(), any::<String>()]) {
+            if let Err(e) = parse_state(&text) {
+                prop_assert_eq!(format!("{e:?}"), format!("{:?}", fail("corrupt state")));
+            }
+        }
+
+        #[test]
+        fn wtp2_a_state_and_its_time_survive_the_writer_and_the_reader((st, t) in state()) {
+            let back = parse_state(&state_text(&st, t)).unwrap();
+            prop_assert_eq!(back, (st, t));
+        }
+
+        #[test]
+        fn wtp3_the_only_text_read_is_the_writers_own(text in near_state()) {
+            if let Ok((st, t)) = parse_state(&text) {
+                // the writer's text, with or without its final newline
+                let canonical = state_text(&st, t);
+                prop_assert_eq!(
+                    text.strip_suffix('\n').unwrap_or(&text),
+                    canonical.strip_suffix('\n').unwrap_or(&canonical),
+                    "text read but not the writer's form: {:?}", text
+                );
+            }
+        }
+    }
+}
