@@ -1,0 +1,23 @@
+[package]
+name = "entropa-gate-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+entropa-core = { path = "../../core" }
+entropa-ledger = { path = "../../ledger" }
+entropa-nodecore = { path = "../../nodecore" }
+entropa-gate = { path = "..", features = ["issue"] }
+
+[workspace]
+
+[[bin]]
+name = "gate_inputs"
+path = "fuzz_targets/gate_inputs.rs"
+test = false
+doc = false
