@@ -64,7 +64,8 @@ fn doc_fields(d: &LoginCodeDoc) -> Value {
 }
 
 /// The failure times stored in a document: none when the field is missing (a document written before the field existed);
-/// `None` when it holds anything but comma-separated numbers (the document is then refused, never read as no failures).
+/// `None` when it holds anything but the writer's text (comma-separated numbers without leading zeros, at most
+/// [`MAX_FAILS_PER_DAY`]): the document is then refused, never read as no failures.
 fn parse_fail_times(f: &Value) -> Option<Vec<u64>> {
     let Some(v) = f.get("fail_times") else {
         return Some(Vec::new());
@@ -73,14 +74,19 @@ fn parse_fail_times(f: &Value) -> Option<Vec<u64>> {
     if text.is_empty() {
         return Some(Vec::new());
     }
-    text.split(',')
+    let times: Vec<u64> = text
+        .split(',')
         .map(|t| {
-            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+            // exactly as the writer writes a number: digits, no leading zero (but "0" itself)
+            let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+            if !digits || (t.len() > 1 && t.starts_with('0')) {
                 return None;
             }
             t.parse().ok()
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    // the writer never keeps more than MAX_FAILS_PER_DAY
+    (times.len() <= MAX_FAILS_PER_DAY).then_some(times)
 }
 
 fn optional_integer<T: std::str::FromStr + Default>(f: &Value, name: &str) -> T {
