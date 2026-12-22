@@ -461,27 +461,46 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
             })
             .unwrap_or(0)
     };
+    // the entry is written whole under a name no replay lists, then linked under its final name: a replay never sees it
+    // half written (an entry being written read as malformed would be set aside and the event lost)
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = out.join(format!(
+        ".writing-{}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    // owner-only whatever the umask, so a replay never refuses the node's own entry
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let written = o.open(&tmp).and_then(|mut f| {
+        #[cfg(test)]
+        outbox_hook::after_create();
+        f.write_all(pending.to_string().as_bytes())
+            .and_then(|()| f.sync_all())
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(fail());
+    }
     let mut next = highest(&out).max(highest(&out.join("done"))) + 1;
     for _ in 0..1000 {
         let p = out.join(format!("{next:08}.json"));
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        // owner-only whatever the umask, so a replay never refuses the node's own entry
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        match o.open(&p) {
-            Ok(mut f) => {
-                #[cfg(test)]
-                outbox_hook::after_create();
-                return f
-                    .write_all(pending.to_string().as_bytes())
-                    .and_then(|()| f.sync_all())
-                    .map_err(|_| fail());
+        // a link is made only where no entry exists yet
+        match std::fs::hard_link(&tmp, &p) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => next += 1,
-            Err(_) => return Err(fail()),
+            Err(_) => break,
         }
     }
+    let _ = std::fs::remove_file(&tmp);
     Err(fail())
 }
 
