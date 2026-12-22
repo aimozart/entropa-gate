@@ -17,6 +17,52 @@ pub struct RevocationsSeen {
     newest: std::sync::Mutex<BTreeMap<String, u64>>,
 }
 
+impl RevocationsSeen {
+    /// Take in a list from `key_id` issued at `issued_at`: refused (`RevocationStale`) when it is older than the newest one
+    /// already taken from that key (an equal time is taken), and refused (`RevocationInvalid`) when the record cannot be read
+    /// or would hold more than [`MAX_ISSUERS_SEEN`] keys. The one rule every holder of a record uses.
+    pub fn admit(&self, key_id: &str, issued_at: u64) -> Result<(), Deny> {
+        let bad = Deny::RevocationInvalid;
+        // a record that cannot be read (a holder panicked) refuses: fail closed
+        let Ok(mut newest) = self.newest.lock() else {
+            return Err(bad);
+        };
+        match newest.get(key_id) {
+            Some(&n) if issued_at < n => return Err(Deny::RevocationStale),
+            Some(_) => {}
+            None if newest.len() >= MAX_ISSUERS_SEEN => return Err(bad),
+            None => {}
+        }
+        newest.insert(key_id.to_string(), issued_at);
+        Ok(())
+    }
+
+    /// The newest issue time taken from each key, sorted by key (to keep the record outside the process).
+    pub fn newest(&self) -> Result<Vec<(String, u64)>, Deny> {
+        let newest = self.newest.lock().map_err(|_| Deny::RevocationInvalid)?;
+        Ok(newest.iter().map(|(k, t)| (k.clone(), *t)).collect())
+    }
+}
+
+/// The key id and issue time a revocation list names, read from its exact text (the canonical form, the closed shape, at
+/// most [`MAX_LIST_BYTES`]) without checking its signature or its age; `None` for anything else.
+pub fn revocation_list_stamp(bytes: &[u8]) -> Option<(String, u64)> {
+    if bytes.len() > MAX_LIST_BYTES {
+        return None;
+    }
+    let j = parse(bytes).ok()?;
+    if write(&j) != bytes
+        || !j.has_exactly(&["entries", "issued_at", "key_id", "kind", "sig", "v"])
+        || j.get("v").and_then(Json::as_u64) != Some(1)
+        || j.get("kind").and_then(Json::as_str) != Some("revocations")
+    {
+        return None;
+    }
+    let kid = j.get("key_id").and_then(Json::as_str)?;
+    let issued_at = j.get("issued_at").and_then(Json::as_u64)?;
+    Some((kid.to_string(), issued_at))
+}
+
 /// Largest revocation list accepted (bytes).
 pub const MAX_LIST_BYTES: usize = 64 * 1024;
 
@@ -154,17 +200,7 @@ pub(crate) fn read_revocations(
         return Err(Deny::RevocationStale);
     }
     if let Some(seen) = seen {
-        // a record that cannot be read (a holder panicked) refuses: fail closed
-        let Ok(mut newest) = seen.newest.lock() else {
-            return Err(bad);
-        };
-        match newest.get(kid) {
-            Some(&n) if issued_at < n => return Err(Deny::RevocationStale),
-            Some(_) => {}
-            None if newest.len() >= MAX_ISSUERS_SEEN => return Err(bad),
-            None => {}
-        }
-        newest.insert(kid.to_string(), issued_at);
+        seen.admit(kid, issued_at)?;
     }
     Ok(entries.into_iter().map(|e| e.0).collect())
 }
