@@ -178,26 +178,38 @@ pub(crate) fn state_text(new: &State, log_timestamp: Option<u64>) -> String {
     }
 }
 
-/// Read a stored state; a state written before timestamps were kept has none (`None`).
+/// Read a stored state: exactly the text [`state_text`] writes (`<size> <64 lowercase hex>` and, since checkpoint
+/// timestamps are kept, ` <time>`; numbers without leading zeros), with or without its final newline. A state written
+/// before timestamps were kept has none (`None`). Any other text is a corrupt state (fail closed).
 pub(crate) fn parse_state(text: &str) -> Result<(State, Option<u64>), StoreError> {
-    let mut it = text.split_whitespace();
-    let size: usize = it
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| fail("corrupt state"))?;
-    let root_hex = it.next().ok_or_else(|| fail("corrupt state"))?;
-    let mut root = [0u8; 32];
-    let raw = hex::decode(root_hex).map_err(|_| fail("corrupt state"))?;
-    if raw.len() != 32 {
-        return Err(fail("corrupt state"));
-    }
-    root.copy_from_slice(&raw);
-    let ts = match it.next() {
-        None => None,
-        Some(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => {
-            Some(t.parse::<u64>().map_err(|_| fail("corrupt state"))?)
+    let corrupt = || fail("corrupt state");
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let parts: Vec<&str> = body.split(' ').collect();
+    let number = |t: &str| -> Option<u64> {
+        let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        if !digits || (t.len() > 1 && t.starts_with('0')) {
+            return None;
         }
-        Some(_) => return Err(fail("corrupt state")),
+        t.parse().ok()
+    };
+    let (size_t, root_t, time_t) = match parts.as_slice() {
+        [s, r] => (*s, *r, None),
+        [s, r, t] => (*s, *r, Some(*t)),
+        _ => return Err(corrupt()),
+    };
+    let size = usize::try_from(number(size_t).ok_or_else(corrupt)?).map_err(|_| corrupt())?;
+    if root_t.len() != 64
+        || !root_t
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(corrupt());
+    }
+    let mut root = [0u8; 32];
+    hex::decode_to_slice(root_t, &mut root).map_err(|_| corrupt())?;
+    let ts = match time_t {
+        None => None,
+        Some(t) => Some(number(t).ok_or_else(corrupt)?),
     };
     Ok((State { size, root }, ts))
 }
