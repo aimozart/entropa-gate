@@ -337,6 +337,7 @@ fn not_found(index: usize) -> axum::response::Response {
 /// Build the router — genuinely new endpoints for the new architecture, not a shim
 /// preserving old `proposer_id`/`beacon` fields that don't mean anything here.
 pub fn router(state: ProtoState) -> Router {
+    // these reads need no key or session: anyone who names a partner's slug reads its records, times and count
     let public_read = Router::new()
         .route("/api/tx", post(submit_tx))
         .route("/api/receipt/{partner}/{index}", get(get_receipt))

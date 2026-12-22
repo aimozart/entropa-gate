@@ -17,8 +17,9 @@ pub(super) fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// One customer's private tree: their own log, their own latest checkpoint. Never
-/// exposed to, or provable against, any other customer's data.
+/// One customer's own tree: their own log, their own latest checkpoint, never mixed
+/// with or provable against another customer's records. Not secret: the read
+/// endpoints serve it to anyone who names the partner's slug.
 pub(super) struct PartnerLog {
     pub(super) log: TransparencyLog,
     pub(super) latest_checkpoint: Option<Checkpoint>,

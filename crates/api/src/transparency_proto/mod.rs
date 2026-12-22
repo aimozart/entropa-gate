@@ -11,6 +11,10 @@
 //! partner's tree can never invalidate another partner's already-issued receipts,
 //! since the trees were never shared to begin with (the problem that made deleting
 //! from a single shared log structurally impossible).
+//!
+//! Separate is not secret: the read endpoints (`/api/chain/{partner}`, `/api/receipt/{partner}/{index}`,
+//! `/block/{partner}/{index}`) need no key or session, so anyone who knows or guesses a partner's slug can read that
+//! partner's records (payload hashes and labels), their submission times and how many there are.
 
 mod export;
 mod handlers;
