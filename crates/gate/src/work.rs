@@ -1218,3 +1218,39 @@ mod outbox_hook_tests {
         assert_eq!(ran.get(), 1);
     }
 }
+
+/// An outbox entry another command can replay is never one still being written: a replay that runs while an entry is
+/// queued must not find it empty, set it aside as malformed, and lose the event.
+#[cfg(test)]
+mod outbox_atomic_tests {
+    use super::*;
+
+    #[test]
+    fn ob1_a_replay_while_an_entry_is_being_written_never_sets_it_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().to_path_buf();
+        let d2 = dir.clone();
+        outbox_hook::set(Some(Box::new(move || {
+            let _ = replay_outbox(&d2, 0);
+        })));
+        let pending = serde_json::json!({"x": 1});
+        queue(&dir, &pending).unwrap();
+        outbox_hook::set(None);
+        let stuck: Vec<_> = std::fs::read_dir(dir.join("outbox/stuck"))
+            .map(|it| it.filter_map(Result::ok).map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(
+            stuck.is_empty(),
+            "the entry was set aside while it was written: {stuck:?}"
+        );
+        let queued: Vec<String> = pending_files(&dir)
+            .iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .collect();
+        assert_eq!(
+            queued,
+            vec![pending.to_string()],
+            "the queued entry is not in the outbox whole"
+        );
+    }
+}
