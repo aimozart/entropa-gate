@@ -16,6 +16,8 @@ mod export;
 mod handlers;
 mod push;
 mod rate_tier;
+#[cfg(test)]
+mod resume_safety_tests;
 mod state;
 
 pub use handlers::router;
