@@ -147,11 +147,6 @@ impl IncrementalLedger {
             }
         };
         let (rec_text, cp_text) = (read("records.log")?, read("checkpoints.log")?);
-        let mut tlog = TransparencyLog::new();
-        for line in rec_text.lines() {
-            let bytes = hex::decode(line).map_err(|_| "a record line is not hex".to_string())?;
-            tlog.append(&bytes);
-        }
         let last: Option<Checkpoint> = match cp_text.lines().last() {
             Some(l) => Some(
                 serde_json::from_str(l)
@@ -160,8 +155,31 @@ impl IncrementalLedger {
             None => None,
         };
         let covered = last.as_ref().map_or(0, |c| c.size);
+        // the last checkpoint must sign exactly the records it covers, with this writer's key: an edit to the records, a
+        // checkpoint by another key or a damaged signature is refused here, before anything is signed over it
+        let mut tlog = TransparencyLog::new();
+        let mut root_at_covered = None;
+        for line in rec_text.lines() {
+            let bytes = hex::decode(line).map_err(|_| "a record line is not hex".to_string())?;
+            tlog.append(&bytes);
+            if tlog.len() == covered {
+                root_at_covered = tlog.root();
+            }
+        }
         if covered > tlog.len() {
             return Err("the last checkpoint covers more records than exist".into());
+        }
+        if let Some(cp) = &last {
+            if covered > 0 && root_at_covered != Some(cp.root) {
+                return Err(
+                    "the last checkpoint does not match the records it covers: a person must look at it".into(),
+                );
+            }
+            if !cp.verify_signature(&self.signer.pubkey_hex()) {
+                return Err(
+                    "the last checkpoint is not signed by this writer's key: a person must look at it".into(),
+                );
+            }
         }
         let (rec_len, mut cp_len) = self.lens();
         let repaired = tlog.len() > covered;
@@ -203,7 +221,7 @@ impl IncrementalLedger {
     /// Make a ledger that a kill left with a record but no checkpoint verifiable again, WITHOUT appending anything: signs and appends a checkpoint over the current tree. `Ok(true)` when it repaired.
     pub fn repair(&self) -> Result<bool, String> {
         let _lock = self.lock()?;
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.cached_state();
         let (st, repaired) = self.rebuild()?;
         *guard = Some(st);
         Ok(repaired)
@@ -212,17 +230,14 @@ impl IncrementalLedger {
     /// Sign and append one event (record line, then checkpoint line). Returns the index of the record.
     pub fn append_event(&self, fields: &EventFields) -> Result<usize, String> {
         let _lock = self.lock()?;
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.cached_state();
         let now_lens = self.lens();
-        let fresh = match guard.as_ref() {
-            Some(s) => (s.rec_len, s.cp_len) == now_lens,
-            None => false,
+        // the cached state is taken out for the whole append and put back only after both lines are written: any early return
+        // or panic on the way leaves no cache, and the next append rebuilds it from the files
+        let mut st = match guard.take() {
+            Some(s) if (s.rec_len, s.cp_len) == now_lens => s,
+            _ => self.rebuild()?.0,
         };
-        if !fresh {
-            *guard = None;
-            *guard = Some(self.rebuild()?.0);
-        }
-        let st = guard.as_mut().ok_or("no state")?;
         let signed =
             sign_event(&Dyn(self.signer.as_ref()), fields).map_err(|e| format!("{e:?}"))?;
         let payload = encode_event(&signed).map_err(|e| format!("{e:?}"))?;
@@ -230,45 +245,42 @@ impl IncrementalLedger {
             .map_err(|_| "record too large".to_string())?;
         // sign the new checkpoint BEFORE anything is written; a failure leaves the files untouched and the in-memory tree is dropped
         let index = st.tlog.append(&record);
-        let cp = match st
+        let cp = st
             .tlog
             .checkpoint_with(&Dyn(self.signer.as_ref()), fields.ts)
-        {
-            Ok(cp) => cp,
-            Err(e) => {
-                *guard = None;
-                return Err(e.to_string());
-            }
-        };
+            .map_err(|e| e.to_string())?;
         let cp_line =
             serde_json::to_string(&cp).map_err(|_| "checkpoint not encodable".to_string())?;
         // checked BEFORE the record is written: a checkpoint the reader would refuse leaves the files untouched
-        if let Err(e) = entropa_ledger::check_checkpoint_line(&cp_line) {
-            *guard = None;
-            return Err(format!("{e:?}"));
-        }
-        if let Err(e) = self.write_line("records.log", &hex::encode(&record)) {
-            *guard = None;
-            return Err(e);
-        }
+        entropa_ledger::check_checkpoint_line(&cp_line).map_err(|e| format!("{e:?}"))?;
+        self.write_line("records.log", &hex::encode(&record))?;
         match self.failpoint {
             Some(Failpoint::AfterRecord) => {
-                *guard = None;
                 return Err("failpoint: after the record line".into());
             }
             Some(Failpoint::AbortAfterRecord) => std::process::abort(),
             None => {}
         }
-        if let Err(e) = self.write_line("checkpoints.log", &cp_line) {
-            *guard = None;
-            return Err(e);
-        }
+        self.write_line("checkpoints.log", &cp_line)?;
         let (rl, cl) = self.lens();
-        if let Some(s) = guard.as_mut() {
-            s.rec_len = rl;
-            s.cp_len = cl;
-        }
+        st.rec_len = rl;
+        st.cp_len = cl;
+        *guard = Some(st);
         Ok(index)
+    }
+
+    /// The cached state, locked. A lock poisoned by a panic in an earlier append is recovered with NO cache (the state it held
+    /// may be half updated): the next append rebuilds it from the files.
+    fn cached_state(&self) -> std::sync::MutexGuard<'_, Option<State>> {
+        match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                let mut g = poisoned.into_inner();
+                *g = None;
+                self.state.clear_poison();
+                g
+            }
+        }
     }
 
     /// The number of records in the ledger on disk.

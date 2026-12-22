@@ -46,12 +46,102 @@ where
     login_request_answer()
 }
 
+/// Login requests whose background work may run at once.
+pub(crate) const MAX_BACKGROUND: usize = 64;
+
+/// The one answer to a refused login request or check (too many at once, or too many from one client); names no account.
+fn slow_down() -> axum::response::Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({"error": "slow down"})),
+    )
+        .into_response()
+}
+
+/// [`answer_then_run`], unless [`MAX_BACKGROUND`] login requests' work is still running: then nothing is started and the
+/// answer is 429.
+async fn answer_then_run_bounded<F>(work: F) -> axum::response::Response
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    static SLOTS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    let slots =
+        SLOTS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_BACKGROUND)));
+    let Ok(slot) = slots.clone().try_acquire_owned() else {
+        return slow_down();
+    };
+    answer_then_run(async move {
+        work.await;
+        drop(slot);
+    })
+    .await
+    .into_response()
+}
+
+/// Requests to each login route one client may make in a window.
+pub(crate) const LOGIN_ROUTE_MAX: u32 = 10;
+/// The window of [`LOGIN_ROUTE_MAX`], in seconds.
+pub(crate) const LOGIN_ROUTE_WINDOW_SECS: u64 = 60;
+
+/// Counts the request against `limiter` under the client's key (as the admin panel keys clients) and answers 429 once the
+/// client is past [`LOGIN_ROUTE_MAX`] in the window.
+async fn limited(
+    limiter: &crate::LoginLimiter,
+    headers: &HeaderMap,
+    conn: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    request: Request,
+    next: Next,
+) -> axum::response::Response {
+    let key = crate::admin::limit::client_of(headers, conn.map(|c| c.0 .0));
+    let now = now_secs();
+    if !limiter.allowed(&key, now) {
+        return slow_down();
+    }
+    limiter.failed(&key, now);
+    next.run(request).await
+}
+
+fn route_limiter(
+    cell: &'static std::sync::OnceLock<crate::LoginLimiter>,
+) -> &'static crate::LoginLimiter {
+    cell.get_or_init(|| {
+        crate::LoginLimiter::new(
+            LOGIN_ROUTE_MAX,
+            LOGIN_ROUTE_WINDOW_SECS,
+            crate::admin::limit::ADMIN_MAX_TRACKED,
+        )
+    })
+}
+
+/// The per-client limit of `POST /api/dashboard/login/request`.
+pub(crate) async fn limit_login_request(
+    headers: HeaderMap,
+    conn: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    request: Request,
+    next: Next,
+) -> axum::response::Response {
+    static L: std::sync::OnceLock<crate::LoginLimiter> = std::sync::OnceLock::new();
+    limited(route_limiter(&L), &headers, conn, request, next).await
+}
+
+/// The per-client limit of `POST /api/dashboard/login/verify`.
+pub(crate) async fn limit_login_verify(
+    headers: HeaderMap,
+    conn: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    request: Request,
+    next: Next,
+) -> axum::response::Response {
+    static L: std::sync::OnceLock<crate::LoginLimiter> = std::sync::OnceLock::new();
+    limited(route_limiter(&L), &headers, conn, request, next).await
+}
+
 /// `POST /api/dashboard/login/request` -- always returns the same response, at once, whether or not the email belongs to
 /// a real customer: the account lookup, the code save and the email run after the answer, so neither the body nor the
 /// timing can be used to enumerate registered customers.
 pub(crate) async fn login_request(Json(body): Json<LoginRequestBody>) -> impl IntoResponse {
     let email = body.email.trim().to_string();
-    answer_then_run(async move {
+    answer_then_run_bounded(async move {
         let Some(partner) = crate::admin::store::find_partner_by_email(&email).await else {
             return;
         };
@@ -212,6 +302,16 @@ mod login_timing_tests {
             .await
             .expect("the work ran")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn t4_at_most_64_login_requests_work_at_once_and_the_next_is_answered_429() {
+        for i in 0..MAX_BACKGROUND {
+            let r = answer_then_run_bounded(std::future::pending::<()>()).await;
+            assert_eq!(r.status(), StatusCode::OK, "request {i}");
+        }
+        let r = answer_then_run_bounded(std::future::pending::<()>()).await;
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]

@@ -29,6 +29,7 @@ time = { version = "0.3", features = ["macros"] }
 
 [dev-dependencies]
 insta = { version = "1", features = ["json", "redactions"] }
+proptest = "1"
 
 # api is the legacy service layer: only the safety lints apply for now; the strict
 # library lints (docs, unwrap/expect/panic) are tracked in docs/AUDIT-STANDARDS.md.
