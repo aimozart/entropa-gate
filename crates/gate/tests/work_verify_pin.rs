@@ -193,11 +193,8 @@ fn wp2_the_right_pin_is_named_in_the_verdict() {
 #[test]
 fn wp3_another_key_is_refused_before_anything_is_verified() {
     let (n, fp) = recorded();
-    let other = if fp.starts_with('0') {
-        format!("1{}", &fp[1..])
-    } else {
-        format!("0{}", &fp[1..])
-    };
+    let first = if fp.as_bytes()[0] == b'0' { '1' } else { '0' };
+    let other = format!("{first}{}", &fp[1..]);
     let (code, out, err) = gate(
         &["work", "verify", "--dir", &n.dir, "--log-key", &other],
         "",

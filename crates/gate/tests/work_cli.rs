@@ -173,7 +173,13 @@ fn c1_record_reads_one_request_on_stdin_and_prints_the_receipt_then_verify_count
     let (code, out, _) = verify(&n.dir);
     assert_eq!(code, 0);
     assert!(out.starts_with("OK records=1 "), "{out}");
-    assert!(out.trim_end().ends_with(&format!("root={root}")), "{out}");
+    assert!(
+        out.lines()
+            .next()
+            .unwrap_or("")
+            .ends_with(&format!("root={root}")),
+        "{out}"
+    );
 }
 
 // Unix only: makes a node key, and key files are refused off Unix
