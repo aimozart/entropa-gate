@@ -565,37 +565,57 @@ impl Drop for Snapshot {
     }
 }
 
-/// Copy the files of the ledger `dir/sub` (not its lock file) into a fresh private directory.
+/// Copy the files of the ledger `dir/sub` (not its lock file) into a fresh private directory under the system temp directory,
+/// named with 128 random bits.
 pub fn snapshot(dir: &Path, sub: &str) -> Res<Snapshot> {
-    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let root = std::env::temp_dir().join(format!(
-        "entropa-platinum-snapshot-{}-{}-{n}",
-        std::process::id(),
-        now()
-    ));
+    let mut id = [0u8; 16];
+    getrandom::getrandom(&mut id).map_err(|_| "cannot take a snapshot".to_string())?;
+    let root = std::env::temp_dir().join(format!("entropa-platinum-snapshot-{}", hex::encode(id)));
     snapshot_at(dir, sub, &root)
 }
 
-/// Like [`snapshot`], into the copy directory `root` (which [`snapshot`] chooses; tests name it).
+/// Create one directory that must not exist yet (an existing directory or a link there is refused), owner-only on Unix.
+fn new_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(path)
+}
+
+/// Copy one file into a new file that must not exist yet, owner-only on Unix.
+fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut out = o.open(to)?;
+    let mut src = std::fs::File::open(from)?;
+    std::io::copy(&mut src, &mut out)?;
+    Ok(())
+}
+
+/// Like [`snapshot`], into the copy directory `root` (which [`snapshot`] chooses; tests name it). `root` must not exist: an
+/// existing directory or a link there is refused and left alone. The copy is private to the user (Unix) and removed when the
+/// [`Snapshot`] is dropped, also when the copy fails part way.
 #[doc(hidden)]
 pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
+    new_private_dir(root).map_err(|_| "cannot take a snapshot".to_string())?;
+    // only now is the directory ours to remove
     let snap = Snapshot {
         root: root.to_path_buf(),
     };
     let from = dir.join(sub);
     if !from.is_dir() {
-        std::fs::create_dir_all(snap.dir()).map_err(|_| "cannot take a snapshot".to_string())?;
         return Ok(snap);
     }
     let to = snap.dir().join(sub);
-    std::fs::create_dir_all(&to).map_err(|_| "cannot take a snapshot".to_string())?;
+    new_private_dir(&to).map_err(|_| "cannot take a snapshot".to_string())?;
     for entry in std::fs::read_dir(&from).map_err(|_| "cannot take a snapshot".to_string())? {
         let entry = entry.map_err(|_| "cannot take a snapshot".to_string())?;
         let name = entry.file_name();
         let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
         if is_file && name != ".lock" {
-            std::fs::copy(entry.path(), to.join(&name))
+            copy_private(&entry.path(), &to.join(&name))
                 .map_err(|_| "cannot take a snapshot".to_string())?;
         }
     }
