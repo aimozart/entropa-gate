@@ -471,6 +471,8 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         match o.open(&p) {
             Ok(mut f) => {
+                #[cfg(test)]
+                outbox_hook::after_create();
                 return f
                     .write_all(pending.to_string().as_bytes())
                     .and_then(|()| f.sync_all())
@@ -586,6 +588,28 @@ fn read_capped(f: std::fs::File, cap: Option<u64>) -> std::io::Result<Vec<u8>> {
         }
     }
     Ok(b)
+}
+
+/// Test builds only: a point in [`queue`] after an outbox entry exists and before it is written, where a test can run
+/// something (another command's replay, say). Not compiled outside `cargo test`.
+#[cfg(test)]
+pub(crate) mod outbox_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static AFTER_CREATE: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(f: Option<Box<dyn FnMut()>>) {
+        AFTER_CREATE.with(|c| *c.borrow_mut() = f);
+    }
+
+    pub(crate) fn after_create() {
+        let f = AFTER_CREATE.with(|c| c.borrow_mut().take());
+        if let Some(mut f) = f {
+            f();
+        }
+    }
 }
 
 fn pending_files(dir: &Path) -> Vec<PathBuf> {
@@ -1176,5 +1200,21 @@ mod read_owned_file_tests {
         assert!(read_owned_file(&d, &link, None, || {}).is_err());
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o620)).unwrap();
         assert!(read_owned_file(&d, &f, None, || {}).is_err());
+    }
+}
+
+#[cfg(test)]
+mod outbox_hook_tests {
+    use super::*;
+
+    #[test]
+    fn the_hook_runs_once_inside_queue() {
+        let t = tempfile::tempdir().unwrap();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+        let r = ran.clone();
+        outbox_hook::set(Some(Box::new(move || r.set(r.get() + 1))));
+        queue(t.path(), &serde_json::json!({"x": 1})).unwrap();
+        queue(t.path(), &serde_json::json!({"x": 2})).unwrap();
+        assert_eq!(ran.get(), 1);
     }
 }
