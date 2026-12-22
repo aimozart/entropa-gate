@@ -398,3 +398,47 @@ fn i12_the_writer_lock_is_waited_for_and_given_up_on_at_the_timeout() {
         assert_eq!(w2.append_event(&fields(0, &kid)).unwrap(), 0);
     });
 }
+
+/// A signer that panics once, on its `panic_at`-th call (counted from 1); every other call signs.
+struct PanicsOnce {
+    p: Probe,
+    calls: std::sync::atomic::AtomicU32,
+    panic_at: u32,
+}
+impl entropa_core::CheckpointSigner for PanicsOnce {
+    fn algorithm(&self) -> &'static str {
+        self.p.algorithm()
+    }
+    fn pubkey_hex(&self) -> String {
+        self.p.pubkey_hex()
+    }
+    fn try_sign_hex(&self, m: &[u8]) -> Result<String, entropa_core::SignError> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        assert!(n != self.panic_at, "signer panics on call {n}");
+        self.p.try_sign_hex(m)
+    }
+}
+
+#[test]
+fn sp1_a_signer_panic_after_the_leaf_is_counted_leaves_the_next_append_verifiable() {
+    let d = dir("sp1");
+    let kid = key_id(&seed_probe("sp1"));
+    // each append signs twice (the event, then the checkpoint): call 4 is the 2nd append's checkpoint, after its leaf is counted
+    let w = IncrementalLedger::new(
+        d.clone(),
+        Box::new(PanicsOnce {
+            p: seed_probe("sp1"),
+            calls: std::sync::atomic::AtomicU32::new(0),
+            panic_at: 4,
+        }),
+    );
+    assert_eq!(w.append_event(&fields(0, &kid)).unwrap(), 0);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        w.append_event(&fields(1, &kid))
+    }));
+    assert!(caught.is_err(), "the signer did not panic where expected");
+    assert_eq!(verify(&d, "sp1"), 1, "the panicked append wrote something");
+    // the writer goes on: the next append is record 1 and the ledger verifies
+    assert_eq!(w.append_event(&fields(2, &kid)).unwrap(), 1);
+    assert_eq!(verify(&d, "sp1"), 2);
+}
