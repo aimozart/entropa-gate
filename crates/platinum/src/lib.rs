@@ -622,12 +622,19 @@ pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
     Ok(snap)
 }
 
-/// The export bundle of the ledger `dir/sub` (already verified as `verified`), without the witness sync.
+/// The export bundle of the ledger `dir/sub` (already verified as `verified`), without the witness sync. It only reads:
+/// the ledger is opened read-only (no writer lock, so it works while a writer holds the store; a last line cut off by a
+/// crash is refused, not repaired) and the kept witness statements are read; nothing is written.
 pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
     let pubkey = pubkey_hex.to_string();
-    let store = FileStore::open(&dir.join(sub)).map_err(|e| format!("{e:?}"))?;
+    let store = if dir.join(sub).is_dir() {
+        Some(FileStore::open_read_only(&dir.join(sub)).map_err(|e| format!("{e:?}"))?)
+    } else {
+        None
+    };
     let mut records = Vec::new();
-    for i in 0..store.len() {
+    for i in 0..store.as_ref().map_or(0, LedgerStore::len) {
+        let store = store.as_ref().ok_or("missing record")?;
         let rec = store.record(i).ok_or("missing record")?;
         let (payload, _) = decode_record(&rec).map_err(|_| format!("record {i}: undecodable"))?;
         let ev = decode_event(&payload).map_err(|_| format!("record {i}: undecodable event"))?;
@@ -656,7 +663,9 @@ pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -
         records.push(r);
     }
     let checkpoints: Vec<Value> = store
-        .checkpoints()
+        .as_ref()
+        .map(LedgerStore::checkpoints)
+        .unwrap_or_default()
         .iter()
         .map(|c| {
             json!({"size": c.size, "root": hex::encode(c.root), "timestamp": c.timestamp,
