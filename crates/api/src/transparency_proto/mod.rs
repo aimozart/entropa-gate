@@ -17,6 +17,8 @@
 //! partner's records (payload hashes and labels), their submission times and how many there are.
 
 mod export;
+#[cfg(test)]
+mod export_lock_tests;
 mod handlers;
 mod push;
 mod rate_tier;

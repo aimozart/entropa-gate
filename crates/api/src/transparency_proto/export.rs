@@ -13,6 +13,7 @@ use entropa_core::transparency_log::{decode_record_or_marker, Receipt};
 use super::state::ProtoState;
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Default))]
 pub(super) struct ExportQuery {
     /// Real unix-second bounds on each record's own submission timestamp, both
     /// inclusive. `None` means unbounded on that side -- omitting both keeps the
@@ -84,6 +85,8 @@ pub(super) async fn full_export(
         .filter_map(|(receipt, &i)| {
             let receipt = receipt?;
             let submitted_at = entry.submitted_at.get(i).copied()?;
+            #[cfg(test)]
+            export_hook::building();
             Some(export_record_json(&receipt, submitted_at))
         })
         .collect();
@@ -100,6 +103,28 @@ pub(super) async fn full_export(
         "records": records,
     }))
     .into_response()
+}
+
+/// A test-only point where each exported record's JSON is built.
+#[cfg(test)]
+pub(super) mod export_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BUILDING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::transparency_proto) fn set(f: Option<Box<dyn FnMut()>>) {
+        BUILDING.with(|h| *h.borrow_mut() = f);
+    }
+
+    pub(super) fn building() {
+        BUILDING.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
+    }
 }
 
 #[cfg(test)]
