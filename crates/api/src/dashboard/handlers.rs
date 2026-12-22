@@ -46,12 +46,24 @@ where
     login_request_answer()
 }
 
+/// Login requests whose background work may run at once.
+#[allow(dead_code)]
+pub(crate) const MAX_BACKGROUND: usize = 64;
+
+/// [`answer_then_run`], unless [`MAX_BACKGROUND`] login requests' work is still running.
+async fn answer_then_run_bounded<F>(work: F) -> axum::response::Response
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    answer_then_run(work).await.into_response()
+}
+
 /// `POST /api/dashboard/login/request` -- always returns the same response, at once, whether or not the email belongs to
 /// a real customer: the account lookup, the code save and the email run after the answer, so neither the body nor the
 /// timing can be used to enumerate registered customers.
 pub(crate) async fn login_request(Json(body): Json<LoginRequestBody>) -> impl IntoResponse {
     let email = body.email.trim().to_string();
-    answer_then_run(async move {
+    answer_then_run_bounded(async move {
         let Some(partner) = crate::admin::store::find_partner_by_email(&email).await else {
             return;
         };

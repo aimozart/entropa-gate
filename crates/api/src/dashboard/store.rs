@@ -31,6 +31,9 @@ pub(crate) struct LoginCodeDoc {
     /// New codes issued for this email since `window_start_secs`.
     issued_in_window: u32,
     window_start_secs: u64,
+    /// The times of this email's failed guesses within the last [`FAIL_WINDOW_SECS`], oldest first.
+    #[allow(dead_code)]
+    fail_times: Vec<u64>,
 }
 
 impl LoginCodeDoc {
@@ -80,6 +83,7 @@ fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
         attempts: optional_integer(f, "attempts"),
         issued_in_window: optional_integer(f, "issued_in_window"),
         window_start_secs: optional_integer(f, "window_start"),
+        fail_times: Vec::new(),
     })
 }
 
@@ -91,6 +95,14 @@ const MAX_ATTEMPTS: u32 = 5;
 /// New login codes per email per hour; with [`MAX_ATTEMPTS`], this bounds guesses per email per hour.
 pub(crate) const MAX_CODES_PER_HOUR: u32 = 3;
 const CODE_WINDOW_SECS: u64 = 3600;
+
+/// Failed guesses per email in any [`FAIL_WINDOW_SECS`]; past it, every guess for that email is refused until the oldest
+/// failure leaves the window.
+#[allow(dead_code)]
+pub(crate) const MAX_FAILS_PER_DAY: usize = 10;
+/// The window of [`MAX_FAILS_PER_DAY`], in seconds.
+#[allow(dead_code)]
+pub(crate) const FAIL_WINDOW_SECS: u64 = 24 * 3600;
 
 /// How many times a check or an issue re-reads after losing a race to another writer before it refuses.
 const MAX_RACE_RETRIES: usize = 8;
@@ -142,6 +154,7 @@ pub(crate) async fn issue_login_code<D: CodeDocs>(
             attempts: 0,
             issued_in_window: issued + 1,
             window_start_secs: window_start,
+            fail_times: Vec::new(),
         };
         if docs.put_if(&id, &doc, version).await {
             return true;
