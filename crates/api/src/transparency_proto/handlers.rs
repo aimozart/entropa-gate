@@ -56,11 +56,29 @@ async fn submit_tx(
             .into_response();
     }
 
+    // an optional Idempotency-Key: a repeat with the same key is not recorded again and is answered with the first index
+    let id = match headers.get("idempotency-key") {
+        None => None,
+        Some(v) => match v.to_str() {
+            Ok(k)
+                if (1..=200).contains(&k.len()) && k.bytes().all(|b| (0x20..0x7f).contains(&b)) =>
+            {
+                Some(format!("h:{k}"))
+            }
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "Idempotency-Key must be 1 to 200 printable ASCII characters",
+                )
+                    .into_response()
+            }
+        },
+    };
     let record = match encode_record(&req.payload, req.label.as_deref()) {
         Ok(record) => record,
         Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
-    match state.ingest_checked(&partner, &record).await {
+    match state.ingest_once(&partner, &record, id.as_deref()).await {
         Ok(index) => Json(serde_json::json!({ "index": index })).into_response(),
         Err(r @ super::state::Refused::Busy) => {
             (StatusCode::SERVICE_UNAVAILABLE, r.text()).into_response()

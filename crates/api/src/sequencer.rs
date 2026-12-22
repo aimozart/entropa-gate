@@ -21,6 +21,8 @@ pub async fn drain_and_process<S: Subscriber>(
     let messages = subscriber.pull(max_messages).await?;
     let mut ack_ids = Vec::new();
     let mut succeeded_count = 0;
+    // partners whose save failed in this batch: their later messages are left for redelivery unprocessed, in order
+    let mut waiting: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for message in messages {
         let (partner, record) = match decode_queued(&message.data) {
@@ -31,7 +33,11 @@ pub async fn drain_and_process<S: Subscriber>(
                 continue;
             }
         };
-        match state.ingest_queued(&partner, &record).await {
+        if waiting.contains(&partner) {
+            continue;
+        }
+        let id = message.message_id.as_ref().map(|m| format!("q:{m}"));
+        match state.ingest_queued(&partner, &record, id.as_deref()).await {
             Ok(_) => {
                 ack_ids.push(message.ack_id);
                 succeeded_count += 1;
@@ -40,7 +46,9 @@ pub async fn drain_and_process<S: Subscriber>(
                 state.record_drop(class);
                 ack_ids.push(message.ack_id);
             }
-            Err(NotQueued::Retry) => {}
+            Err(NotQueued::Retry) => {
+                waiting.insert(partner);
+            }
         }
     }
 

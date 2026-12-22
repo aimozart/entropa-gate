@@ -40,6 +40,8 @@ struct PushEnvelope {
 #[derive(Deserialize)]
 struct PushMessage {
     data: String,
+    #[serde(rename = "messageId", default)]
+    message_id: Option<String>,
 }
 
 /// Pure: does the request's token match the configured push secret? `None`
@@ -54,27 +56,40 @@ pub(super) fn push_token_is_valid(provided: &str, expected: Option<&str>) -> boo
 
 /// Pure: decode a Pub/Sub push envelope into `(partner, record_bytes)`, ready for `ProtoState::ingest`. The error is the
 /// class of a message that can never be recorded: `envelope`, `base64`, or one of [`decode_queued`]'s.
+#[cfg(test)]
 fn decode_push_body(body: &[u8]) -> Result<(String, Vec<u8>), &'static str> {
+    decode_push_body_with_id(body).map(|(partner, record, _)| (partner, record))
+}
+
+/// The partner, the record and the submission id (`q:` and the Pub/Sub message id, when the envelope has one).
+fn decode_push_body_with_id(
+    body: &[u8],
+) -> Result<(String, Vec<u8>, Option<String>), &'static str> {
     let envelope: PushEnvelope = serde_json::from_slice(body).map_err(|_| "envelope")?;
     use base64::Engine;
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(&envelope.message.data)
         .map_err(|_| "base64")?;
-    decode_queued(&decoded)
+    let (partner, record) = decode_queued(&decoded)?;
+    Ok((
+        partner,
+        record,
+        envelope.message.message_id.map(|m| format!("q:{m}")),
+    ))
 }
 
 /// One authenticated push delivery. Any non-2xx response makes Pub/Sub redeliver, so only a failure that a retry can fix
 /// (a failed save) answers 500; a message that can never be recorded is acknowledged with 200, counted and logged by class
 /// (never redelivered forever).
 pub(super) async fn handle_push(state: &ProtoState, body: &[u8]) -> StatusCode {
-    let (partner, record) = match decode_push_body(body) {
+    let (partner, record, id) = match decode_push_body_with_id(body) {
         Ok(decoded) => decoded,
         Err(class) => {
             state.record_drop(class);
             return StatusCode::OK;
         }
     };
-    match state.ingest_queued(&partner, &record).await {
+    match state.ingest_queued(&partner, &record, id.as_deref()).await {
         Ok(_) => StatusCode::OK,
         Err(NotQueued::Drop(class)) => {
             state.record_drop(class);

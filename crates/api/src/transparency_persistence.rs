@@ -63,6 +63,8 @@ pub async fn save_record(
 pub enum Saved {
     /// Stored at its index (or already stored there by an earlier attempt of this same save).
     Yes,
+    /// A submission with the same id was already stored, at this index: nothing was written.
+    Seen(usize),
     /// A different record is already stored at that index: nothing was written.
     Taken,
     /// It could not be stored.
@@ -145,6 +147,152 @@ pub async fn save_record_at(
         }
     }
     Saved::Failed
+}
+
+/// How long a submission id is kept to recognise a repeat: seven days, the longest Pub/Sub keeps an unacknowledged
+/// message. Each id's document carries `expire_at` for a Firestore time-to-live policy on the `ids` collection group.
+pub const ID_RETENTION_SECS: u64 = 7 * 86_400;
+
+/// The document name of a submission id within its partner's `ids` collection: the SHA-256 of the id in hex, so any id
+/// makes a plain path segment.
+pub fn id_doc_name(id: &str) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(id.as_bytes()))
+}
+
+/// `secs` since the Unix epoch as an RFC 3339 UTC time (`YYYY-MM-DDTHH:MM:SSZ`), for a Firestore timestamp value.
+pub fn rfc3339_utc(secs: u64) -> String {
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    // civil date from days since 1970-01-01 (Howard Hinnant's algorithm)
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
+}
+
+/// Save a record that carries a submission id: the record and the id's document are created in one atomic commit, each only
+/// if absent, so a repeat of the submission (a redelivery, a retried post, another instance) is never stored twice.
+/// `Seen(i)` when the id was already stored (at index `i`); otherwise as [`save_record_at`].
+pub async fn save_record_once(
+    epoch: &str,
+    partner: &str,
+    index: usize,
+    record: &[u8],
+    submitted_at: u64,
+    id: &str,
+) -> Saved {
+    let Some(project) = project() else {
+        return Saved::Failed;
+    };
+    let Some(records) = partner_records_path(&project, epoch, partner) else {
+        return Saved::Failed;
+    };
+    let ids = format!("{}/ids", records.trim_end_matches("/records"));
+    let id_url = format!("{ids}/{}", id_doc_name(id));
+    let record_url = format!("{records}/{index}");
+    let name = |url: &str| {
+        url.trim_start_matches(&format!("{}/", api_root()))
+            .to_string()
+    };
+    let body = serde_json::json!({
+        "writes": [
+            {
+                "update": {
+                    "name": name(&record_url),
+                    "fields": {
+                        "index": { "integerValue": index.to_string() },
+                        "record_hex": { "stringValue": hex::encode(record) },
+                        "submitted_at": { "integerValue": submitted_at.to_string() },
+                    }
+                },
+                "currentDocument": { "exists": false }
+            },
+            {
+                "update": {
+                    "name": name(&id_url),
+                    "fields": {
+                        "index": { "integerValue": index.to_string() },
+                        "expire_at": {
+                            "timestampValue": rfc3339_utc(submitted_at.saturating_add(ID_RETENTION_SECS))
+                        },
+                    }
+                },
+                "currentDocument": { "exists": false }
+            }
+        ]
+    });
+    let commit_url = format!(
+        "{}/projects/{project}/databases/(default)/documents:commit",
+        api_root()
+    );
+    let client = reqwest::Client::new();
+    const MAX_ATTEMPTS: u32 = 3;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let Some(token) = access_token(&client).await else {
+            continue;
+        };
+        let answer = client
+            .post(&commit_url)
+            .bearer_auth(&token)
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await;
+        if answer.as_ref().is_ok_and(|r| r.status().is_success()) {
+            return Saved::Yes;
+        }
+        // refused or unanswered: the id may be stored already (by an earlier attempt whose answer was lost, or by another
+        // writer), or the index taken by a different record
+        if let Some(Some(i)) = id_index_at(&client, &token, &id_url).await {
+            return Saved::Seen(i);
+        }
+        if let Some(Some(_)) = stored_at(&client, &token, &record_url).await {
+            return Saved::Taken;
+        }
+        if attempt == MAX_ATTEMPTS {
+            eprintln!(
+                "transparency_persistence: save failed for record {index} after {MAX_ATTEMPTS} attempts"
+            );
+        }
+    }
+    Saved::Failed
+}
+
+/// The index stored in the submission id document at `url`: `Some(None)` when there is none, `None` when it cannot be read.
+async fn id_index_at(client: &reqwest::Client, token: &str, url: &str) -> Option<Option<usize>> {
+    let resp = client
+        .get(url)
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Some(None);
+    }
+    if !resp.status().is_success() {
+        return None;
+    }
+    let doc: Value = resp.json().await.ok()?;
+    doc.get("fields")?
+        .get("index")?
+        .get("integerValue")?
+        .as_str()?
+        .parse()
+        .ok()
+        .map(Some)
 }
 
 /// The record stored at `doc_url` as (hex, time): `Some(None)` when there is none, `None` when it cannot be read.
@@ -315,9 +463,17 @@ pub async fn delete_all_records(epoch: &str, partner: &str) -> bool {
     let Some(project) = project() else {
         return false;
     };
-    let Some(path) = partner_records_path(&project, epoch, partner) else {
+    let Some(records) = partner_records_path(&project, epoch, partner) else {
         return false;
     };
+    // the partner's submission ids go with its records
+    let ids = format!("{}/ids", records.trim_end_matches("/records"));
+    let records_ok = delete_collection(&records).await;
+    records_ok && delete_collection(&ids).await
+}
+
+/// Delete every document (that has an `index`) in the collection at `path`; false if any could not be listed or deleted.
+async fn delete_collection(path: &str) -> bool {
     let client = reqwest::Client::new();
     let mut all_ok = true;
     let mut page_token: Option<String> = None;
@@ -556,5 +712,25 @@ mod tests {
             }
         });
         assert_eq!(record_from_fields(&doc), None);
+    }
+}
+
+#[cfg(test)]
+mod id_doc_tests {
+    use super::{id_doc_name, rfc3339_utc};
+
+    #[test]
+    fn times_are_written_as_rfc3339_utc() {
+        assert_eq!(rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339_utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339_utc(1_798_761_599), "2026-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn an_id_becomes_a_plain_path_segment() {
+        let n = id_doc_name("h:../../partners/x?y#z");
+        assert_eq!(n.len(), 64);
+        assert!(n.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(id_doc_name("q:1"), id_doc_name("h:1"));
     }
 }

@@ -145,6 +145,8 @@ pub(super) enum RecordStore {
 pub(super) struct MemoryRecords {
     fail: bool,
     saved: HashMap<String, Vec<usize>>,
+    /// (partner, submission id) -> index, for local runs (not bounded: a deployment keeps ids in Firestore).
+    ids: HashMap<(String, String), usize>,
 }
 
 impl RecordStore {
@@ -155,15 +157,27 @@ impl RecordStore {
         index: usize,
         payload: &[u8],
         ts: u64,
+        id: Option<&str>,
     ) -> Saved {
-        match self {
-            RecordStore::Firestore => {
+        match (self, id) {
+            (RecordStore::Firestore, None) => {
                 transparency_persistence::save_record_at(epoch, partner, index, payload, ts).await
             }
-            RecordStore::Memory(m) => {
+            (RecordStore::Firestore, Some(id)) => {
+                transparency_persistence::save_record_once(epoch, partner, index, payload, ts, id)
+                    .await
+            }
+            (RecordStore::Memory(m), id) => {
                 let mut m = m.lock().unwrap();
                 if m.fail {
                     return Saved::Failed;
+                }
+                if let Some(id) = id {
+                    let k = (partner.to_string(), id.to_string());
+                    if let Some(&i) = m.ids.get(&k) {
+                        return Saved::Seen(i);
+                    }
+                    m.ids.insert(k, index);
                 }
                 m.saved.entry(partner.to_string()).or_default().push(index);
                 Saved::Yes
@@ -385,17 +399,19 @@ impl ProtoState {
 
     /// Record one queued message: dropped when its partner is not in the registry or was just wiped by this instance, left
     /// for redelivery when the registry cannot be read or the save fails.
+    /// `id` is the submission's id (`q:` and the Pub/Sub message id): a repeat of it is acknowledged without appending.
     pub(crate) async fn ingest_queued(
         &self,
         partner: &str,
         payload: &[u8],
+        id: Option<&str>,
     ) -> Result<usize, NotQueued> {
         match self.keys.knows(partner).await {
             Some(true) => {}
             Some(false) => return Err(NotQueued::Drop("partner_unknown")),
             None => return Err(NotQueued::Retry),
         }
-        self.ingest_checked(partner, payload)
+        self.ingest_once(partner, payload, id)
             .await
             .map_err(|r| match r {
                 Refused::Wiped => NotQueued::Drop("partner_cancelled"),
@@ -445,6 +461,17 @@ impl ProtoState {
         partner: &str,
         payload: &[u8],
     ) -> Result<usize, Refused> {
+        self.ingest_once(partner, payload, None).await
+    }
+
+    /// Record one submission. With an `id`, a submission already stored under that id is not stored again: its index is
+    /// returned (this instance's copy of the tree is reloaded first when it does not hold that index yet).
+    pub(super) async fn ingest_once(
+        &self,
+        partner: &str,
+        payload: &[u8],
+        id: Option<&str>,
+    ) -> Result<usize, Refused> {
         // One real moment, captured once and reused everywhere below -- this is
         // the actual submission timestamp the product's whole "timestamped proof
         // of activity" claim rests on, not an approximation from a later
@@ -473,10 +500,16 @@ impl ProtoState {
             let index = self.len(partner);
             match self
                 .store
-                .save(&self.epoch, partner, index, payload, submitted_at)
+                .save(&self.epoch, partner, index, payload, submitted_at, id)
                 .await
             {
                 Saved::Yes => break index,
+                Saved::Seen(seen) => {
+                    if self.len(partner) <= seen {
+                        self.reload_partner(partner).await?;
+                    }
+                    return Ok(seen);
+                }
                 Saved::Failed => {
                     return Err(Refused::Other(
                         "could not durably persist this submission".to_string(),
