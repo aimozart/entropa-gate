@@ -1,0 +1,115 @@
+//! Two witness state stores on one directory (as two witness processes would be): a compare-and-swap is one step for
+//! both, so when they race from the same version exactly one wins and the other gets a conflict. All data is synthetic.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use entropa_witness::{State, StateStore, StoreError};
+use entropa_witnessd::{FileStateStore, SyncHook, SyncStep};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn tmp(name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "tw-{name}-{}-{nanos}-{}",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+const LOG: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+fn state(size: usize, b: u8) -> State {
+    State {
+        size,
+        root: [b; 32],
+    }
+}
+
+#[test]
+fn tw1_two_stores_racing_from_one_version_give_one_winner_and_one_conflict() {
+    let dir = tmp("tw1");
+    FileStateStore::open(&dir)
+        .unwrap()
+        .compare_and_swap(LOG, None, &state(2, 0xaa))
+        .unwrap();
+    let base = FileStateStore::open(&dir)
+        .unwrap()
+        .get(LOG)
+        .unwrap()
+        .unwrap()
+        .1;
+
+    // store A stops inside its write (after its check, before the file is synced) until it is told to go on
+    let (reached_tx, reached_rx) = mpsc::channel::<()>();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let gate = Mutex::new(Some((reached_tx, go_rx)));
+    let hook: SyncHook = Arc::new(move |step| {
+        if step == SyncStep::FileSync {
+            if let Some((reached, go)) = gate.lock().unwrap().take() {
+                reached.send(()).unwrap();
+                let _ = go.recv_timeout(Duration::from_secs(30));
+            }
+        }
+        Ok(())
+    });
+    let a = FileStateStore::open_with_sync_hook(&dir, hook).unwrap();
+    let b = FileStateStore::open(&dir).unwrap();
+
+    let base_a = base.clone();
+    let ta = std::thread::spawn(move || a.compare_and_swap(LOG, Some(&base_a), &state(3, 0xa3)));
+    reached_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    // B starts from the same version while A is inside its write
+    let base_b = base.clone();
+    let tb = std::thread::spawn(move || b.compare_and_swap(LOG, Some(&base_b), &state(3, 0xb3)));
+    // give B the time to finish if nothing holds it back, then let A go on
+    std::thread::sleep(Duration::from_millis(500));
+    go_tx.send(()).unwrap();
+    let ra = ta.join().unwrap();
+    let rb = tb.join().unwrap();
+
+    let won = [&ra, &rb].iter().filter(|r| r.is_ok()).count();
+    let conflicts = [&ra, &rb]
+        .iter()
+        .filter(|r| matches!(r, Err(StoreError::Conflict)))
+        .count();
+    assert_eq!(
+        (won, conflicts),
+        (1, 1),
+        "racing from one version must give one winner and one conflict: A {ra:?}, B {rb:?}"
+    );
+    let (now, _) = FileStateStore::open(&dir)
+        .unwrap()
+        .get(LOG)
+        .unwrap()
+        .unwrap();
+    let winner = if ra.is_ok() {
+        state(3, 0xa3)
+    } else {
+        state(3, 0xb3)
+    };
+    assert_eq!(now, winner, "the stored state is not the winner's");
+}
+
+#[test]
+fn tw2_a_store_that_cannot_take_the_lock_file_refuses_the_write() {
+    let dir = tmp("tw2");
+    let store = FileStateStore::open(&dir).unwrap();
+    // the lock file cannot be created: a directory stands in its place
+    std::fs::create_dir_all(dir.join(".lock")).unwrap();
+    let r = store.compare_and_swap(LOG, None, &state(1, 0x01));
+    assert!(r.is_err(), "a write went ahead without the lock: {r:?}");
+    assert!(
+        FileStateStore::open(&dir)
+            .unwrap()
+            .get(LOG)
+            .unwrap()
+            .is_none(),
+        "the state was written without the lock"
+    );
+}
