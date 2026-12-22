@@ -540,25 +540,46 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
             })
             .unwrap_or(0)
     };
+    // the entry is written whole under a name no replay lists, then linked under its final name: a replay never sees it
+    // half written (an entry being written read as malformed would be set aside and the event lost)
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = out.join(format!(
+        ".writing-{}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    // owner-only whatever the umask, so a replay never refuses the node's own entry
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let written = o.open(&tmp).and_then(|mut f| {
+        #[cfg(test)]
+        outbox_hook::after_create();
+        f.write_all(pending.to_string().as_bytes())
+            .and_then(|()| f.sync_all())
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(fail());
+    }
     let mut next = highest(&out).max(highest(&out.join("done"))) + 1;
     for _ in 0..1000 {
         let p = out.join(format!("{next:08}.json"));
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        // owner-only whatever the umask, so a replay never refuses the node's own entry
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        match o.open(&p) {
-            Ok(mut f) => {
-                return f
-                    .write_all(pending.to_string().as_bytes())
-                    .and_then(|()| f.sync_all())
-                    .map_err(|_| fail());
+        // a link is made only where no entry exists yet
+        match std::fs::hard_link(&tmp, &p) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => next += 1,
-            Err(_) => return Err(fail()),
+            Err(_) => break,
         }
     }
+    let _ = std::fs::remove_file(&tmp);
     Err(fail())
 }
 
@@ -665,6 +686,28 @@ fn read_capped(f: std::fs::File, cap: Option<u64>) -> std::io::Result<Vec<u8>> {
         }
     }
     Ok(b)
+}
+
+/// Test builds only: a point in [`queue`] after an outbox entry exists and before it is written, where a test can run
+/// something (another command's replay, say). Not compiled outside `cargo test`.
+#[cfg(test)]
+pub(crate) mod outbox_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static AFTER_CREATE: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(f: Option<Box<dyn FnMut()>>) {
+        AFTER_CREATE.with(|c| *c.borrow_mut() = f);
+    }
+
+    pub(crate) fn after_create() {
+        let f = AFTER_CREATE.with(|c| c.borrow_mut().take());
+        if let Some(mut f) = f {
+            f();
+        }
+    }
 }
 
 fn pending_files(dir: &Path) -> Vec<PathBuf> {
@@ -1255,5 +1298,72 @@ mod read_owned_file_tests {
         assert!(read_owned_file(&d, &link, None, || {}).is_err());
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o620)).unwrap();
         assert!(read_owned_file(&d, &f, None, || {}).is_err());
+    }
+}
+
+// only Unix trusts an outbox (owner check); elsewhere queue() refuses, pinned in outbox_off_unix_tests
+#[cfg(all(test, unix))]
+mod outbox_hook_tests {
+    use super::*;
+
+    #[test]
+    fn the_hook_runs_once_inside_queue() {
+        let t = tempfile::tempdir().unwrap();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+        let r = ran.clone();
+        outbox_hook::set(Some(Box::new(move || r.set(r.get() + 1))));
+        queue(t.path(), &serde_json::json!({"x": 1})).unwrap();
+        queue(t.path(), &serde_json::json!({"x": 2})).unwrap();
+        assert_eq!(ran.get(), 1);
+    }
+}
+
+/// An outbox entry another command can replay is never one still being written: a replay that runs while an entry is
+/// queued must not find it empty, set it aside as malformed, and lose the event.
+// only Unix trusts an outbox (owner check); elsewhere queue() refuses, pinned in outbox_off_unix_tests
+#[cfg(all(test, unix))]
+mod outbox_atomic_tests {
+    use super::*;
+
+    #[test]
+    fn ob1_a_replay_while_an_entry_is_being_written_never_sets_it_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().to_path_buf();
+        let d2 = dir.clone();
+        outbox_hook::set(Some(Box::new(move || {
+            let _ = replay_outbox(&d2, 0);
+        })));
+        let pending = serde_json::json!({"x": 1});
+        queue(&dir, &pending).unwrap();
+        outbox_hook::set(None);
+        let stuck: Vec<_> = std::fs::read_dir(dir.join("outbox/stuck"))
+            .map(|it| it.filter_map(Result::ok).map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(
+            stuck.is_empty(),
+            "the entry was set aside while it was written: {stuck:?}"
+        );
+        let queued: Vec<String> = pending_files(&dir)
+            .iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .collect();
+        assert_eq!(
+            queued,
+            vec![pending.to_string()],
+            "the queued entry is not in the outbox whole"
+        );
+    }
+}
+
+/// Off Unix there is no owner check for the outbox yet, so no outbox is trusted: queue() refuses and writes no entry.
+#[cfg(all(test, not(unix)))]
+mod outbox_off_unix_tests {
+    use super::*;
+
+    #[test]
+    fn queue_refuses_and_writes_no_entry_off_unix() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(queue(t.path(), &serde_json::json!({"x": 1})).is_err());
+        assert!(pending_files(t.path()).is_empty());
     }
 }

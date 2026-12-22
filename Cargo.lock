@@ -1551,6 +1551,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "proptest",
  "serde_json",
  "tokio",
 ]

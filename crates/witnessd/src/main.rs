@@ -4,6 +4,7 @@
 //! unless `WITNESS_KEY_MOUNT=secret-volume` says it comes from a platform secret volume, whose mode is then not checked (logged
 //! at start); any other value of that variable is refused. With the `aws` feature: `ENTROPA_KMS_KEY_ID` (sign with an AWS KMS ML-DSA-65
 //! key instead of a key file) and `WITNESS_S3_BUCKET` (+ optional `WITNESS_S3_PREFIX`, `AWS_REGION`) for S3-backed state.
+//! `WITNESS_REQUIRE_TIME=1` refuses to start with a state store that keeps no checkpoint times.
 use entropa_core::Probe;
 use entropa_witnessd::{app, FileStateStore, WitnessConfig};
 use serde_json::Value;
