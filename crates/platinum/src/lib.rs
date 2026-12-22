@@ -574,7 +574,15 @@ pub fn snapshot(dir: &Path, sub: &str) -> Res<Snapshot> {
         std::process::id(),
         now()
     ));
-    let snap = Snapshot { root };
+    snapshot_at(dir, sub, &root)
+}
+
+/// Like [`snapshot`], into the copy directory `root` (which [`snapshot`] chooses; tests name it).
+#[doc(hidden)]
+pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
+    let snap = Snapshot {
+        root: root.to_path_buf(),
+    };
     let from = dir.join(sub);
     if !from.is_dir() {
         std::fs::create_dir_all(snap.dir()).map_err(|_| "cannot take a snapshot".to_string())?;
