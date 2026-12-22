@@ -123,7 +123,7 @@ impl FileStateStore {
         }
     }
 
-    fn read(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
+    fn read(&self, log_id: &str) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
         check_id(log_id)?;
         let p = self.dir.join(format!("{log_id}.state"));
         let text = match std::fs::read_to_string(&p) {
@@ -131,41 +131,25 @@ impl FileStateStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(fail("cannot read the state")),
         };
-        let mut it = text.split_whitespace();
-        let size: usize = it
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| fail("corrupt state"))?;
-        let root_hex = it.next().ok_or_else(|| fail("corrupt state"))?;
-        let mut root = [0u8; 32];
-        let raw = hex::decode(root_hex).map_err(|_| fail("corrupt state"))?;
-        if raw.len() != 32 {
-            return Err(fail("corrupt state"));
-        }
-        root.copy_from_slice(&raw);
+        let (state, ts) = parse_state(&text)?;
         Ok(Some((
-            State { size, root },
+            state,
+            ts,
             hex::encode(blake3::hash(text.as_bytes()).as_bytes()),
         )))
     }
-}
 
-impl StateStore for FileStateStore {
-    fn get(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
-        let _g = self.lock.lock().map_err(|_| fail("lock"))?;
-        self.read(log_id)
-    }
-
-    fn compare_and_swap(
+    fn write(
         &self,
         log_id: &str,
         expected: Option<&str>,
         new: &State,
+        log_timestamp: Option<u64>,
     ) -> Result<(), StoreError> {
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
         check_id(log_id)?;
         let _os = self.dir_lock()?;
-        let current = self.read(log_id)?.map(|(_, v)| v);
+        let current = self.read(log_id)?.map(|(_, _, v)| v);
         if current.as_deref() != expected {
             return Err(StoreError::Conflict);
         }
@@ -174,7 +158,7 @@ impl StateStore for FileStateStore {
         // on disk before the caller can return a statement for it: sync the file, rename, sync the directory
         let mut f = std::fs::File::create(&tmp).map_err(|_| fail("cannot write the state"))?;
         use std::io::Write;
-        f.write_all(format!("{} {}\n", new.size, hex::encode(new.root)).as_bytes())
+        f.write_all(state_text(new, log_timestamp).as_bytes())
             .map_err(|_| fail("cannot write the state"))?;
         self.step(SyncStep::FileSync)?;
         f.sync_all().map_err(|_| fail("cannot write the state"))?;
@@ -183,6 +167,74 @@ impl StateStore for FileStateStore {
         std::fs::rename(&tmp, &p).map_err(|_| fail("cannot replace the state"))?;
         self.step(SyncStep::DirSync)?;
         sync_dir(&self.dir).map_err(|_| fail("cannot write the state"))
+    }
+}
+
+/// A stored state as text: `<size> <root hex>` and, since checkpoint timestamps are kept, ` <last log timestamp>`.
+pub(crate) fn state_text(new: &State, log_timestamp: Option<u64>) -> String {
+    match log_timestamp {
+        Some(t) => format!("{} {} {t}\n", new.size, hex::encode(new.root)),
+        None => format!("{} {}\n", new.size, hex::encode(new.root)),
+    }
+}
+
+/// Read a stored state; a state written before timestamps were kept has none (`None`).
+pub(crate) fn parse_state(text: &str) -> Result<(State, Option<u64>), StoreError> {
+    let mut it = text.split_whitespace();
+    let size: usize = it
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| fail("corrupt state"))?;
+    let root_hex = it.next().ok_or_else(|| fail("corrupt state"))?;
+    let mut root = [0u8; 32];
+    let raw = hex::decode(root_hex).map_err(|_| fail("corrupt state"))?;
+    if raw.len() != 32 {
+        return Err(fail("corrupt state"));
+    }
+    root.copy_from_slice(&raw);
+    let ts = match it.next() {
+        None => None,
+        Some(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(t.parse::<u64>().map_err(|_| fail("corrupt state"))?)
+        }
+        Some(_) => return Err(fail("corrupt state")),
+    };
+    Ok((State { size, root }, ts))
+}
+
+impl StateStore for FileStateStore {
+    fn stores_time(&self) -> bool {
+        true
+    }
+    fn get(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
+        Ok(self.get_with_time(log_id)?.map(|(s, _, v)| (s, v)))
+    }
+
+    fn compare_and_swap(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+    ) -> Result<(), StoreError> {
+        self.write(log_id, expected, new, None)
+    }
+
+    fn get_with_time(
+        &self,
+        log_id: &str,
+    ) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
+        let _g = self.lock.lock().map_err(|_| fail("lock"))?;
+        self.read(log_id)
+    }
+
+    fn compare_and_swap_with_time(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+        log_timestamp: u64,
+    ) -> Result<(), StoreError> {
+        self.write(log_id, expected, new, Some(log_timestamp))
     }
 
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
@@ -237,6 +289,9 @@ impl StateStore for BoxStore {
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         self.0.record_equivocation(log_id, evidence)
     }
+    fn stores_time(&self) -> bool {
+        self.0.stores_time()
+    }
     fn get_with_time(
         &self,
         log_id: &str,
@@ -259,8 +314,17 @@ impl StateStore for BoxStore {
 /// WITNESS_MAX_FUTURE_SECS: unset or empty means the default (600); anything but a whole number is refused (the service
 /// does not start), never replaced by the default.
 pub fn max_future_secs(value: Option<&str>) -> Result<u64, String> {
-    let _ = value;
-    Ok(entropa_witness::DEFAULT_MAX_FUTURE_SECS)
+    match value {
+        None | Some("") => Ok(entropa_witness::DEFAULT_MAX_FUTURE_SECS),
+        Some(v) if v.bytes().all(|b| b.is_ascii_digit()) => v.parse::<u64>().map_err(|_| {
+            "WITNESS_MAX_FUTURE_SECS must be a whole number of seconds: refusing to start"
+                .to_string()
+        }),
+        Some(_) => Err(
+            "WITNESS_MAX_FUTURE_SECS must be a whole number of seconds: refusing to start"
+                .to_string(),
+        ),
+    }
 }
 
 type Shared = Arc<Witness<BoxStore, BoxSigner>>;
@@ -330,8 +394,14 @@ where
             allow_first,
         })
         .collect();
+    let raw_future = std::env::var_os("WITNESS_MAX_FUTURE_SECS");
+    let future = max_future_secs(entropa_core::env_text::env_text(
+        "WITNESS_MAX_FUTURE_SECS",
+        raw_future.as_deref(),
+    )?)?;
     let w = Witness::new(logs, BoxStore(Box::new(store)), BoxSigner(signer))
-        .map_err(|e| format!("bad configuration: {e:?}"))?;
+        .map_err(|e| format!("bad configuration: {e:?}"))?
+        .with_max_future_secs(future);
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/pubkey", get(pubkey))

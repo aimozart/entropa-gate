@@ -83,7 +83,14 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
         if !cp.verify_signature(&cfg.pubkey_hex) {
             return Err(WitnessError::BadSignature);
         }
-        let stored = self.store.get(&req.log_id).map_err(store_failure)?;
+        if cp.timestamp > now.saturating_add(self.max_future_secs) {
+            return Err(WitnessError::TimestampInFuture);
+        }
+        let stored = self
+            .store
+            .get_with_time(&req.log_id)
+            .map_err(store_failure)?;
+        let mut last_timestamp = None;
         let (previous, version) = match stored {
             None => {
                 if !cfg.allow_first {
@@ -94,8 +101,13 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
                 }
                 (None, None)
             }
-            Some((old, version)) => {
+            Some((old, last, version)) => {
                 self.check_extension(&req.log_id, &old, &req, now)?;
+                // after the extension checks, so a contradicting checkpoint is still recorded as evidence
+                if last.is_some_and(|t| cp.timestamp < t) {
+                    return Err(WitnessError::TimestampBackwards);
+                }
+                last_timestamp = last;
                 (Some(old), Some(version))
             }
         };
@@ -135,10 +147,18 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
             ));
         }
         let statement = statement_json(&fields, &sig);
-        // An unchanged state needs no write: the statement only repeats what is already stored.
-        if previous != Some(new_state) {
+        // An unchanged state with the stored timestamp needs no write: the statement only repeats what is already
+        // stored. A newer timestamp (or none stored yet) is written with the state in the same step, by a store that keeps
+        // timestamps; one that keeps none is written only when the state changes.
+        let time_moved = self.store.stores_time() && last_timestamp != Some(cp.timestamp);
+        if previous != Some(new_state) || time_moved {
             self.store
-                .compare_and_swap(&req.log_id, version.as_deref(), &new_state)
+                .compare_and_swap_with_time(
+                    &req.log_id,
+                    version.as_deref(),
+                    &new_state,
+                    cp.timestamp,
+                )
                 .map_err(store_failure)?;
         } else if let Ok(mut r) = self.replays.lock() {
             // keyed by a configured log id only (unknown logs were refused above), so one entry per log
