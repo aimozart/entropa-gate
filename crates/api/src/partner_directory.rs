@@ -304,3 +304,89 @@ mod clock_fail_closed_tests {
         );
     }
 }
+
+/// One registry read at a time: requests that find the cache stale while a read is in flight do not start reads of their
+/// own (an unauthenticated flood would otherwise turn every stale moment, and every slow registry answer, into one
+/// registry read per request).
+#[cfg(test)]
+mod single_flight_tests {
+    use super::*;
+    use crate::fake_firestore::FakeFirestore;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn pd1_concurrent_requests_on_a_cold_cache_make_one_registry_read() {
+        let f = FakeFirestore::start().await;
+        f.db.lock().unwrap().docs.insert(
+            "partners/acme".to_string(),
+            serde_json::json!({
+                "email": {"stringValue": "acme@example.test"},
+                "api_key_hash": {"stringValue": hash_key("k-acme")},
+            }),
+        );
+        let gate = f.hold_partner_lists();
+        let d = Arc::new(CachedPartnerDirectory::default());
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                let d = d.clone();
+                tokio::spawn(async move { d.authenticate("k-acme").await.is_some() })
+            })
+            .collect();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let reads_while_held = f.db.lock().unwrap().partner_list_reads;
+        gate.add_permits(1000);
+        let mut found = 0;
+        for t in tasks {
+            found += usize::from(t.await.unwrap());
+        }
+        assert_eq!(found, 20, "a request did not find the partner");
+        assert_eq!(
+            reads_while_held, 1,
+            "registry reads started while one was in flight"
+        );
+    }
+
+    #[tokio::test]
+    async fn pd1b_while_a_refresh_is_in_flight_requests_are_answered_from_the_previous_list() {
+        let f = FakeFirestore::start().await;
+        f.db.lock().unwrap().docs.insert(
+            "partners/acme".to_string(),
+            serde_json::json!({
+                "email": {"stringValue": "acme@example.test"},
+                "api_key_hash": {"stringValue": hash_key("k-acme")},
+            }),
+        );
+        let d = Arc::new(CachedPartnerDirectory::default());
+        assert!(d.authenticate("k-acme").await.is_some());
+        crate::clock::test_clock::advance(std::time::Duration::from_secs(CACHE_TTL_SECS + 1));
+        let gate = f.hold_partner_lists();
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                let d = d.clone();
+                tokio::spawn(async move { d.authenticate("k-acme").await.is_some() })
+            })
+            .collect();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let reads_while_held = f.db.lock().unwrap().partner_list_reads;
+        let answered_while_held = tasks.iter().filter(|t| t.is_finished()).count();
+        gate.add_permits(1000);
+        for t in tasks {
+            let _ = t.await;
+        }
+        crate::clock::test_clock::reset();
+        assert_eq!(
+            reads_while_held, 2,
+            "registry reads started while one was in flight"
+        );
+        assert!(
+            answered_while_held >= 19,
+            "only {answered_while_held} of 20 requests were answered while the refresh was held"
+        );
+    }
+}

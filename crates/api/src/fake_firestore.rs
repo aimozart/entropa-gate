@@ -27,6 +27,10 @@ pub(crate) struct Db {
     /// While set, every write is held: the fake signals the first notify when one arrives and applies it only after the
     /// second is notified.
     pub(crate) hold_writes: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    /// Reads of the partner list so far.
+    pub(crate) partner_list_reads: usize,
+    /// While set, every read of the partner list waits for a permit (none until the test adds them).
+    pub(crate) hold_partner_lists: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 pub(crate) struct FakeFirestore {
@@ -44,6 +48,8 @@ impl FakeFirestore {
             fail_records_page: None,
             page_size: 2,
             hold_writes: None,
+            partner_list_reads: 0,
+            hold_partner_lists: None,
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -96,6 +102,13 @@ impl FakeFirestore {
         );
         self.db.lock().unwrap().hold_writes = Some(pair.clone());
         pair
+    }
+
+    /// Hold every read of the partner list until permits are added to the returned semaphore.
+    pub(crate) fn hold_partner_lists(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.db.lock().unwrap().hold_partner_lists = Some(gate.clone());
+        gate
     }
 
     /// How many records are stored for `slug`.
@@ -154,6 +167,18 @@ async fn handle(
         if let Some((seen, release)) = hold {
             seen.notify_one();
             release.notified().await;
+        }
+    }
+    if method == Method::GET && rest == "partners" {
+        let hold = {
+            let mut d = db.lock().unwrap();
+            d.partner_list_reads += 1;
+            d.hold_partner_lists.clone()
+        };
+        if let Some(gate) = hold {
+            if let Ok(permit) = gate.acquire().await {
+                permit.forget();
+            }
         }
     }
     let mut db = db.lock().unwrap();
