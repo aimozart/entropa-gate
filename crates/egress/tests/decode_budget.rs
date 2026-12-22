@@ -51,3 +51,97 @@ fn db1_an_encoded_secret_after_hyphen_grouped_text_is_still_blocked() {
         wrong.join("\n")
     );
 }
+
+fn decision(body: &str) -> (Action, entropa_egress::decide::Reason) {
+    let d = decide(&text_req(body), &policy(), Tier::T1, &conv(), &Mem::new());
+    (d.action(), d.reason())
+}
+
+/// Each hostile body ends with an encoded secret. Every one must be blocked, and not for its size.
+fn all_blocked(cases: &[(String, String)]) {
+    let mut wrong = Vec::new();
+    for (name, body) in cases {
+        let (a, r) = decision(body);
+        if a != Action::Block || r == entropa_egress::decide::Reason::SizeLimit {
+            wrong.push(format!("{name} ({} bytes): {a:?} {r:?}", body.len()));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "an encoded secret was not blocked:\n{}",
+        wrong.join("\n")
+    );
+}
+
+fn secret() -> String {
+    format!("api_token = \"{VALUE}\"")
+}
+
+#[test]
+fn db2_many_hyphen_groups_on_many_lines_then_an_encoded_secret() {
+    let enc = b64(&secret());
+    let cases: Vec<(String, String)> = [2usize, 10, 50, 300]
+        .iter()
+        .map(|&lines| {
+            let pad = format!("{}\n", padding(4)).repeat(lines);
+            (format!("{lines} lines"), format!("{pad}{enc}"))
+        })
+        .collect();
+    all_blocked(&cases);
+}
+
+#[test]
+fn db3_many_lines_that_give_rot13_and_reverse_candidates_then_an_encoded_secret() {
+    let enc = b64(&secret());
+    let line = "the river runs past the old mill and under the bridge";
+    let cases: Vec<(String, String)> = [2usize, 10, 50, 300]
+        .iter()
+        .map(|&lines| {
+            let pad = format!("{line}\n").repeat(lines);
+            (format!("{lines} lines"), format!("{pad}{enc}"))
+        })
+        .collect();
+    all_blocked(&cases);
+}
+
+#[test]
+fn db4_nested_encodings_after_hyphen_grouped_text() {
+    let s = secret();
+    let pad = padding(16);
+    let cases = vec![
+        (
+            "base64 of base64".to_string(),
+            format!("{pad} {}", b64(&b64(&s))),
+        ),
+        (
+            "hex of base64".to_string(),
+            format!("{pad} {}", hex::encode(b64(&s))),
+        ),
+        (
+            "base64 of hex".to_string(),
+            format!("{pad} {}", b64(&hex::encode(&s))),
+        ),
+        ("hex".to_string(), format!("{pad} {}", hex::encode(&s))),
+    ];
+    all_blocked(&cases);
+}
+
+#[test]
+fn db5_long_input_just_under_the_size_cap_then_an_encoded_secret() {
+    let enc = b64(&secret());
+    let cap = 65_536usize; // the template policy's T1 body limit
+    let mut cases = Vec::new();
+    for (name, unit) in [
+        ("hyphen groups", format!("{} ", "tree-lake-moon-star")),
+        ("plain words", "the river runs past the mill ".to_string()),
+        ("lines", "the river runs past the old mill\n".to_string()),
+    ] {
+        let room = cap - enc.len() - 1;
+        let mut pad = unit.repeat(room / unit.len());
+        pad.truncate(room);
+        let body = format!("{pad} {enc}");
+        assert!(body.len() <= cap, "{name}: {} bytes", body.len());
+        cases.push((name.to_string(), body));
+    }
+    all_blocked(&cases);
+}
