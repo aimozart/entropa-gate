@@ -20,6 +20,8 @@ mod rate_tier;
 mod resume_safety_tests;
 mod state;
 #[cfg(test)]
+mod two_writer_tests;
+#[cfg(test)]
 mod wipe_tests;
 
 pub use handlers::router;

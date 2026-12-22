@@ -29,6 +29,8 @@ pub(crate) struct Db {
     pub(crate) hold_writes: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     /// Reads of the partner list so far.
     pub(crate) partner_list_reads: usize,
+    /// While set, another writer wins every create-only write of a record: a different record is stored at its index first.
+    pub(crate) steal_record_writes: bool,
     /// While set, every read of the partner list waits for a permit (none until the test adds them).
     pub(crate) hold_partner_lists: Option<Arc<tokio::sync::Semaphore>>,
 }
@@ -49,6 +51,7 @@ impl FakeFirestore {
             page_size: 2,
             hold_writes: None,
             partner_list_reads: 0,
+            steal_record_writes: false,
             hold_partner_lists: None,
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -229,7 +232,18 @@ async fn handle(
             None => StatusCode::NOT_FOUND.into_response(),
         },
         Method::PATCH => {
-            if query.contains("currentDocument.exists=false") && db.docs.contains_key(&rest) {
+            let create_only = query.contains("currentDocument.exists=false");
+            if create_only && db.steal_record_writes && rest.contains("/records/") {
+                let index = rest.rsplit('/').next().unwrap_or("0").to_string();
+                db.docs.entry(rest.clone()).or_insert_with(|| {
+                    json!({
+                        "index": {"integerValue": index},
+                        "record_hex": {"stringValue": hex::encode(b"another writer")},
+                        "submitted_at": {"integerValue": "1"},
+                    })
+                });
+            }
+            if create_only && db.docs.contains_key(&rest) {
                 return (
                     StatusCode::CONFLICT,
                     axum::Json(json!({"error": {"code": 409, "status": "ALREADY_EXISTS"}})),
