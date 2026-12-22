@@ -23,6 +23,7 @@ scripts/tests/container-limits.sh
 scripts/tests/container-caps.sh
 scripts/tests/mutants-speed.sh
 scripts/tests/mutants-output-dir.sh
+scripts/tests/fuzz-locks-agree.sh
 scripts/tests/build-admin-ui-retry.sh
 scripts/tests/gitignore-baseline.sh
 scripts/tests/governance-checks.sh
