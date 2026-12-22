@@ -89,12 +89,18 @@ fn parse_fail_times(f: &Value) -> Option<Vec<u64>> {
     (times.len() <= MAX_FAILS_PER_DAY).then_some(times)
 }
 
-fn optional_integer<T: std::str::FromStr + Default>(f: &Value, name: &str) -> T {
-    f.get(name)
-        .and_then(|v| v.get("integerValue"))
-        .and_then(|v| v.as_str())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_default()
+/// A counter field: 0 when missing (a document written before it existed); `None` when present but not the writer's form
+/// (an `integerValue` of decimal digits without leading zeros), so a damaged counter never reads as 0.
+fn optional_integer<T: std::str::FromStr + Default>(f: &Value, name: &str) -> Option<T> {
+    let Some(v) = f.get(name) else {
+        return Some(T::default());
+    };
+    let text = v.get("integerValue")?.as_str()?;
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits || (text.len() > 1 && text.starts_with('0')) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
@@ -115,9 +121,9 @@ fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
         code_hash,
         slug,
         created_at_secs,
-        attempts: optional_integer(f, "attempts"),
-        issued_in_window: optional_integer(f, "issued_in_window"),
-        window_start_secs: optional_integer(f, "window_start"),
+        attempts: optional_integer(f, "attempts")?,
+        issued_in_window: optional_integer(f, "issued_in_window")?,
+        window_start_secs: optional_integer(f, "window_start")?,
         fail_times: parse_fail_times(f)?,
     })
 }

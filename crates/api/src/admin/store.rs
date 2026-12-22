@@ -104,6 +104,10 @@ pub(crate) async fn get_partner(slug: &str) -> Option<PartnerRecord> {
 /// approach. Case-insensitive since email addresses are.
 pub(crate) async fn find_partner_by_email(email: &str) -> Option<PartnerRecord> {
     let needle = email.trim().to_lowercase();
+    // a blank email names nobody, even a partner stored without one
+    if needle.is_empty() {
+        return None;
+    }
     list_partners()
         .await
         .into_iter()
