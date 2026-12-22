@@ -658,3 +658,103 @@ mod race_tests {
         assert_eq!(doc.cleared().fail_times, vec![NOW - 5, NOW - 1]);
     }
 }
+
+#[cfg(test)]
+mod code_doc_props {
+    //! The login-code document reader: any stored document is read or refused, never a panic; the failure times survive the
+    //! writer and the reader; the only failure-times text read is the writer's own; and no more failure times are read than
+    //! the writer ever keeps. PR-time cases are few; set DLP_CASES for more.
+    use super::*;
+    use proptest::prelude::*;
+
+    fn cases() -> u32 {
+        std::env::var("DLP_CASES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10_000)
+    }
+
+    fn doc_with(times: &str) -> Value {
+        let mut v = login_code_fields("hash123", "acme", 1_700_000_000, 1);
+        v["fields"]["fail_times"] = json!({"stringValue": times});
+        v
+    }
+
+    /// Text near the failure-times shape: numbers with leading zeros, signs and overflow, separators, spaces, and
+    /// arbitrary characters, from none to many.
+    fn near_times() -> impl Strategy<Value = String> {
+        let token = prop_oneof![
+            "[0-9]{1,5}",
+            "0[0-9]{1,4}",
+            "[+-][0-9]{1,4}",
+            "[0-9]{20,24}",
+            "[ ,]{0,2}",
+            any::<String>(),
+        ];
+        proptest::collection::vec(token, 0..40).prop_map(|t| t.join(","))
+    }
+
+    fn json_value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            any::<i64>().prop_map(Value::from),
+            any::<String>().prop_map(Value::from),
+        ];
+        leaf.prop_recursive(3, 24, 4, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..4).prop_map(Value::from),
+                proptest::collection::btree_map("[a-z_]{1,12}", inner, 0..4)
+                    .prop_map(|m| Value::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn dlp1_any_stored_document_is_read_or_refused(v in json_value(), times in near_times()) {
+            let _ = parse_login_code_fields(&v);
+            let _ = parse_login_code_fields(&json!({"fields": v}));
+            let _ = parse_login_code_fields(&doc_with(&times));
+        }
+
+        #[test]
+        fn dlp2_failure_times_survive_the_writer_and_the_reader(
+            times in proptest::collection::vec(any::<u64>(), 0..=MAX_FAILS_PER_DAY)
+        ) {
+            let doc = LoginCodeDoc {
+                code_hash: "hash123".into(),
+                slug: "acme".into(),
+                created_at_secs: 1,
+                attempts: 0,
+                issued_in_window: 0,
+                window_start_secs: 0,
+                fail_times: times.clone(),
+            };
+            let back = parse_login_code_fields(&doc_fields(&doc)).expect("the writer's own document is read");
+            prop_assert_eq!(back.fail_times, times);
+        }
+
+        #[test]
+        fn dlp3_the_only_failure_times_text_read_is_the_writers_own(times in near_times()) {
+            if let Some(d) = parse_login_code_fields(&doc_with(&times)) {
+                let canonical: Vec<String> = d.fail_times.iter().map(u64::to_string).collect();
+                prop_assert_eq!(times.clone(), canonical.join(","), "read but not the writer's form: {:?}", times);
+            }
+        }
+
+        #[test]
+        fn dlp4_no_more_failure_times_are_read_than_the_writer_keeps(
+            times in prop_oneof![
+                near_times(),
+                proptest::collection::vec("[1-9][0-9]{0,9}", 0..30).prop_map(|t| t.join(",")),
+            ]
+        ) {
+            if let Some(d) = parse_login_code_fields(&doc_with(&times)) {
+                prop_assert!(d.fail_times.len() <= MAX_FAILS_PER_DAY, "{} failure times read", d.fail_times.len());
+            }
+        }
+    }
+}
