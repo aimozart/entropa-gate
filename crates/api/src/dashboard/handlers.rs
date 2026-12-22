@@ -13,10 +13,7 @@ use super::auth::{generate_login_code, new_session_for, verify_session, LOGIN_CO
 use super::store::{save_login_code, verify_and_consume_login_code};
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    crate::clock::now_secs()
 }
 
 fn session_secret() -> Option<String> {
@@ -192,6 +189,15 @@ pub(crate) async fn login_verify(Json(body): Json<LoginVerifyBody>) -> axum::res
     }
 }
 
+/// The customer a request's bearer session belongs to, if it carries a valid, unexpired one signed with `secret`.
+pub(crate) fn session_slug(headers: &HeaderMap, secret: &str) -> Option<String> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))?;
+    verify_session(token, secret, now_secs())
+}
+
 /// Gates every `/api/dashboard/{me,regenerate-key,contact}` route behind a
 /// valid bearer session token, inserting the authenticated slug into request
 /// extensions for handlers to read -- a customer can only ever act on their
@@ -204,11 +210,7 @@ pub(crate) async fn require_customer_session(
     let Some(secret) = session_secret() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
     };
-    let token = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    let Some(slug) = token.and_then(|t| verify_session(t, &secret, now_secs())) else {
+    let Some(slug) = session_slug(&headers, &secret) else {
         return (StatusCode::UNAUTHORIZED, "").into_response();
     };
     request.extensions_mut().insert(CustomerSlug(slug));

@@ -14,6 +14,7 @@
 //! marketing HTML.
 
 mod admin;
+mod clock;
 /// The admin panel's router and its login limits.
 pub use admin::limit::{
     admin_secret_at_start, LoginLimiter, ADMIN_FAIL_WINDOW_SECS, ADMIN_MAX_FAILS,

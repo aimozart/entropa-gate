@@ -58,9 +58,7 @@ pub(crate) fn admin_session_cookie(secret: &str, now: u64) -> String {
 }
 
 pub(crate) fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    crate::clock::now_secs()
 }
 
 /// Pure, testable auth check: does `headers` carry a bearer token matching

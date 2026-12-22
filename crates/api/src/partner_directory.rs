@@ -85,10 +85,7 @@ struct Cached {
 const CACHE_TTL_SECS: u64 = 30;
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    crate::clock::now_secs()
 }
 
 /// The real directory: Firestore-backed via the existing Admin CRM partner
