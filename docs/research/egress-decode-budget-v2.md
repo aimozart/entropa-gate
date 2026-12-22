@@ -32,3 +32,17 @@ words 14.8x; a credential line cut by a hyphen every 4 characters 15.4x; one lin
 - Known cost: a perfectly regular hyphen-grouped line longer than about 73 characters exceeds its allowance and is
   blocked. Ordinary prose rarely has a hyphen at exactly every fourth to ninth character twice or more; eval_dev_ml
   will show whether this matters.
+
+## Results (measured after the change, on the build machine)
+- First attempt, 8 x leaf length + 512: prediction 1 failed. 103 of 600 clean eval_dev_ml messages were refused with
+  budget_exceeded (54 prose, 49 email): a line with an ordinary hyphenated word gets a remove-all-hyphens candidate
+  and its compounds, more than 8x on paragraph lines of 300 to 500 bytes. Also db7 passed, against the prediction.
+  Not committed.
+- Shipped, 24 x leaf length (a leaf makes at most 24 candidates, none longer than itself, so an ordinary leaf cannot
+  run out): eval_dev_ml clean refused 0 of 600, credentials blocked 120 of 120 (114 before). Earlier dev sets: no
+  row changed on either engine; the pinned hash of the 18,220 default-engine dev decisions is unchanged. p99 on the
+  clean_f rows 65 us (70 before). Worst case at the 64 KiB cap, best of 5: 300 lines of hyphens 51.3 ms (28.2 before),
+  one line of hyphens 30.2 ms (30.4), hyphen-word lines 33.5 ms (20.7), prose lines 14.5 ms (14.1); peak memory
+  18.9 MB (17.5 before). All four are allowed: the outer budget bounds them, it does not refuse them.
+- Expected failures that were checked: k5's pinned total bound (changed in its own commit, needs approval). db7 and
+  w1 pass.
