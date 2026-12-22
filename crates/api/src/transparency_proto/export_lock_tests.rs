@@ -43,3 +43,44 @@ async fn the_hook_runs_once_per_exported_record() {
     assert_eq!(out["record_count"], 3);
     assert_eq!(calls.get(), 3);
 }
+
+#[tokio::test]
+async fn ex2_the_export_is_built_with_the_partners_lock_free() {
+    let f = FakeFirestore::start().await;
+    let s = acme_with_three_records(&f).await;
+    let held = Rc::new(Cell::new(0));
+    let (h, probe) = (held.clone(), s.clone());
+    export_hook::set(Some(Box::new(move || {
+        if probe.partners.try_lock().is_err() {
+            h.set(h.get() + 1);
+        }
+    })));
+    let out = export(&s).await;
+    export_hook::set(None);
+    assert_eq!(out["record_count"], 3);
+    assert_eq!(
+        held.get(),
+        0,
+        "records were built while every partner's tree stayed locked"
+    );
+}
+
+#[tokio::test]
+async fn ex2b_the_export_still_carries_every_record_and_the_checkpoint() {
+    let f = FakeFirestore::start().await;
+    let s = acme_with_three_records(&f).await;
+    let out = export(&s).await;
+    assert_eq!(out["partner"], "acme");
+    assert_eq!(out["checkpoint_size"], 3);
+    assert!(out["checkpoint_signature"].is_string());
+    let records = out["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    for (i, r) in records.iter().enumerate() {
+        assert_eq!(r["index"], i);
+        assert_eq!(r["timestamp"], 100 + i as u64);
+        assert_eq!(
+            r["hash"],
+            hex::encode(entropa_core::merkle::leaf_hash(format!("r{i}").as_bytes()))
+        );
+    }
+}

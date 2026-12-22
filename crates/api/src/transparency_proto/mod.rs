@@ -16,6 +16,8 @@
 //! `/block/{partner}/{index}`) need no key or session, so anyone who knows or guesses a partner's slug can read that
 //! partner's records (payload hashes and labels), their submission times and how many there are.
 
+#[cfg(test)]
+mod contact_route_tests;
 mod export;
 #[cfg(test)]
 mod export_lock_tests;
