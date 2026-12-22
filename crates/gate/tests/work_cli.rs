@@ -265,7 +265,10 @@ fn c4_verify_with_a_size_and_root_checks_that_the_ledger_extends_them() {
     };
     let (code, out, _) = ext("1", &first);
     assert_eq!(code, 0);
-    assert!(out.trim_end().ends_with("extends=1"), "{out}");
+    assert!(
+        out.lines().next().unwrap_or("").ends_with("extends=1"),
+        "{out}"
+    );
     assert_eq!(ext("1", H1).0, 1, "another root does not extend");
     assert_eq!(ext("3", &first).0, 1, "a shorter ledger does not extend");
     assert_eq!(
