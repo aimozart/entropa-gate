@@ -401,8 +401,6 @@ pub fn router(state: ProtoState) -> Router {
         // The private customer dashboard: passwordless email-code login and
         // authenticated self-service (account status, key regeneration, contact).
         .merge(crate::dashboard::router())
-        // The public contact form (entropa.space/contact) -- real server-side send
-        // via the same gmail.rs domain-wide-delegation path, not a client-side
-        // mailto: link. No auth: prospects haven't signed up yet.
-        .merge(crate::contact::router())
+    // No public contact form here: it lives only in its own service, which limits what each client and all clients
+    // together can send.
 }
