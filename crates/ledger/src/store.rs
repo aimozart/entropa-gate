@@ -539,6 +539,16 @@ fn write_line_at(dir: &Path, file: &str, line: &str) -> Result<(), LedgerError> 
             let _ = f.sync_data();
             std::process::abort();
         }
+        let short = if file == "records.log" {
+            "short-record"
+        } else {
+            "short-checkpoint"
+        };
+        if crate::faults::hit(short) {
+            let _ = f.write_all(&line.as_bytes()[..line.len() / 2]);
+            let _ = f.sync_data();
+            return Err(LedgerError::Io("StorageFull".into()));
+        }
     }
     f.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
     f.sync_data().map_err(io)
