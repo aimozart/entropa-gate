@@ -120,3 +120,16 @@ async fn tp8_a_read_that_failed_at_start_never_leads_to_an_overwrite() {
         assert_eq!(stored(&f, i), r(i), "stored record {i} was overwritten");
     }
 }
+
+#[tokio::test]
+async fn tp9_partners_past_the_first_page_of_the_registry_are_resumed() {
+    let f = FakeFirestore::start().await;
+    for (n, slug) in ["acme", "bolt", "cork", "dove", "echo"].iter().enumerate() {
+        f.put_partner(slug);
+        f.put_record(E, slug, 0, b"r0", 100 + n as u64);
+    }
+    let s = ProtoState::resume(E, Probe::spawn()).await.unwrap();
+    for slug in ["acme", "bolt", "cork", "dove", "echo"] {
+        assert_eq!(s.len(slug), 1, "{slug} was not resumed");
+    }
+}
