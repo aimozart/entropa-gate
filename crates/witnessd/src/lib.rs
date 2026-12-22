@@ -312,8 +312,30 @@ pub fn max_future_secs(value: Option<&str>) -> Result<u64, String> {
 /// does (`store_keeps_times`) or does not keep checkpoint times, from the value of WITNESS_REQUIRE_TIME: the start-up line
 /// to log, or the refusal to start.
 pub fn time_rule(store_keeps_times: bool, require: Option<&str>) -> Result<String, String> {
-    let _ = (store_keeps_times, require);
-    Ok(String::new())
+    let required = match require {
+        None | Some("") => false,
+        Some("1") => true,
+        Some(_) => {
+            return Err(
+                "WITNESS_REQUIRE_TIME must be unset or exactly 1: refusing to start".to_string(),
+            )
+        }
+    };
+    match (store_keeps_times, required) {
+        (true, _) => Ok(
+            "witness time rule: active (the state store keeps checkpoint times; a checkpoint dated before the last \
+             cosigned one is refused)"
+                .to_string(),
+        ),
+        (false, false) => Ok(
+            "witness time rule: inactive (this state store keeps no checkpoint times, so a checkpoint dated before the \
+             last cosigned one is not refused; WITNESS_REQUIRE_TIME=1 refuses such a store)"
+                .to_string(),
+        ),
+        (false, true) => Err(
+            "WITNESS_REQUIRE_TIME=1 but the state store keeps no checkpoint times: refusing to start".to_string(),
+        ),
+    }
 }
 
 type Shared = Arc<Witness<BoxStore, BoxSigner>>;
@@ -388,6 +410,12 @@ where
         "WITNESS_MAX_FUTURE_SECS",
         raw_future.as_deref(),
     )?)?;
+    let raw_require = std::env::var_os("WITNESS_REQUIRE_TIME");
+    let rule = time_rule(
+        store.stores_time(),
+        entropa_core::env_text::env_text("WITNESS_REQUIRE_TIME", raw_require.as_deref())?,
+    )?;
+    eprintln!("{rule}");
     let w = Witness::new(logs, BoxStore(Box::new(store)), BoxSigner(signer))
         .map_err(|e| format!("bad configuration: {e:?}"))?
         .with_max_future_secs(future);
