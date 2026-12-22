@@ -6,6 +6,8 @@
 pub struct PulledMessage {
     pub ack_id: String,
     pub data: Vec<u8>,
+    /// The message's Pub/Sub id, the same on every redelivery.
+    pub message_id: Option<String>,
 }
 
 pub trait Subscriber: Send + Sync {
@@ -32,6 +34,8 @@ fn decode_pull_response(body: &[u8]) -> Result<(Vec<PulledMessage>, Vec<String>)
     #[derive(serde::Deserialize)]
     struct PubSubMessage {
         data: String,
+        #[serde(rename = "messageId", default)]
+        message_id: Option<String>,
     }
     #[derive(serde::Deserialize)]
     struct PullResponse {
@@ -47,6 +51,7 @@ fn decode_pull_response(body: &[u8]) -> Result<(Vec<PulledMessage>, Vec<String>)
             Ok(data) => messages.push(PulledMessage {
                 ack_id: env.ack_id,
                 data,
+                message_id: env.message.message_id,
             }),
             Err(_) => undecodable.push(env.ack_id),
         }
@@ -131,6 +136,8 @@ impl Subscriber for PubSubSubscriber {
 pub struct FakeSubscriber {
     pub queue: std::sync::Mutex<Vec<PulledMessage>>,
     pub acked: std::sync::Mutex<Vec<String>>,
+    /// This many next acks fail and acknowledge nothing.
+    pub fail_acks: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeSubscriber {
@@ -138,6 +145,16 @@ impl FakeSubscriber {
         self.queue.lock().unwrap().push(PulledMessage {
             ack_id: ack_id.to_string(),
             data: data.to_vec(),
+            message_id: None,
+        });
+    }
+
+    /// Queue a message that carries a Pub/Sub message id.
+    pub fn push_with_id(&self, ack_id: &str, message_id: &str, data: &[u8]) {
+        self.queue.lock().unwrap().push(PulledMessage {
+            ack_id: ack_id.to_string(),
+            data: data.to_vec(),
+            message_id: Some(message_id.to_string()),
         });
     }
 }
@@ -150,6 +167,14 @@ impl Subscriber for FakeSubscriber {
     }
 
     async fn ack(&self, ack_ids: &[String]) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        if self
+            .fail_acks
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err("fake subscriber configured to fail an ack".to_string());
+        }
         self.acked.lock().unwrap().extend_from_slice(ack_ids);
         Ok(())
     }
@@ -230,5 +255,32 @@ mod batch_tests {
         let (m, u) = decode_pull_response(b"{}").unwrap();
         assert!(m.is_empty() && u.is_empty());
         assert!(decode_pull_response(b"not json").is_err());
+    }
+}
+
+#[cfg(test)]
+mod fake_ack_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failing_ack_acknowledges_nothing_and_the_next_one_works() {
+        let s = FakeSubscriber::default();
+        s.fail_acks.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(s.ack(&["a".to_string()]).await.is_err());
+        assert!(s.acked.lock().unwrap().is_empty());
+        s.ack(&["b".to_string()]).await.unwrap();
+        assert_eq!(*s.acked.lock().unwrap(), ["b".to_string()]);
+    }
+
+    #[test]
+    fn a_pulled_message_keeps_its_message_id() {
+        use base64::Engine;
+        let data = base64::engine::general_purpose::STANDARD.encode(b"{}");
+        let body = serde_json::json!({"receivedMessages": [
+            {"ackId": "a1", "message": {"data": data, "messageId": "m-1"}}
+        ]})
+        .to_string();
+        let (m, _) = decode_pull_response(body.as_bytes()).unwrap();
+        assert_eq!(m[0].message_id.as_deref(), Some("m-1"));
     }
 }

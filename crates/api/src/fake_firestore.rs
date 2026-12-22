@@ -1,6 +1,8 @@
 //! Test builds only: a loopback stand-in for the Firestore REST calls this crate makes (list a collection in pages, read,
 //! write with an optional `currentDocument.exists=false` precondition, delete), with switches that make the partner list or
-//! a page of records fail. Writes without the precondition replace the document, as Firestore's own PATCH does.
+//! a page of records fail. Writes without the precondition replace the document, as Firestore's own PATCH does. A
+//! `documents:commit` applies all its writes or none: any write's `currentDocument.exists=false` precondition that fails
+//! refuses the whole commit.
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -33,6 +35,8 @@ pub(crate) struct Db {
     pub(crate) steal_record_writes: bool,
     /// While set, every read of the partner list waits for a permit (none until the test adds them).
     pub(crate) hold_partner_lists: Option<Arc<tokio::sync::Semaphore>>,
+    /// This many next writes of a record (alone or in a commit) answer 500 and store nothing.
+    pub(crate) fail_record_writes: usize,
 }
 
 pub(crate) struct FakeFirestore {
@@ -53,6 +57,7 @@ impl FakeFirestore {
             partner_list_reads: 0,
             steal_record_writes: false,
             hold_partner_lists: None,
+            fail_record_writes: 0,
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -160,6 +165,9 @@ async fn handle(
     body: Bytes,
 ) -> axum::response::Response {
     let path = uri.path().replace("%28", "(").replace("%29", ")");
+    if method == Method::POST && path == format!("{}:commit", PREFIX.trim_end_matches('/')) {
+        return commit(&db, &body);
+    }
     let Some(rest) = path.strip_prefix(PREFIX) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -232,6 +240,10 @@ async fn handle(
             None => StatusCode::NOT_FOUND.into_response(),
         },
         Method::PATCH => {
+            if rest.contains("/records/") && db.fail_record_writes > 0 {
+                db.fail_record_writes -= 1;
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
             let create_only = query.contains("currentDocument.exists=false");
             if create_only && db.steal_record_writes && rest.contains("/records/") {
                 let index = rest.rsplit('/').next().unwrap_or("0").to_string();
@@ -265,6 +277,42 @@ async fn handle(
     }
 }
 
+/// `documents:commit`: every write is an `update` with its full `name`, optionally with `currentDocument.exists: false`;
+/// all are applied, or none when any precondition fails (409) or a record write is set to fail (500).
+fn commit(db: &Arc<Mutex<Db>>, body: &[u8]) -> axum::response::Response {
+    let Ok(v) = serde_json::from_slice::<Value>(body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let full = full_name("");
+    let mut writes = Vec::new();
+    for w in v["writes"].as_array().cloned().unwrap_or_default() {
+        let Some(path) = w["update"]["name"]
+            .as_str()
+            .and_then(|n| n.strip_prefix(&full))
+        else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let create_only = w["currentDocument"]["exists"] == json!(false);
+        writes.push((path.to_string(), w["update"]["fields"].clone(), create_only));
+    }
+    let mut db = db.lock().unwrap();
+    if db.fail_record_writes > 0 && writes.iter().any(|(p, _, _)| p.contains("/records/")) {
+        db.fail_record_writes -= 1;
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if writes.iter().any(|(p, _, c)| *c && db.docs.contains_key(p)) {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(json!({"error": {"code": 409, "status": "ALREADY_EXISTS"}})),
+        )
+            .into_response();
+    }
+    for (p, f, _) in writes {
+        db.docs.insert(p, f);
+    }
+    axum::Json(json!({"writeResults": []})).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +330,41 @@ mod tests {
             .unwrap();
         assert_eq!(records, vec![(b"r0".to_vec(), 7)]);
         assert_eq!(f.record("e", "acme", 0), Some((b"r0".to_vec(), 7)));
+    }
+
+    #[tokio::test]
+    async fn a_commit_applies_all_its_writes_or_none() {
+        let f = FakeFirestore::start().await;
+        let url = format!(
+            "{}/v1/projects/p/databases/(default)/documents:commit",
+            f.base
+        );
+        let write = |path: &str| {
+            json!({"update": {"name": full_name(path), "fields": {"x": {"stringValue": path}}},
+                   "currentDocument": {"exists": false}})
+        };
+        let c = reqwest::Client::new();
+        let ok = c
+            .post(&url)
+            .json(&json!({"writes": [write("a/1"), write("b/1")]}))
+            .send()
+            .await
+            .unwrap();
+        assert!(ok.status().is_success());
+        let refused = c
+            .post(&url)
+            .json(&json!({"writes": [write("a/2"), write("b/1")]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        let docs =
+            f.db.lock()
+                .unwrap()
+                .docs
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+        assert_eq!(docs, ["a/1", "b/1"], "a refused commit wrote something");
     }
 }
