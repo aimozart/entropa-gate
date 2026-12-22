@@ -32,9 +32,14 @@ where
     let public = Router::new()
         .route(
             "/api/dashboard/login/request",
-            post(handlers::login_request),
+            post(handlers::login_request)
+                .layer(axum::middleware::from_fn(handlers::limit_login_request)),
         )
-        .route("/api/dashboard/login/verify", post(handlers::login_verify));
+        .route(
+            "/api/dashboard/login/verify",
+            post(handlers::login_verify)
+                .layer(axum::middleware::from_fn(handlers::limit_login_verify)),
+        );
 
     let protected = Router::new()
         .route("/api/dashboard/me", get(handlers::me))

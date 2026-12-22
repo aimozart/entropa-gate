@@ -31,9 +31,19 @@ pub(crate) struct LoginCodeDoc {
     /// New codes issued for this email since `window_start_secs`.
     issued_in_window: u32,
     window_start_secs: u64,
+    /// The times of this email's failed guesses within the last [`FAIL_WINDOW_SECS`], oldest first.
+    fail_times: Vec<u64>,
 }
 
 impl LoginCodeDoc {
+    /// This email's failures still inside the window at `now` (a time ahead of `now` is kept: it counts until it is old).
+    fn recent_fails(&self, now_secs: u64) -> Vec<u64> {
+        self.fail_times
+            .iter()
+            .copied()
+            .filter(|t| t.saturating_add(FAIL_WINDOW_SECS) > now_secs)
+            .collect()
+    }
     fn cleared(&self) -> Self {
         Self {
             code_hash: String::new(),
@@ -48,7 +58,35 @@ fn doc_fields(d: &LoginCodeDoc) -> Value {
     let mut v = login_code_fields(&d.code_hash, &d.slug, d.created_at_secs, d.attempts);
     v["fields"]["issued_in_window"] = json!({"integerValue": d.issued_in_window.to_string()});
     v["fields"]["window_start"] = json!({"integerValue": d.window_start_secs.to_string()});
+    let times: Vec<String> = d.fail_times.iter().map(u64::to_string).collect();
+    v["fields"]["fail_times"] = json!({"stringValue": times.join(",")});
     v
+}
+
+/// The failure times stored in a document: none when the field is missing (a document written before the field existed);
+/// `None` when it holds anything but the writer's text (comma-separated numbers without leading zeros, at most
+/// [`MAX_FAILS_PER_DAY`]): the document is then refused, never read as no failures.
+fn parse_fail_times(f: &Value) -> Option<Vec<u64>> {
+    let Some(v) = f.get("fail_times") else {
+        return Some(Vec::new());
+    };
+    let text = v.get("stringValue")?.as_str()?;
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let times: Vec<u64> = text
+        .split(',')
+        .map(|t| {
+            // exactly as the writer writes a number: digits, no leading zero (but "0" itself)
+            let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+            if !digits || (t.len() > 1 && t.starts_with('0')) {
+                return None;
+            }
+            t.parse().ok()
+        })
+        .collect::<Option<_>>()?;
+    // the writer never keeps more than MAX_FAILS_PER_DAY
+    (times.len() <= MAX_FAILS_PER_DAY).then_some(times)
 }
 
 fn optional_integer<T: std::str::FromStr + Default>(f: &Value, name: &str) -> T {
@@ -80,6 +118,7 @@ fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
         attempts: optional_integer(f, "attempts"),
         issued_in_window: optional_integer(f, "issued_in_window"),
         window_start_secs: optional_integer(f, "window_start"),
+        fail_times: parse_fail_times(f)?,
     })
 }
 
@@ -91,6 +130,12 @@ const MAX_ATTEMPTS: u32 = 5;
 /// New login codes per email per hour; with [`MAX_ATTEMPTS`], this bounds guesses per email per hour.
 pub(crate) const MAX_CODES_PER_HOUR: u32 = 3;
 const CODE_WINDOW_SECS: u64 = 3600;
+
+/// Failed guesses per email in any [`FAIL_WINDOW_SECS`]; past it, every guess for that email is refused until the oldest
+/// failure leaves the window.
+pub(crate) const MAX_FAILS_PER_DAY: usize = 10;
+/// The window of [`MAX_FAILS_PER_DAY`], in seconds.
+pub(crate) const FAIL_WINDOW_SECS: u64 = 24 * 3600;
 
 /// How many times a check or an issue re-reads after losing a race to another writer before it refuses.
 const MAX_RACE_RETRIES: usize = 8;
@@ -142,6 +187,11 @@ pub(crate) async fn issue_login_code<D: CodeDocs>(
             attempts: 0,
             issued_in_window: issued + 1,
             window_start_secs: window_start,
+            // a new code never forgets the email's recent failures
+            fail_times: current
+                .as_ref()
+                .map(|(d, _)| d.recent_fails(now_secs))
+                .unwrap_or_default(),
         };
         if docs.put_if(&id, &doc, version).await {
             return true;
@@ -168,6 +218,11 @@ pub(crate) async fn check_login_code<D: CodeDocs>(
         if doc.code_hash.is_empty() {
             return CodeCheck::NoCode;
         }
+        // too many failures for this email in the window: every guess, even the right code, is refused unchecked
+        let mut fails = doc.recent_fails(now_secs);
+        if fails.len() >= MAX_FAILS_PER_DAY {
+            return CodeCheck::NoCode;
+        }
         if !super::auth::is_code_within_ttl(doc.created_at_secs, now_secs)
             || doc.attempts >= MAX_ATTEMPTS
         {
@@ -175,7 +230,10 @@ pub(crate) async fn check_login_code<D: CodeDocs>(
             return CodeCheck::NoCode;
         }
         let correct = crate::secret::secret_eq(code_hash.as_bytes(), doc.code_hash.as_bytes());
-        let next = if correct || doc.attempts + 1 >= MAX_ATTEMPTS {
+        if !correct {
+            fails.push(now_secs);
+        }
+        let mut next = if correct || doc.attempts + 1 >= MAX_ATTEMPTS {
             doc.cleared()
         } else {
             LoginCodeDoc {
@@ -183,6 +241,7 @@ pub(crate) async fn check_login_code<D: CodeDocs>(
                 ..doc.clone()
             }
         };
+        next.fail_times = fails;
         if docs.put_if(&id, &next, Some(&version)).await {
             return if correct {
                 CodeCheck::Correct(doc.slug)
@@ -511,5 +570,197 @@ mod race_tests {
             .unwrap()
             .get(&doc_id(EMAIL))
             .is_none_or(|(d, _)| d.code_hash.is_empty()));
+    }
+
+    /// Every guess an attacker gets checked (answered `Wrong`) when it asks for a new code whenever it may and guesses as
+    /// often as it is let, every minute for two days.
+    async fn attack_two_days(docs: &MemDocs) -> Vec<u64> {
+        let h = crate::admin::crypto::hash_key("123456");
+        let mut checked = Vec::new();
+        let mut guess = 0u32;
+        for minute in 0..2 * 24 * 60u64 {
+            let t = NOW + minute * 60;
+            let _ = issue_login_code(docs, EMAIL, &h, "acme", t).await;
+            for _ in 0..6 {
+                guess += 1;
+                // never the right code
+                if check_login_code(docs, EMAIL, &format!("{:06}", 200_000 + guess), t).await
+                    == CodeCheck::Wrong
+                {
+                    checked.push(t);
+                }
+            }
+        }
+        checked
+    }
+
+    #[tokio::test]
+    async fn r7_failed_guesses_per_email_are_at_most_ten_in_any_24_hours() {
+        let checked = attack_two_days(&MemDocs::default()).await;
+        assert!(!checked.is_empty());
+        for (i, start) in checked.iter().enumerate() {
+            let in_window = checked[i..]
+                .iter()
+                .take_while(|t| **t < start + FAIL_WINDOW_SECS)
+                .count();
+            assert!(
+                in_window <= MAX_FAILS_PER_DAY,
+                "{in_window} guesses were checked in the 24 hours from {start}; {} in two days",
+                checked.len()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn r8_after_ten_failures_even_the_right_code_is_refused_until_the_oldest_leaves_the_window(
+    ) {
+        let docs = MemDocs::default();
+        let h = crate::admin::crypto::hash_key("123456");
+        let mut wrong = 0;
+        for k in 0..2u64 {
+            assert!(issue_login_code(&docs, EMAIL, &h, "acme", NOW + k).await);
+            for g in 0..5u64 {
+                let r = check_login_code(
+                    &docs,
+                    EMAIL,
+                    &format!("{:06}", 300_000 + k * 10 + g),
+                    NOW + k,
+                )
+                .await;
+                assert_eq!(r, CodeCheck::Wrong);
+                wrong += 1;
+            }
+        }
+        assert_eq!(wrong, MAX_FAILS_PER_DAY);
+        // a third code this hour is still issued, but the email is locked: the right code gets the answer a wrong one gets
+        assert!(issue_login_code(&docs, EMAIL, &h, "acme", NOW + 2).await);
+        assert_ne!(
+            check_login_code(&docs, EMAIL, "123456", NOW + 3).await,
+            CodeCheck::Correct("acme".into()),
+            "a locked email accepted its right code"
+        );
+        // once the oldest failure is 24 hours old, a new code works again
+        let later = NOW + FAIL_WINDOW_SECS + 1;
+        assert!(issue_login_code(&docs, EMAIL, &h, "acme", later).await);
+        assert_eq!(
+            check_login_code(&docs, EMAIL, "123456", later).await,
+            CodeCheck::Correct("acme".into())
+        );
+    }
+
+    #[test]
+    fn r9_the_failure_times_are_stored_with_the_code_and_survive_a_cleared_code() {
+        let doc = LoginCodeDoc {
+            code_hash: "hash123".into(),
+            slug: "acme".into(),
+            created_at_secs: NOW,
+            attempts: 2,
+            issued_in_window: 1,
+            window_start_secs: NOW,
+            fail_times: vec![NOW - 5, NOW - 1],
+        };
+        let back = parse_login_code_fields(&doc_fields(&doc)).expect("should parse");
+        assert_eq!(back.fail_times, vec![NOW - 5, NOW - 1], "not stored");
+        assert_eq!(doc.cleared().fail_times, vec![NOW - 5, NOW - 1]);
+    }
+}
+
+#[cfg(test)]
+mod code_doc_props {
+    //! The login-code document reader: any stored document is read or refused, never a panic; the failure times survive the
+    //! writer and the reader; the only failure-times text read is the writer's own; and no more failure times are read than
+    //! the writer ever keeps. PR-time cases are few; set DLP_CASES for more.
+    use super::*;
+    use proptest::prelude::*;
+
+    fn cases() -> u32 {
+        std::env::var("DLP_CASES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10_000)
+    }
+
+    fn doc_with(times: &str) -> Value {
+        let mut v = login_code_fields("hash123", "acme", 1_700_000_000, 1);
+        v["fields"]["fail_times"] = json!({"stringValue": times});
+        v
+    }
+
+    /// Text near the failure-times shape: numbers with leading zeros, signs and overflow, separators, spaces, and
+    /// arbitrary characters, from none to many.
+    fn near_times() -> impl Strategy<Value = String> {
+        let token = prop_oneof![
+            "[0-9]{1,5}",
+            "0[0-9]{1,4}",
+            "[+-][0-9]{1,4}",
+            "[0-9]{20,24}",
+            "[ ,]{0,2}",
+            any::<String>(),
+        ];
+        proptest::collection::vec(token, 0..40).prop_map(|t| t.join(","))
+    }
+
+    fn json_value() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            any::<i64>().prop_map(Value::from),
+            any::<String>().prop_map(Value::from),
+        ];
+        leaf.prop_recursive(3, 24, 4, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..4).prop_map(Value::from),
+                proptest::collection::btree_map("[a-z_]{1,12}", inner, 0..4)
+                    .prop_map(|m| Value::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn dlp1_any_stored_document_is_read_or_refused(v in json_value(), times in near_times()) {
+            let _ = parse_login_code_fields(&v);
+            let _ = parse_login_code_fields(&json!({"fields": v}));
+            let _ = parse_login_code_fields(&doc_with(&times));
+        }
+
+        #[test]
+        fn dlp2_failure_times_survive_the_writer_and_the_reader(
+            times in proptest::collection::vec(any::<u64>(), 0..=MAX_FAILS_PER_DAY)
+        ) {
+            let doc = LoginCodeDoc {
+                code_hash: "hash123".into(),
+                slug: "acme".into(),
+                created_at_secs: 1,
+                attempts: 0,
+                issued_in_window: 0,
+                window_start_secs: 0,
+                fail_times: times.clone(),
+            };
+            let back = parse_login_code_fields(&doc_fields(&doc)).expect("the writer's own document is read");
+            prop_assert_eq!(back.fail_times, times);
+        }
+
+        #[test]
+        fn dlp3_the_only_failure_times_text_read_is_the_writers_own(times in near_times()) {
+            if let Some(d) = parse_login_code_fields(&doc_with(&times)) {
+                let canonical: Vec<String> = d.fail_times.iter().map(u64::to_string).collect();
+                prop_assert_eq!(times.clone(), canonical.join(","), "read but not the writer's form: {:?}", times);
+            }
+        }
+
+        #[test]
+        fn dlp4_no_more_failure_times_are_read_than_the_writer_keeps(
+            times in prop_oneof![
+                near_times(),
+                proptest::collection::vec("[1-9][0-9]{0,9}", 0..30).prop_map(|t| t.join(",")),
+            ]
+        ) {
+            if let Some(d) = parse_login_code_fields(&doc_with(&times)) {
+                prop_assert!(d.fail_times.len() <= MAX_FAILS_PER_DAY, "{} failure times read", d.fail_times.len());
+            }
+        }
     }
 }

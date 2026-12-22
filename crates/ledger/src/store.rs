@@ -248,7 +248,12 @@ pub struct FileStore {
     core: Core,
     read_only: bool,
     repairs: Vec<String>,
+    /// Set when a write failed: the file may end with part of a line, so every later write is refused until the store is opened
+    /// again (the open repairs the cut line). Reads go on.
+    poisoned: bool,
 }
+
+const POISONED: &str = "a write failed on this handle; open the store again";
 
 /// The bytes after the last newline of `bytes`, when the file does not end with one: (length kept, the cut tail).
 fn cut_tail(bytes: &[u8]) -> Option<(usize, &[u8])> {
@@ -319,6 +324,7 @@ impl FileStore {
             core: Core::default(),
             read_only: false,
             repairs: Vec::new(),
+            poisoned: false,
         };
         store.repair_cut_tails()?;
         store.load()?;
@@ -337,6 +343,7 @@ impl FileStore {
             core: Core::default(),
             read_only: true,
             repairs: Vec::new(),
+            poisoned: false,
         };
         store.load()?;
         Ok(store)
@@ -415,6 +422,9 @@ impl FileStore {
     pub fn set_aside_records_after(&mut self, keep: usize) -> Result<Option<String>, LedgerError> {
         if self.read_only {
             return Err(LedgerError::Io("the store is open read-only".into()));
+        }
+        if self.poisoned {
+            return Err(LedgerError::Io(POISONED.into()));
         }
         let covered = match self.core.checkpoints.last() {
             Some(AnyCheckpoint::V1(c)) => c.size,
@@ -512,11 +522,16 @@ impl FileStore {
         Ok(())
     }
 
-    fn write_line(&self, file: &str, line: &str) -> Result<(), LedgerError> {
+    fn write_line(&mut self, file: &str, line: &str) -> Result<(), LedgerError> {
         if self.read_only {
             return Err(LedgerError::Io("the store is open read-only".into()));
         }
-        write_line_at(&self.dir, file, line)
+        if self.poisoned {
+            return Err(LedgerError::Io(POISONED.into()));
+        }
+        let r = write_line_at(&self.dir, file, line);
+        self.poisoned = r.is_err();
+        r
     }
 }
 
@@ -538,6 +553,16 @@ fn write_line_at(dir: &Path, file: &str, line: &str) -> Result<(), LedgerError> 
             let _ = f.write_all(&line.as_bytes()[..line.len() / 2]);
             let _ = f.sync_data();
             std::process::abort();
+        }
+        let short = if file == "records.log" {
+            "short-record"
+        } else {
+            "short-checkpoint"
+        };
+        if crate::faults::hit(short) {
+            let _ = f.write_all(&line.as_bytes()[..line.len() / 2]);
+            let _ = f.sync_data();
+            return Err(LedgerError::Io("StorageFull".into()));
         }
     }
     f.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
@@ -658,6 +683,8 @@ pub struct WarmWriter {
     last: Option<AnyCheckpoint>,
     records: Option<Fingerprint>,
     checkpoints: Option<Fingerprint>,
+    /// Set when a write failed (see [`FileStore`]): every later write is refused; make the writer again from a full open.
+    poisoned: bool,
 }
 
 impl FileStore {
@@ -666,6 +693,9 @@ impl FileStore {
     pub fn into_warm(mut self) -> Result<WarmWriter, LedgerError> {
         if self.read_only {
             return Err(LedgerError::Io("the store is open read-only".into()));
+        }
+        if self.poisoned {
+            return Err(LedgerError::Io(POISONED.into()));
         }
         let size = self.core.records.len();
         let last = self.core.checkpoints.last().cloned();
@@ -696,6 +726,7 @@ impl FileStore {
             size,
             frontier,
             last,
+            poisoned: false,
         })
     }
 }
@@ -768,6 +799,9 @@ impl WarmWriter {
     }
 
     fn locked(&self) -> Result<(), LedgerError> {
+        if self.poisoned {
+            return Err(LedgerError::Io(POISONED.into()));
+        }
         if self.lock.is_none() {
             return Err(LedgerError::Io(
                 "the warm writer does not hold the lock (resume first)".into(),
@@ -780,7 +814,10 @@ impl WarmWriter {
     pub fn append(&mut self, record: &[u8]) -> Result<usize, LedgerError> {
         self.locked()?;
         Core::check_record(record)?;
-        write_line_at(&self.dir, "records.log", &hex::encode(record))?;
+        if let Err(e) = write_line_at(&self.dir, "records.log", &hex::encode(record)) {
+            self.poisoned = true;
+            return Err(e);
+        }
         Self::push_leaf(&mut self.frontier, self.size, leaf_hash(record));
         self.size += 1;
         self.records = fingerprint(&self.dir.join("records.log"))?;
@@ -816,7 +853,10 @@ impl WarmWriter {
 
     fn write_checkpoint(&mut self, line: &str, cp: AnyCheckpoint) -> Result<(), LedgerError> {
         crate::raw::check_checkpoint_line(line)?;
-        write_line_at(&self.dir, "checkpoints.log", line)?;
+        if let Err(e) = write_line_at(&self.dir, "checkpoints.log", line) {
+            self.poisoned = true;
+            return Err(e);
+        }
         self.last = Some(cp);
         self.checkpoints = fingerprint(&self.dir.join("checkpoints.log"))?;
         Ok(())
