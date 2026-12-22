@@ -285,7 +285,8 @@ const LEAF_MAX: usize = 4096;
 /// EG1c: candidates made from a whole LEAF rather than one token: the whole text (when it has more than one word) and each line of at least 12
 /// characters, rot13'd and reversed (a keyword and its value disguised together land in one decoded text), and each line with a regular
 /// hyphen grouping (a hyphen at every g+1-th position, g from 3 to 8, at least two of them) removed. Same expansion budget as the token-wise views.
-fn leaf_candidates(raw: &str, budget: &mut usize, out: &mut Vec<Decoded>) {
+fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
+    let mut skipped = false;
     let mut leaves: Vec<(usize, usize)> = Vec::new();
     if raw.chars().any(char::is_whitespace) {
         leaves.push((0, raw.len()));
@@ -307,15 +308,18 @@ fn leaf_candidates(raw: &str, budget: &mut usize, out: &mut Vec<Decoded>) {
         }
         // a multi-line whole text gets rot13 and reverse only: its lines are leaves of their own and carry the hyphen candidates
         let cands = leaf_expansions(leaf, !((a, b) == (0, raw.len()) && leaf.contains('\n')));
+        // each leaf has its own allowance, so no leaf (and no token decoder) can use up another's
+        let mut allowance = leaf_allowance(leaf.len());
         for (chain, bytes) in cands {
             if !printable(&bytes) {
                 continue;
             }
             let text = String::from_utf8_lossy(&bytes).into_owned();
-            if text.len() > *budget {
+            if text.len() > allowance {
+                skipped = true;
                 continue;
             }
-            *budget -= text.len();
+            allowance -= text.len();
             out.push(Decoded {
                 text,
                 src: (a, b),
@@ -323,6 +327,12 @@ fn leaf_candidates(raw: &str, budget: &mut usize, out: &mut Vec<Decoded>) {
             });
         }
     }
+    skipped
+}
+
+/// The bytes of candidates one leaf of `len` bytes may make: 24 times its length (a leaf makes at most 24 candidates, none longer than it).
+pub const fn leaf_allowance(len: usize) -> usize {
+    len.saturating_mul(24)
 }
 
 /// Longest leaf on which compounds of two operators are tried.
@@ -545,9 +555,16 @@ fn remove_regular_hyphens(s: &str, g: usize) -> Option<String> {
 
 /// The decoded view: every token decoded by every recognised decoder, repeated to depth 3, within an expansion budget of four times the
 /// input (plus 1,024 bytes). rot13 and reverse apply at the first level only. A decoded text must be at least 90 percent printable.
-/// The token-wise decoders run first, in a fixed order, and the whole-text candidates get only what they leave: however many whole-text
-/// candidates a text gives (hyphen groups, many lines), they can no longer use up the budget before a token is decoded.
+/// The token-wise decoders run first, in a fixed order, within that budget. The whole-text and per-line candidates do not share it: each
+/// leaf (each line of 12 characters or more, and the whole text) has its own allowance (`leaf_allowance`).
 pub fn decoded(raw: &str) -> Vec<Decoded> {
+    decoded_within(raw).0
+}
+
+/// As [`decoded`], and whether any candidate was left out because the token budget or a leaf's allowance was used up (the caller
+/// blocks on it: a candidate that is not made must not let a text through unseen).
+pub fn decoded_within(raw: &str) -> (Vec<Decoded>, bool) {
+    let mut skipped = false;
     let mut budget = raw.len().saturating_mul(4).saturating_add(1024);
     let mut out: Vec<Decoded> = Vec::new();
     let mut level: Vec<Decoded> = tokens(raw)
@@ -576,6 +593,7 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
                         }
                         let text = String::from_utf8_lossy(&bytes).into_owned();
                         if text.len() > budget {
+                            skipped = true;
                             continue;
                         }
                         budget -= text.len();
@@ -597,6 +615,8 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
             break;
         }
     }
-    leaf_candidates(raw, &mut budget, &mut out);
-    out
+    if leaf_candidates(raw, &mut out) {
+        skipped = true;
+    }
+    (out, skipped)
 }

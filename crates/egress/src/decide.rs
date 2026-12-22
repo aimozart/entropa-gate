@@ -3,7 +3,7 @@
 use crate::detect::{scan_kind, Det, DetectCfg, ViewKind};
 use crate::policy::{parse_url, Engine, Limits, Mode, Policy, PolicyError, PolicyVerifier, Tier};
 use crate::record::{EvidenceRequest, RecordSink};
-use crate::views::{decoded, fold, strip, View};
+use crate::views::{decoded_within, fold, strip, View};
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -622,7 +622,11 @@ fn scan_text(
         }
     }
     if decode {
-        for d in decoded(text) {
+        let (all, skipped) = decoded_within(text);
+        if skipped {
+            return Err(Reason::BudgetExceeded);
+        }
+        for d in all {
             budget.take(d.text.len())?;
             let kind = if matches!(d.chain.last(), Some(&"rot13") | Some(&"reverse")) {
                 ViewKind::Obfuscated
