@@ -8,7 +8,7 @@ use entropa_core::pqc::Probe;
 use entropa_core::transparency_log::{Checkpoint, TransparencyLog};
 
 use super::rate_tier::{self, RateTier};
-use crate::transparency_persistence;
+use crate::transparency_persistence::{self, Saved};
 
 pub(super) fn now() -> u64 {
     SystemTime::now()
@@ -107,10 +107,30 @@ pub(crate) enum NotQueued {
     Retry,
 }
 
-enum Refused {
+/// Why an append was not made.
+pub(super) enum Refused {
+    /// The partner's tree was just wiped.
     Wiped,
+    /// Another writer kept taking the next index (after [`MAX_TAKEN_TRIES`] tries): try again later.
+    Busy,
+    /// Anything else (the save failed, the partner is not a valid slug, the tree could not be reloaded).
     Other(String),
 }
+
+impl Refused {
+    pub(super) fn text(&self) -> String {
+        match self {
+            Refused::Wiped => "the partner's account was cancelled".to_string(),
+            Refused::Busy => {
+                "another writer is appending to this partner's log; try again".to_string()
+            }
+            Refused::Other(e) => e.clone(),
+        }
+    }
+}
+
+/// Tries at an append when another writer keeps taking the next index.
+const MAX_TAKEN_TRIES: usize = 3;
 
 /// Where records are saved durably before they join a partner's tree.
 pub(super) enum RecordStore {
@@ -134,18 +154,18 @@ impl RecordStore {
         index: usize,
         payload: &[u8],
         ts: u64,
-    ) -> bool {
+    ) -> Saved {
         match self {
             RecordStore::Firestore => {
-                transparency_persistence::save_record(epoch, partner, index, payload, ts).await
+                transparency_persistence::save_record_at(epoch, partner, index, payload, ts).await
             }
             RecordStore::Memory(m) => {
                 let mut m = m.lock().unwrap();
                 if m.fail {
-                    return false;
+                    return Saved::Failed;
                 }
                 m.saved.entry(partner.to_string()).or_default().push(index);
-                true
+                Saved::Yes
             }
         }
     }
@@ -359,10 +379,7 @@ impl ProtoState {
     pub async fn ingest(&self, partner: &str, payload: &[u8]) -> Result<usize, String> {
         self.ingest_checked(partner, payload)
             .await
-            .map_err(|r| match r {
-                Refused::Wiped => "the partner's account was cancelled".to_string(),
-                Refused::Other(e) => e,
-            })
+            .map_err(|r| r.text())
     }
 
     /// Record one queued message: dropped when its partner is not in the registry or was just wiped by this instance, left
@@ -381,7 +398,7 @@ impl ProtoState {
             .await
             .map_err(|r| match r {
                 Refused::Wiped => NotQueued::Drop("partner_cancelled"),
-                Refused::Other(_) => NotQueued::Retry,
+                Refused::Busy | Refused::Other(_) => NotQueued::Retry,
             })
     }
 
@@ -401,7 +418,32 @@ impl ProtoState {
         wiped.contains_key(partner)
     }
 
-    async fn ingest_checked(&self, partner: &str, payload: &[u8]) -> Result<usize, Refused> {
+    /// Replace this instance's copy of `partner`'s tree with the stored one (another instance has appended to it). The
+    /// signed checkpoint is kept until this instance appends and signs again.
+    async fn reload_partner(&self, partner: &str) -> Result<(), Refused> {
+        let records = transparency_persistence::load_all_records(&self.epoch, partner)
+            .await
+            .map_err(Refused::Other)?;
+        let mut log = TransparencyLog::new();
+        let mut submitted_at = Vec::with_capacity(records.len());
+        for (record, ts) in &records {
+            log.append(record);
+            submitted_at.push(*ts);
+        }
+        let mut partners = self.partners.lock().unwrap();
+        let entry = partners
+            .entry(partner.to_string())
+            .or_insert_with(PartnerLog::new);
+        entry.log = log;
+        entry.submitted_at = submitted_at;
+        Ok(())
+    }
+
+    pub(super) async fn ingest_checked(
+        &self,
+        partner: &str,
+        payload: &[u8],
+    ) -> Result<usize, Refused> {
         // One real moment, captured once and reused everywhere below -- this is
         // the actual submission timestamp the product's whole "timestamped proof
         // of activity" claim rests on, not an approximation from a later
@@ -423,17 +465,31 @@ impl ProtoState {
             return Err(Refused::Wiped);
         }
 
-        // the record is saved durably FIRST; only a saved record joins the tree and its checkpoint
-        let index = self.len(partner);
-        if !self
-            .store
-            .save(&self.epoch, partner, index, payload, submitted_at)
-            .await
-        {
-            return Err(Refused::Other(
-                "could not durably persist this submission".to_string(),
-            ));
-        }
+        // the record is created durably FIRST, once, at the next free index; only a created record joins the tree and its
+        // checkpoint. An index taken by another writer means this copy of the tree is behind: reload it and take the next.
+        let mut tries = 0;
+        let index = loop {
+            let index = self.len(partner);
+            match self
+                .store
+                .save(&self.epoch, partner, index, payload, submitted_at)
+                .await
+            {
+                Saved::Yes => break index,
+                Saved::Failed => {
+                    return Err(Refused::Other(
+                        "could not durably persist this submission".to_string(),
+                    ))
+                }
+                Saved::Taken => {
+                    tries += 1;
+                    if tries >= MAX_TAKEN_TRIES {
+                        return Err(Refused::Busy);
+                    }
+                    self.reload_partner(partner).await?;
+                }
+            }
+        };
         {
             let mut partners = self.partners.lock().unwrap();
             let entry = partners

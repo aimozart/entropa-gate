@@ -55,11 +55,33 @@ pub async fn save_record(
     record: &[u8],
     submitted_at: u64,
 ) -> bool {
+    save_record_at(epoch, partner, index, record, submitted_at).await == Saved::Yes
+}
+
+/// What became of a record save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    /// Stored at its index (or already stored there by an earlier attempt of this same save).
+    Yes,
+    /// A different record is already stored at that index: nothing was written.
+    Taken,
+    /// It could not be stored.
+    Failed,
+}
+
+/// [`save_record`], telling a taken index apart from a failure.
+pub async fn save_record_at(
+    epoch: &str,
+    partner: &str,
+    index: usize,
+    record: &[u8],
+    submitted_at: u64,
+) -> Saved {
     let Some(project) = project() else {
-        return false;
+        return Saved::Failed;
     };
     let Some(path) = partner_records_path(&project, epoch, partner) else {
-        return false;
+        return Saved::Failed;
     };
     let client = reqwest::Client::new();
 
@@ -87,20 +109,20 @@ pub async fn save_record(
             .send()
             .await
         {
-            Ok(resp) if resp.status().is_success() => return true,
+            Ok(resp) if resp.status().is_success() => return Saved::Yes,
             Ok(resp) => {
                 // the write was refused: when the index already holds a record, it is ours (an earlier attempt landed and
                 // its answer was lost) or another one, which this append must never replace
                 match stored_at(&client, &token, &doc_url).await {
                     Some(Some((hex, ts))) if hex == record_hex && ts == submitted_at => {
-                        return true
+                        return Saved::Yes
                     }
                     Some(Some(_)) => {
                         eprintln!(
                             "transparency_persistence: a different record is already stored at index {index}; \
                              this append is refused and nothing is overwritten"
                         );
-                        return false;
+                        return Saved::Taken;
                     }
                     _ => {}
                 }
@@ -122,7 +144,7 @@ pub async fn save_record(
             }
         }
     }
-    false
+    Saved::Failed
 }
 
 /// The record stored at `doc_url` as (hex, time): `Some(None)` when there is none, `None` when it cannot be read.

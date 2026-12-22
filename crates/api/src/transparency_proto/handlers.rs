@@ -60,9 +60,12 @@ async fn submit_tx(
         Ok(record) => record,
         Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
-    match state.ingest(&partner, &record).await {
+    match state.ingest_checked(&partner, &record).await {
         Ok(index) => Json(serde_json::json!({ "index": index })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(r @ super::state::Refused::Busy) => {
+            (StatusCode::SERVICE_UNAVAILABLE, r.text()).into_response()
+        }
+        Err(r) => (StatusCode::INTERNAL_SERVER_ERROR, r.text()).into_response(),
     }
 }
 

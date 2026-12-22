@@ -6,12 +6,12 @@
 //! load. Push delivery makes each message a real incoming HTTP request,
 //! which is the signal Cloud Run's autoscaler responds to.
 //!
-//! Safety under concurrency comes from Pub/Sub's per-key ordering guarantee
-//! (see `pubsub::Publisher::publish`'s doc comment), not from anything in
-//! this file — Pub/Sub itself never delivers two messages for the same
-//! ordering key (a customer's slug) to more than one outstanding request at
-//! a time, so two `entropa-transparency` instances can never race on the
-//! same customer's in-memory tree.
+//! Pub/Sub's per-key ordering keeps one message per customer outstanding at a
+//! time, but it does not send a customer's messages to one instance, and each
+//! instance keeps its own copy of the customer's tree. What keeps two instances
+//! consistent is the store: a record is created once at its index before it
+//! joins a tree, and an instance that finds its next index taken reloads the
+//! tree and takes the next one (see `ProtoState::ingest`).
 //!
 //! Authentication is a shared-secret query-string token rather than full
 //! Pub/Sub OIDC-JWT verification (Google's own documented alternative for a
