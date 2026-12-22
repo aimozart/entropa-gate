@@ -2,7 +2,7 @@
 //! `entropa-platinum log` (closed codes, text fields hashed and dropped), so a ledger written here verifies with that tool and the other way round.
 use crate::keys::load;
 use crate::{GateError, Res};
-use entropa_ledger::{FileStore, Kind, LedgerStore};
+use entropa_ledger::{FileStore, Kind, LedgerError, LedgerStore};
 use entropa_nodecore::{append_v2, decision_fields, verify_ledger, NodeError, StoreStage};
 use std::path::Path;
 
@@ -95,15 +95,36 @@ pub fn key_id(dir: &Path) -> Res<String> {
     Ok(entropa_approvals::key_id(&load(dir)?.pubkey_hex()))
 }
 
-/// Counts and the public key.
+/// The ledger `dir/ledger` opened for reading only (no writer lock, nothing written): `None` while there is no ledger yet.
+/// A ledger that does not open is refused with the store's own reason (a closed text, never a path); a last line cut off
+/// by a crash is refused, not repaired (only a writer repairs it).
+pub(crate) fn read_ledger(dir: &Path) -> Res<Option<FileStore>> {
+    let at = dir.join("ledger");
+    if !at.is_dir() {
+        return Ok(None);
+    }
+    FileStore::open_read_only(&at).map(Some).map_err(|e| {
+        let reason = match &e {
+            LedgerError::Invalid(m)
+            | LedgerError::Limit(m)
+            | LedgerError::Io(m)
+            | LedgerError::Corrupt(m)
+            | LedgerError::Sign(m)
+            | LedgerError::Verify(m) => m.as_str(),
+            LedgerError::NotImplemented => "not implemented",
+        };
+        GateError::Io(format!("the ledger does not open: {reason}"))
+    })
+}
+
+/// Counts and the public key. Reads only: it answers while a writer holds the ledger.
 pub fn status(dir: &Path) -> Res<Status> {
     let probe = load(dir)?;
-    let store = FileStore::open(&dir.join("ledger"))
-        .map_err(|_| GateError::Io("the ledger does not open".into()))?;
+    let store = read_ledger(dir)?;
     let pubkey = probe.pubkey_hex();
     Ok(Status {
-        records: store.len() as u64,
-        checkpoints: store.checkpoints().len() as u64,
+        records: store.as_ref().map_or(0, |s| s.len() as u64),
+        checkpoints: store.as_ref().map_or(0, |s| s.checkpoints().len() as u64),
         key_id: entropa_approvals::key_id(&pubkey),
         pubkey,
     })
