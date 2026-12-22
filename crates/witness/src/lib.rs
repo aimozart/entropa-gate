@@ -107,6 +107,11 @@ pub trait StateStore {
     ) -> Result<(), StoreError>;
     /// Append evidence of an equivocation (both checkpoints as received).
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError>;
+    /// Whether this store keeps the last checkpoint timestamp with the state (a store that does not is written only when
+    /// the state changes, and gets no check that timestamps never go back).
+    fn stores_time(&self) -> bool {
+        false
+    }
     /// The stored state, the last checkpoint timestamp stored with it (`None` when the store keeps none, or the state was
     /// written before timestamps were kept) and its version tag.
     fn get_with_time(
@@ -143,6 +148,9 @@ impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
     }
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         (**self).record_equivocation(log_id, evidence)
+    }
+    fn stores_time(&self) -> bool {
+        (**self).stores_time()
     }
     fn get_with_time(
         &self,
