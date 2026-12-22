@@ -63,6 +63,7 @@ pub(crate) async fn try_list_partners() -> Result<Vec<PartnerRecord>, ()> {
         let resp = client
             .get(&url)
             .bearer_auth(&token)
+            .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
             .map_err(|_| ())?;

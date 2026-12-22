@@ -94,34 +94,49 @@ fn now_secs() -> u64 {
 /// doesn't turn into a burst of Firestore reads.
 pub struct CachedPartnerDirectory {
     cache: Mutex<Option<Cached>>,
+    /// Held by the one registry read in flight.
+    reading: tokio::sync::Mutex<()>,
 }
 
 impl Default for CachedPartnerDirectory {
     fn default() -> Self {
         Self {
             cache: Mutex::new(None),
+            reading: tokio::sync::Mutex::new(()),
         }
     }
 }
 
 impl CachedPartnerDirectory {
-    /// Refresh the cached list when it is older than its TTL.
+    /// Whether the cached list is missing (`None`) or older than its TTL (`Some(true)`).
+    fn stale(&self) -> Option<bool> {
+        let guard = self.cache.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|cached| !cache_is_fresh(cached.refreshed_at_secs, now_secs(), CACHE_TTL_SECS))
+    }
+
+    /// Refresh the cached list when it is older than its TTL, one registry read at a time: while a read is in flight, a
+    /// request with a list in the cache is answered from it, and one with none waits for that read instead of starting
+    /// its own.
     async fn refresh(&self) {
-        let needs_refresh = {
-            let guard = self.cache.lock().unwrap();
-            match guard.as_ref() {
-                Some(cached) => {
-                    !cache_is_fresh(cached.refreshed_at_secs, now_secs(), CACHE_TTL_SECS)
-                }
-                None => true,
-            }
+        let reading = match self.stale() {
+            Some(false) => return,
+            Some(true) => match self.reading.try_lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            },
+            None => self.reading.lock().await,
         };
-        if needs_refresh {
-            let fetched = try_list_partners().await;
-            let mut guard = self.cache.lock().unwrap();
-            let previous = guard.take();
-            *guard = Some(next_cache(previous, fetched, now_secs()));
+        // another read may have ended while this one waited
+        if self.stale() == Some(false) {
+            return;
         }
+        let fetched = try_list_partners().await;
+        let mut guard = self.cache.lock().unwrap();
+        let previous = guard.take();
+        *guard = Some(next_cache(previous, fetched, now_secs()));
+        drop(reading);
     }
 
     /// Whether the registry lists `slug`; `None` when the registry has never been read (unknown, not "no").
