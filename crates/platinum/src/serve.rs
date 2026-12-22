@@ -543,15 +543,54 @@ async fn serve_limited(
 /// cannot hold a connection slot.
 struct TimedIo<T> {
     inner: T,
-    #[allow(dead_code)] // the limits are enforced in the next change
     idle: Duration,
-    #[allow(dead_code)]
-    total: Duration,
+    /// When the connection must end.
+    deadline: tokio::time::Instant,
+    /// Armed while a write is waiting on the client; reset whenever a write makes progress.
+    stalled: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<T> TimedIo<T> {
     fn new(inner: T, idle: Duration, total: Duration) -> Self {
-        TimedIo { inner, idle, total }
+        TimedIo {
+            inner,
+            idle,
+            deadline: tokio::time::Instant::now() + total,
+            stalled: None,
+        }
+    }
+
+    /// Apply the limits to one poll of a write-side call: past the deadline it fails, a ready result disarms the idle
+    /// timer, and a pending one arms it (and fails once it fires).
+    fn limit<R>(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        polled: std::task::Poll<std::io::Result<R>>,
+    ) -> std::task::Poll<std::io::Result<R>> {
+        use std::task::Poll;
+        let timed_out =
+            || std::io::Error::new(std::io::ErrorKind::TimedOut, "the client is not reading");
+        if tokio::time::Instant::now() >= self.deadline {
+            return Poll::Ready(Err(timed_out()));
+        }
+        match polled {
+            Poll::Ready(r) => {
+                self.stalled = None;
+                Poll::Ready(r)
+            }
+            Poll::Pending => {
+                let idle = self.idle;
+                let deadline = self.deadline;
+                let timer = self.stalled.get_or_insert_with(|| {
+                    let until = (tokio::time::Instant::now() + idle).min(deadline);
+                    Box::pin(tokio::time::sleep_until(until))
+                });
+                match std::future::Future::poll(timer.as_mut(), cx) {
+                    Poll::Ready(()) => Poll::Ready(Err(timed_out())),
+                    Poll::Pending => Poll::Pending,
+                }
+            }
+        }
     }
 }
 
@@ -571,13 +610,15 @@ impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for TimedIo<T> {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+        let polled = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.limit(cx, polled)
     }
     fn poll_flush(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+        let polled = std::pin::Pin::new(&mut self.inner).poll_flush(cx);
+        self.limit(cx, polled)
     }
     fn poll_shutdown(
         mut self: std::pin::Pin<&mut Self>,
