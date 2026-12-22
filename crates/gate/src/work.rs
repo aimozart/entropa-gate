@@ -1222,7 +1222,8 @@ mod read_owned_file_tests {
     }
 }
 
-#[cfg(test)]
+// only Unix trusts an outbox (owner check); elsewhere queue() refuses, pinned in outbox_off_unix_tests
+#[cfg(all(test, unix))]
 mod outbox_hook_tests {
     use super::*;
 
@@ -1240,7 +1241,8 @@ mod outbox_hook_tests {
 
 /// An outbox entry another command can replay is never one still being written: a replay that runs while an entry is
 /// queued must not find it empty, set it aside as malformed, and lose the event.
-#[cfg(test)]
+// only Unix trusts an outbox (owner check); elsewhere queue() refuses, pinned in outbox_off_unix_tests
+#[cfg(all(test, unix))]
 mod outbox_atomic_tests {
     use super::*;
 
@@ -1271,5 +1273,18 @@ mod outbox_atomic_tests {
             vec![pending.to_string()],
             "the queued entry is not in the outbox whole"
         );
+    }
+}
+
+/// Off Unix there is no owner check for the outbox yet, so no outbox is trusted: queue() refuses and writes no entry.
+#[cfg(all(test, not(unix)))]
+mod outbox_off_unix_tests {
+    use super::*;
+
+    #[test]
+    fn queue_refuses_and_writes_no_entry_off_unix() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(queue(t.path(), &serde_json::json!({"x": 1})).is_err());
+        assert!(pending_files(t.path()).is_empty());
     }
 }
