@@ -12,8 +12,9 @@ use serde_json::json;
 use super::auth::{generate_login_code, new_session_for, verify_session, LOGIN_CODE_TTL_SECS};
 use super::store::{save_login_code, verify_and_consume_login_code};
 
-fn now_secs() -> u64 {
-    crate::clock::now_secs()
+/// Unix seconds now; `None` when the clock does not read, and then logins and sessions are refused.
+fn now_secs() -> Option<u64> {
+    crate::clock::wall_secs()
 }
 
 fn session_secret() -> Option<String> {
@@ -91,7 +92,10 @@ async fn limited(
     next: Next,
 ) -> axum::response::Response {
     let key = crate::admin::limit::client_of(headers, conn.map(|c| c.0 .0));
-    let now = now_secs();
+    // a clock that does not read refuses: the window cannot be judged
+    let Some(now) = now_secs() else {
+        return slow_down();
+    };
     if !limiter.allowed(&key, now) {
         return slow_down();
     }
@@ -142,9 +146,12 @@ pub(crate) async fn login_request(Json(body): Json<LoginRequestBody>) -> impl In
         let Some(partner) = crate::admin::store::find_partner_by_email(&email).await else {
             return;
         };
+        let Some(now) = now_secs() else {
+            return;
+        };
         let code = generate_login_code();
         let code_hash = crate::admin::crypto::hash_key(&code);
-        if save_login_code(&email, &code_hash, &partner.slug, now_secs()).await {
+        if save_login_code(&email, &code_hash, &partner.slug, now).await {
             crate::gmail::send_email(
                 &email,
                 "Your Entropa login code",
@@ -176,9 +183,17 @@ pub(crate) async fn login_verify(Json(body): Json<LoginVerifyBody>) -> axum::res
         )
             .into_response();
     };
-    match verify_and_consume_login_code(&body.email, &body.code, now_secs()).await {
+    // a clock that does not read refuses: at time 0 no code looks expired
+    let Some(now) = now_secs() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "the server clock does not read"})),
+        )
+            .into_response();
+    };
+    match verify_and_consume_login_code(&body.email, &body.code, now).await {
         Some(slug) => {
-            let token = new_session_for(&slug, now_secs(), &secret);
+            let token = new_session_for(&slug, now, &secret);
             Json(json!({"session_token": token})).into_response()
         }
         None => (
@@ -195,7 +210,7 @@ pub(crate) fn session_slug(headers: &HeaderMap, secret: &str) -> Option<String> 
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))?;
-    verify_session(token, secret, now_secs())
+    verify_session(token, secret, now_secs()?)
 }
 
 /// Gates every `/api/dashboard/{me,regenerate-key,contact}` route behind a

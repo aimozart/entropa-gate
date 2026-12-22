@@ -84,8 +84,9 @@ struct Cached {
 
 const CACHE_TTL_SECS: u64 = 30;
 
+/// The cache's own clock: monotonic seconds, so a wall clock that jumps or does not read never keeps a list for ever.
 fn now_secs() -> u64 {
-    crate::clock::now_secs()
+    crate::clock::mono_secs()
 }
 
 /// The real directory: Firestore-backed via the existing Admin CRM partner

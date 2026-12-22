@@ -57,8 +57,9 @@ pub(crate) fn admin_session_cookie(secret: &str, now: u64) -> String {
     )
 }
 
-pub(crate) fn now_secs() -> u64 {
-    crate::clock::now_secs()
+/// Unix seconds now; `None` when the clock does not read, and then every session is refused.
+pub(crate) fn now_secs() -> Option<u64> {
+    crate::clock::wall_secs()
 }
 
 /// Pure, testable auth check: does `headers` carry a bearer token matching
@@ -90,7 +91,9 @@ pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&s
             cookie_str.split(';').any(|kv| {
                 kv.trim()
                     .strip_prefix(&format!("{SESSION_COOKIE}="))
-                    .is_some_and(|v| admin_session_valid(v, secret, now_secs()))
+                    .is_some_and(|v| {
+                        now_secs().is_some_and(|now| admin_session_valid(v, secret, now))
+                    })
             })
         })
 }
@@ -123,7 +126,10 @@ pub(crate) async fn require_admin_auth(
         std::env::var("ENTROPA_ADMIN_SECRET").ok(),
     ));
     let key = super::limit::client_of(&headers, conn.map(|c| c.0 .0));
-    let now = now_secs();
+    // a clock that does not read refuses: neither the failure window nor a session expiry can be judged
+    let Some(now) = now_secs() else {
+        return unauthorized_404();
+    };
     let limiter = super::limit::limiter();
     if !limiter.allowed(&key, now) {
         return unauthorized_404();
