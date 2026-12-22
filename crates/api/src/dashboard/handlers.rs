@@ -325,3 +325,44 @@ mod login_timing_tests {
         );
     }
 }
+
+/// A customer session is refused while the wall clock does not read (before 1970 or failing): read as time 0, every
+/// session would look unexpired.
+#[cfg(test)]
+mod clock_fail_closed_tests {
+    use super::*;
+    use crate::clock::test_clock;
+
+    const SECRET: &str = "a-customer-session-secret-long-enough-0123456789";
+
+    fn bearer(token: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        h
+    }
+
+    #[test]
+    fn tm2_a_customer_session_is_refused_while_the_wall_clock_does_not_read() {
+        test_clock::reset();
+        let real = crate::clock::now_secs();
+        let expired = bearer(&new_session_for("acme", real - 3 * 86_400, SECRET));
+        let fresh = bearer(&new_session_for("acme", real, SECRET));
+        assert_eq!(session_slug(&expired, SECRET), None);
+        assert_eq!(session_slug(&fresh, SECRET).as_deref(), Some("acme"));
+        test_clock::set_wall(Some(None));
+        let (old_taken, fresh_taken) =
+            (session_slug(&expired, SECRET), session_slug(&fresh, SECRET));
+        test_clock::reset();
+        assert_eq!(
+            old_taken, None,
+            "an expired session was taken while the clock does not read"
+        );
+        assert_eq!(
+            fresh_taken, None,
+            "a session was taken while the clock does not read"
+        );
+    }
+}

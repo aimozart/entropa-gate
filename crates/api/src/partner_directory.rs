@@ -269,3 +269,37 @@ mod refresh_tests {
         );
     }
 }
+
+/// The partner cache ages by the monotonic clock: with a wall clock that does not read (time 0 for ever) a cached list
+/// would never be refreshed, and a deleted partner's key would keep working until a restart.
+#[cfg(test)]
+mod clock_fail_closed_tests {
+    use super::*;
+    use crate::clock::test_clock;
+    use crate::fake_firestore::FakeFirestore;
+
+    #[tokio::test]
+    async fn pd2_the_partner_cache_still_ages_while_the_wall_clock_does_not_read() {
+        let f = FakeFirestore::start().await;
+        f.db.lock().unwrap().docs.insert(
+            "partners/acme".to_string(),
+            serde_json::json!({
+                "email": {"stringValue": "acme@example.test"},
+                "api_key_hash": {"stringValue": hash_key("k-acme")},
+            }),
+        );
+        test_clock::reset();
+        test_clock::set_wall(Some(None));
+        let d = CachedPartnerDirectory::default();
+        let first = d.authenticate("k-acme").await.is_some();
+        f.db.lock().unwrap().docs.remove("partners/acme");
+        test_clock::advance(std::time::Duration::from_secs(CACHE_TTL_SECS + 1));
+        let after = d.authenticate("k-acme").await.is_some();
+        test_clock::reset();
+        assert!(first, "the partner was not found at first");
+        assert!(
+            !after,
+            "a deleted partner's key still works: the cache never aged"
+        );
+    }
+}

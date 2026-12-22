@@ -345,3 +345,47 @@ mod tests {
         assert!(!check_admin_auth(&headers, None));
     }
 }
+
+/// An admin session is refused while the wall clock does not read (before 1970 or failing): read as time 0, every session
+/// would look unexpired.
+#[cfg(test)]
+mod clock_fail_closed_tests {
+    use super::*;
+    use crate::clock::test_clock;
+
+    const SECRET: &str = "an-admin-secret-long-enough-for-these-tests-0123456789";
+
+    fn with_cookie(set_cookie: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        let pair = set_cookie.split(';').next().unwrap();
+        h.insert(axum::http::header::COOKIE, pair.parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn tm1_an_admin_session_is_refused_while_the_wall_clock_does_not_read() {
+        test_clock::reset();
+        let real = crate::clock::now_secs();
+        let expired = with_cookie(&admin_session_cookie(
+            SECRET,
+            real - 2 * ADMIN_SESSION_TTL_SECS,
+        ));
+        let fresh = with_cookie(&admin_session_cookie(SECRET, real));
+        assert!(!check_admin_auth(&expired, Some(SECRET)));
+        assert!(check_admin_auth(&fresh, Some(SECRET)));
+        test_clock::set_wall(Some(None));
+        let (old_taken, fresh_taken) = (
+            check_admin_auth(&expired, Some(SECRET)),
+            check_admin_auth(&fresh, Some(SECRET)),
+        );
+        test_clock::reset();
+        assert!(
+            !old_taken,
+            "an expired admin session was taken while the clock does not read"
+        );
+        assert!(
+            !fresh_taken,
+            "an admin session was taken while the clock does not read"
+        );
+    }
+}
