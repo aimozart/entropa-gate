@@ -15,6 +15,7 @@ pub mod opts;
 pub mod pack_cmd;
 #[cfg(feature = "plant")]
 pub mod plant;
+pub mod work;
 
 /// A short, input-free error.
 #[derive(Debug, Clone, PartialEq, Eq)]

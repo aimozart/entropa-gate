@@ -14,9 +14,13 @@ pub mod testing;
 mod verify;
 
 pub use claims::{check_narrower, Claims, Tier};
-pub use design_a::{issue_a, narrow_a, verify_a, MAX_A_BYTES};
-pub use design_c::{append_c, issue_c, verify_c, Narrowing, Wallet, MAX_BLOCKS, MAX_C_BYTES};
-pub use revoke::{empty_revocations, issue_revocations, Reason, MAX_LIST_BYTES};
+pub use design_a::{issue_a, narrow_a, verify_a, verify_a_seen, MAX_A_BYTES};
+pub use design_c::{
+    append_c, issue_c, verify_c, verify_c_seen, Narrowing, Wallet, MAX_BLOCKS, MAX_C_BYTES,
+};
+pub use revoke::{
+    empty_revocations, issue_revocations, Reason, RevocationsSeen, MAX_ISSUERS_SEEN, MAX_LIST_BYTES,
+};
 pub use verify::{
     digest, key_id_of, Deny, Policy, Trust, Verified, ALG, PUBKEY_HEX_LEN, SIG_HEX_LEN,
 };

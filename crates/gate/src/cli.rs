@@ -1,9 +1,10 @@
-//! The command line: `init --dir D`, `record --dir D` (one JSON request on stdin), `verify --dir D [--log-key FINGERPRINT]`, `status --dir D [--config C]`.
+//! The command line: `init --dir D`, `record --dir D` (one JSON request on stdin), `verify --dir D [--log-key FINGERPRINT]`,
+//! `status --dir D [--config C]`, and `work ...` (work records and approvals, see [`crate::work`]).
 use crate::config::Config;
 use crate::opts::{self, Spec};
 use crate::{keys, node, GateError};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -23,6 +24,9 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
     }
     if args.first().map(String::as_str) == Some("pack") {
         return crate::pack_cmd::run(args, out, err);
+    }
+    if args.first().map(String::as_str) == Some("work") {
+        return work_cmd(args, stdin, out, err);
     }
     if matches!(args.first().map(String::as_str), Some("check" | "anchor")) {
         return crate::check::run(args, out, err);
@@ -218,6 +222,198 @@ fn licence_cmd(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         }
         Err(d) => {
             let _ = writeln!(err, "licence: refused ({})", d.as_str());
+            1
+        }
+    }
+}
+
+/// `work <command> ...`: the work-record commands. Exit 0 ok, 1 refused or failed, 2 usage, 3 queued (the event waits in the outbox).
+/// Errors are short codes and never echo the request or the token.
+fn work_cmd(
+    args: &[String],
+    stdin: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    use crate::work::{self, WorkError};
+    let usage = |err: &mut dyn Write| {
+        let _ = writeln!(err, "usage: entropa-gate work configure|revocations|record|replay|status|verify|export|directory|approve|node-id --dir DIR ...   (record and approve read one request on stdin)");
+        2
+    };
+    let spec = match args.get(1).map(String::as_str) {
+        Some("configure") => Spec {
+            once: &["--dir", "--issuer", "--audience"],
+            many: &["--subject"],
+            flags: &["--replace"],
+        },
+        Some("revocations" | "directory") => Spec {
+            once: &["--dir", "--file"],
+            many: &[],
+            flags: &[],
+        },
+        Some("record") => Spec {
+            once: &["--dir", "--token"],
+            many: &[],
+            flags: &[],
+        },
+        Some("replay" | "approve" | "status" | "node-id") => Spec {
+            once: &["--dir"],
+            many: &[],
+            flags: &[],
+        },
+        Some("verify") => Spec {
+            once: &["--dir", "--size", "--root"],
+            many: &[],
+            flags: &[],
+        },
+        Some("export") => Spec {
+            once: &["--dir", "--out"],
+            many: &[],
+            flags: &[],
+        },
+        _ => return usage(err),
+    };
+    let Some(o) = opts::parse(&args[2..], &spec) else {
+        return usage(err);
+    };
+    let Some(dir) = o.one("--dir").map(PathBuf::from) else {
+        return usage(err);
+    };
+    let need = |k: &str| o.one(k).map(str::to_string);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let read_stdin = |stdin: &mut dyn Read| -> Option<String> {
+        let mut buf = Vec::new();
+        let _ = stdin
+            .take(work::MAX_WORK_REQUEST as u64 + 1)
+            .read_to_end(&mut buf);
+        String::from_utf8(buf).ok()
+    };
+    let work_err = |e: WorkError, err: &mut dyn Write| match e {
+        WorkError::Refused(code) => {
+            let _ = writeln!(err, "refused: {code}");
+            1
+        }
+        WorkError::Queued => {
+            let _ = writeln!(err, "queued");
+            3
+        }
+        WorkError::Io(m) => {
+            let _ = writeln!(err, "{m}");
+            1
+        }
+    };
+    let result: Result<String, GateError> = match args[1].as_str() {
+        "configure" => {
+            let (Some(issuer), Some(audience)) = (need("--issuer"), need("--audience")) else {
+                return usage(err);
+            };
+            let mut subjects = Vec::new();
+            for s in o.all("--subject") {
+                let Some((name, h)) = s.split_once('=') else {
+                    return usage(err);
+                };
+                match entropa_ledger::Handle::parse(h) {
+                    Some(h) => subjects.push((name, h)),
+                    None => {
+                        let _ = writeln!(err, "subject: unknown handle");
+                        return 1;
+                    }
+                }
+            }
+            std::fs::read_to_string(&issuer)
+                .map_err(|_| GateError::Io("cannot read the issuer key".into()))
+                .and_then(|k| {
+                    if o.flag("--replace") {
+                        work::configure_replace(&dir, k.trim(), &audience, &subjects)
+                    } else {
+                        work::configure(&dir, k.trim(), &audience, &subjects)
+                    }
+                })
+                .map(|()| "configured".to_string())
+        }
+        "revocations" => {
+            let Some(f) = need("--file") else {
+                return usage(err);
+            };
+            std::fs::read(&f)
+                .map_err(|_| GateError::Io("cannot read the revocation list".into()))
+                .and_then(|b| work::set_revocations(&dir, &b))
+                .map(|()| "stored".to_string())
+        }
+        "directory" => {
+            let Some(f) = need("--file") else {
+                return usage(err);
+            };
+            work::set_directory_file(&dir, Path::new(&f)).map(|()| "stored".to_string())
+        }
+        "record" => {
+            let Some(tok) = need("--token") else {
+                return usage(err);
+            };
+            let Ok(token) = std::fs::read(&tok) else {
+                let _ = writeln!(err, "cannot read the token file");
+                return 1;
+            };
+            let Some(req) = read_stdin(stdin) else {
+                return work_err(WorkError::Refused("bad_event"), err);
+            };
+            match work::record_work(&dir, &token, &req, now) {
+                Ok(r) => Ok(format!(
+                    r#"{{"index":{},"size":{},"root":"{}"}}"#,
+                    r.index, r.size, r.root
+                )),
+                Err(e) => return work_err(e, err),
+            }
+        }
+        "replay" => match work::replay_outbox(&dir, now) {
+            Ok(n) => Ok(format!("appended {n}")),
+            Err(e) => return work_err(e, err),
+        },
+        "status" => {
+            // what waits in the outbox and what was set aside; any entry set aside makes the status fail
+            let st = work::outbox_status(&dir);
+            let _ = writeln!(out, "pending={} stuck={}", st.pending, st.stuck.len());
+            for (name, reason) in &st.stuck {
+                let _ = writeln!(out, "stuck {name} {reason}");
+            }
+            return i32::from(!st.stuck.is_empty());
+        }
+        // the id an approval request for this node must name
+        "node-id" => work::node_id(&dir),
+        "approve" => {
+            let Some(ev) = read_stdin(stdin) else {
+                return work_err(WorkError::Refused("bad_event"), err);
+            };
+            match work::record_approval(&dir, &ev, now) {
+                Ok(i) => Ok(format!("recorded index={i}")),
+                Err(e) => return work_err(e, err),
+            }
+        }
+        "verify" => match (need("--size"), need("--root")) {
+            (None, None) => work::verify_work(&dir),
+            (Some(s), Some(r)) => match s.parse::<u64>() {
+                Ok(s) => work::verify_extends(&dir, s, &r),
+                Err(_) => return usage(err),
+            },
+            _ => return usage(err),
+        },
+        "export" => {
+            let Some(to) = need("--out") else {
+                return usage(err);
+            };
+            work::export_work(&dir, Path::new(&to)).map(|()| "exported".to_string())
+        }
+        _ => return usage(err),
+    };
+    match result {
+        Ok(s) => {
+            let _ = writeln!(out, "{s}");
+            0
+        }
+        Err(e) => {
+            let _ = writeln!(err, "{e}");
             1
         }
     }

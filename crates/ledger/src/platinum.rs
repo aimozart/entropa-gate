@@ -121,5 +121,6 @@ pub fn platinum_fields(d: &PlatinumDecision<'_>) -> Result<EventFields, LedgerEr
         attested_by: None,
         pubkey_fingerprint: None,
         evidence: None,
+        work: None,
     })
 }

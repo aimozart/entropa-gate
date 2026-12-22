@@ -12,7 +12,9 @@ mod codec;
 mod directory;
 mod replay;
 
-pub use codec::{append_event, canonical_bytes, decode, encode, key_id, sign, signing_digest};
+pub use codec::{
+    append_event, canonical_bytes, decode, encode, key_id, node_id, sign, signing_digest,
+};
 pub use replay::{check, replay};
 
 /// The marker the S3b stubs answered with. Kept so the S3b test helpers still compile; the
@@ -118,6 +120,9 @@ pub enum Body {
         subject_ref: String,
         /// How long an approval stays usable.
         valid_for_secs: u64,
+        /// Version 2: the id of the node the request is for (see [`node_id`]), inside the derived request id. Version 1:
+        /// none (such a request is bound to no node).
+        node: Option<String>,
     },
     /// Approve a request.
     Approve {
@@ -142,6 +147,8 @@ pub enum Body {
 /// An unsigned event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
+    /// Event format version: 1 (bound to no node) or 2 (a request names its node; the other events follow their request).
+    pub version: u8,
     /// Request id (derived for requests).
     pub request_id: String,
     /// Signer's key id.
@@ -163,7 +170,8 @@ impl Event {
         valid_for_secs: u64,
     ) -> Event {
         Event {
-            request_id: codec::derive_request_id(actor, class, subject_hash, ts),
+            version: 1,
+            request_id: codec::derive_request_id(actor, class, subject_hash, ts, None),
             actor: actor.into(),
             ts,
             body: Body::Request {
@@ -171,8 +179,41 @@ impl Event {
                 subject_hash: subject_hash.into(),
                 subject_ref: subject_ref.into(),
                 valid_for_secs,
+                node: None,
             },
         }
+    }
+    /// A version 2 request for the node whose id is `node` ([`node_id`] of its public key); computes the derived request
+    /// id, which includes the node, so the approvals, denials and consumes that name it are bound to that node too.
+    pub fn request_for_node(
+        node: &str,
+        actor: &str,
+        ts: u64,
+        class: ActionClass,
+        subject_hash: &str,
+        subject_ref: &str,
+        valid_for_secs: u64,
+    ) -> Event {
+        Event {
+            version: 2,
+            request_id: codec::derive_request_id(actor, class, subject_hash, ts, Some(node)),
+            actor: actor.into(),
+            ts,
+            body: Body::Request {
+                action_class: class,
+                subject_hash: subject_hash.into(),
+                subject_ref: subject_ref.into(),
+                valid_for_secs,
+                node: Some(node.into()),
+            },
+        }
+    }
+    /// The same approval, denial or consume as a version 2 event, for a version 2 request (a request is made version 2
+    /// only by [`Event::request_for_node`]).
+    #[must_use]
+    pub fn v2(mut self) -> Event {
+        self.version = 2;
+        self
     }
     /// An approval event.
     pub fn approve(
@@ -183,6 +224,7 @@ impl Event {
         basis_hash: Option<&str>,
     ) -> Event {
         Event {
+            version: 1,
             request_id: request_id.into(),
             actor: actor.into(),
             ts,
@@ -202,6 +244,7 @@ impl Event {
         basis_hash: Option<&str>,
     ) -> Event {
         Event {
+            version: 1,
             request_id: request_id.into(),
             actor: actor.into(),
             ts,
@@ -215,6 +258,7 @@ impl Event {
     /// A consume event.
     pub fn consume(actor: &str, ts: u64, request_id: &str) -> Event {
         Event {
+            version: 1,
             request_id: request_id.into(),
             actor: actor.into(),
             ts,

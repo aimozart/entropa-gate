@@ -11,6 +11,7 @@ scripts/tests/no-urandom-keys.sh
 scripts/tests/cfg-unix-tests.sh
 scripts/tests/ci-browser-verifier.sh
 scripts/tests/actions-pinned.sh
+scripts/tests/approval-vectors.sh
 scripts/tests/served-pages-safe.sh
 scripts/tests/no-urandom.sh
 scripts/tests/no-unsafe-outside-winsec.sh
@@ -21,6 +22,7 @@ scripts/tests/no-faults-in-release.sh
 scripts/tests/container-limits.sh
 scripts/tests/container-caps.sh
 scripts/tests/mutants-speed.sh
+scripts/tests/mutants-output-dir.sh
 scripts/tests/build-admin-ui-retry.sh
 scripts/tests/gitignore-baseline.sh
 scripts/tests/governance-checks.sh

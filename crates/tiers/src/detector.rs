@@ -139,6 +139,27 @@ pub enum LoadError {
     Unreadable,
     /// The file does not hash to the pin.
     WrongHash,
+    /// The file is larger than the cap.
+    TooLarge,
+}
+
+/// The largest model file read: 4 GiB.
+pub const MAX_MODEL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Unix: open for reading without blocking on a FIFO.
+#[cfg(unix)]
+fn open_once(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+}
+
+/// Other platforms: a plain open for reading.
+#[cfg(not(unix))]
+fn open_once(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// A model file whose bytes hash to its pin.
@@ -148,17 +169,35 @@ pub struct ModelFile {
     bytes: Vec<u8>,
 }
 impl ModelFile {
-    /// Read the whole file and compare its sha256 with the pin before anything else looks at it.
+    /// Read the whole file and compare its sha256 with the pin before anything else looks at it. At most [`MAX_MODEL_BYTES`].
     pub fn load(path: &Path, pin: &DetectorPin) -> Result<ModelFile, LoadError> {
-        let meta = match std::fs::metadata(path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(LoadError::Missing),
-            Err(_) => return Err(LoadError::Unreadable),
-        };
+        Self::load_capped(path, pin, MAX_MODEL_BYTES)
+    }
+    /// As [`ModelFile::load`], with a cap of `cap` bytes. The file is opened once (never waiting on a FIFO), checked as opened (a regular
+    /// file, at most `cap` bytes) and read from that same handle, through a limit of `cap + 1` bytes.
+    pub fn load_capped(path: &Path, pin: &DetectorPin, cap: u64) -> Result<ModelFile, LoadError> {
+        use std::io::Read;
+        let f = open_once(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                LoadError::Missing
+            } else {
+                LoadError::Unreadable
+            }
+        })?;
+        let meta = f.metadata().map_err(|_| LoadError::Unreadable)?;
         if !meta.is_file() {
             return Err(LoadError::Unreadable);
         }
-        let bytes = std::fs::read(path).map_err(|_| LoadError::Unreadable)?;
+        if meta.len() > cap {
+            return Err(LoadError::TooLarge);
+        }
+        let mut bytes = Vec::new();
+        f.take(cap.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| LoadError::Unreadable)?;
+        if bytes.len() as u64 > cap {
+            return Err(LoadError::TooLarge);
+        }
         if hex::encode(Sha256::digest(&bytes)) != pin.sha256 {
             return Err(LoadError::WrongHash);
         }

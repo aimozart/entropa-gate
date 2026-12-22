@@ -80,10 +80,8 @@ impl ServerHandler for EntropaMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.to_string();
         if !TOOL_NAMES.contains(&name.as_str()) {
-            return Err(ErrorData::invalid_params(
-                format!("Unknown tool: {name}"),
-                None,
-            ));
+            // fixed text: the name can hold any characters and is not echoed
+            return Err(ErrorData::invalid_params("Unknown tool", None));
         }
         let args = Value::Object(request.arguments.unwrap_or_default());
         let started = std::time::Instant::now();
@@ -111,13 +109,16 @@ impl ServerHandler for EntropaMcp {
 }
 
 fn load_source(path: &str) -> Result<Box<dyn LogSource>, String> {
-    let meta = std::fs::metadata(path)
-        .map_err(|_| "ENTROPA_LOG_FILE: cannot read the file".to_string())?;
-    if meta.len() > MAX_EXPORT_BYTES {
-        return Err("ENTROPA_LOG_FILE: file is larger than 64 MiB".into());
-    }
-    let text = std::fs::read_to_string(path)
-        .map_err(|_| "ENTROPA_LOG_FILE: cannot read the file".to_string())?;
+    use entropa_mcp::ExportReadError as E;
+    let text =
+        entropa_mcp::read_export(std::path::Path::new(path), MAX_EXPORT_BYTES).map_err(|e| {
+            match e {
+                E::Unreadable => "ENTROPA_LOG_FILE: cannot read the file",
+                E::NotRegular => "ENTROPA_LOG_FILE: not a regular file",
+                E::TooLarge => "ENTROPA_LOG_FILE: file is larger than 64 MiB",
+            }
+            .to_string()
+        })?;
     Ok(Box::new(
         FileSource::from_json(&text).map_err(|e| format!("ENTROPA_LOG_FILE: {e}"))?,
     ))

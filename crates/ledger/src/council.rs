@@ -97,5 +97,6 @@ pub fn council_fields(s: &CouncilStep<'_>) -> Result<EventFields, LedgerError> {
         attested_by: None,
         pubkey_fingerprint: None,
         evidence: None,
+        work: None,
     })
 }

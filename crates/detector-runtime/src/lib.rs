@@ -436,6 +436,7 @@ impl SupervisedDetector {
             LoadError::Missing => "model_missing",
             LoadError::WrongHash => "model_wrong_hash",
             LoadError::Unreadable => "model_unreadable",
+            LoadError::TooLarge => "model_too_large",
         })?;
         // the child is told where the checked file is; it must check the hash again on what it maps (the fake child does not)
         cfg.args.push(model_path.to_string_lossy().into_owned());

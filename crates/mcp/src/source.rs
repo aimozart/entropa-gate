@@ -40,6 +40,14 @@ impl FileSource {
         if records.len() != export.checkpoint.size {
             return Err("the number of records does not match the checkpoint size".into());
         }
+        // the records must be exactly the ones the checkpoint's root covers, in order
+        // (an empty log's checkpoint carries the hash of the empty leaf, as the log itself writes it)
+        use entropa_core::merkle::{leaf_hash, root as merkle_root};
+        let leaves: Vec<_> = records.iter().map(|r| leaf_hash(r)).collect();
+        let root = merkle_root(&leaves).unwrap_or_else(|| leaf_hash(b""));
+        if root != export.checkpoint.root {
+            return Err("the records do not match the checkpoint root".into());
+        }
         Ok(Self {
             head: export.checkpoint,
             records,
@@ -64,4 +72,38 @@ impl LogSource for FileSource {
             .map(|(i, r)| (i, r.clone()))
             .collect())
     }
+}
+
+/// Why an exported log file was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportReadError {
+    /// The file cannot be opened or read, or is not text.
+    Unreadable,
+    /// The path is not a regular file.
+    NotRegular,
+    /// The file holds more than the limit.
+    TooLarge,
+}
+
+/// Read an exported log file of at most `cap` bytes as text. The file is opened once; the checks apply to the open
+/// handle (a regular file, its size) and the limit to the bytes actually read, so a file swapped or grown after the
+/// check, or one whose size reads as 0, is still held to it. A link is followed (platform-mounted files often are links).
+pub fn read_export(path: &std::path::Path, cap: u64) -> Result<String, ExportReadError> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|_| ExportReadError::Unreadable)?;
+    let meta = f.metadata().map_err(|_| ExportReadError::Unreadable)?;
+    if !meta.is_file() {
+        return Err(ExportReadError::NotRegular);
+    }
+    if meta.len() > cap {
+        return Err(ExportReadError::TooLarge);
+    }
+    let mut buf = Vec::new();
+    f.take(cap.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| ExportReadError::Unreadable)?;
+    if buf.len() as u64 > cap {
+        return Err(ExportReadError::TooLarge);
+    }
+    String::from_utf8(buf).map_err(|_| ExportReadError::Unreadable)
 }

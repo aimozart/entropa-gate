@@ -23,15 +23,34 @@ pub fn key_id(pubkey_hex: &str) -> String {
     }
 }
 
-/// The derived request id (doc section 3).
+/// The id of a node, as a version 2 request names it: `BLAKE3("entropa-approval-node-v1" 0x00 || the node's public key
+/// bytes)`, 64 lowercase hex (empty for non-hex input).
+pub fn node_id(pubkey_hex: &str) -> String {
+    match hex::decode(pubkey_hex) {
+        Ok(bytes) if !bytes.is_empty() => {
+            let mut h = blake3::Hasher::new();
+            h.update(b"entropa-approval-node-v1\0");
+            h.update(&bytes);
+            hex::encode(h.finalize().as_bytes())
+        }
+        _ => String::new(),
+    }
+}
+
+/// The derived request id (doc section 3); version 2 (`node` given) has its own domain and ends with `0x00 || node`.
 pub(crate) fn derive_request_id(
     actor: &str,
     class: ActionClass,
     subject_hash: &str,
     ts: u64,
+    node: Option<&str>,
 ) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(b"entropa-approval-request-id-v1\0");
+    h.update(if node.is_some() {
+        b"entropa-approval-request-id-v2\0"
+    } else {
+        b"entropa-approval-request-id-v1\0"
+    });
     h.update(actor.as_bytes());
     h.update(b"\0");
     h.update(class.as_str().as_bytes());
@@ -39,6 +58,10 @@ pub(crate) fn derive_request_id(
     h.update(subject_hash.as_bytes());
     h.update(b"\0");
     h.update(ts.to_string().as_bytes());
+    if let Some(n) = node {
+        h.update(b"\0");
+        h.update(n.as_bytes());
+    }
     hex::encode(h.finalize().as_bytes())
 }
 
@@ -86,6 +109,9 @@ fn token_ok(s: &str) -> bool {
 
 /// Validate every field of an event (also used before encoding).
 fn validate(e: &Event) -> Result<(), ApprovalError> {
+    if !matches!(e.version, 1 | 2) {
+        return Err(invalid("v", "unsupported schema version"));
+    }
     if !lower_hex(&e.request_id, 64) {
         return Err(invalid("request_id", "must be 64 lowercase hex characters"));
     }
@@ -103,11 +129,29 @@ fn validate(e: &Event) -> Result<(), ApprovalError> {
     };
     match &e.body {
         Body::Request {
+            action_class,
             subject_hash,
             subject_ref,
             valid_for_secs,
-            ..
+            node,
         } => {
+            // version 1 names no node; version 2 names one, and its request id must be the one derived with it
+            match (e.version, node) {
+                (1, None) => {}
+                (2, Some(n)) if lower_hex(n, 64) => {
+                    let derived =
+                        derive_request_id(&e.actor, *action_class, subject_hash, e.ts, Some(n));
+                    if e.request_id != derived {
+                        return Err(invalid(
+                            "request_id",
+                            "not derived from the request and its node",
+                        ));
+                    }
+                }
+                (2, Some(_)) => return Err(invalid("node", "must be 64 lowercase hex characters")),
+                (2, None) => return Err(invalid("node", "missing")),
+                _ => return Err(invalid("node", "a version 1 request names no node")),
+            }
             if !lower_hex(subject_hash, 64) {
                 return Err(invalid(
                     "subject_hash",
@@ -143,7 +187,7 @@ fn validate(e: &Event) -> Result<(), ApprovalError> {
 
 fn fields(e: &Event) -> Map<String, Value> {
     let mut m = Map::new();
-    m.insert("v".into(), json!(1));
+    m.insert("v".into(), json!(e.version));
     m.insert("type".into(), json!(type_name(&e.body)));
     m.insert("request_id".into(), json!(e.request_id));
     m.insert("actor".into(), json!(e.actor));
@@ -154,11 +198,15 @@ fn fields(e: &Event) -> Map<String, Value> {
             subject_hash,
             subject_ref,
             valid_for_secs,
+            node,
         } => {
             m.insert("action_class".into(), json!(action_class.as_str()));
             m.insert("subject_hash".into(), json!(subject_hash));
             m.insert("subject_ref".into(), json!(subject_ref));
             m.insert("valid_for_secs".into(), json!(valid_for_secs));
+            if let Some(n) = node {
+                m.insert("node".into(), json!(n));
+            }
         }
         Body::Approve {
             on_behalf_of,
@@ -201,11 +249,16 @@ fn sorted_json(m: Map<String, Value>) -> String {
     serde_json::to_string(&sorted).unwrap_or_default()
 }
 
-/// The digest that is signed: `BLAKE3("entropa-approval-v1" 0x00 || u32be(len) || canonical bytes)`.
+/// The digest that is signed: `BLAKE3("entropa-approval-v1" 0x00 || u32be(len) || canonical bytes)`, and
+/// `"entropa-approval-v2"` for a version 2 event.
 pub fn signing_digest(event: &Event) -> [u8; 32] {
     let bytes = canonical_bytes(event);
     let mut h = blake3::Hasher::new();
-    h.update(b"entropa-approval-v1\0");
+    h.update(if event.version == 2 {
+        b"entropa-approval-v2\0"
+    } else {
+        b"entropa-approval-v1\0"
+    });
     h.update(&(bytes.len() as u32).to_be_bytes());
     h.update(&bytes);
     *h.finalize().as_bytes()
@@ -259,12 +312,14 @@ pub fn decode(payload: &str) -> Result<SignedEvent, ApprovalError> {
             "payload is not a JSON object".into(),
         ));
     };
-    if m.get("v").and_then(Value::as_u64) != Some(1) {
-        return Err(invalid("v", "unsupported schema version"));
-    }
+    let version: u8 = match m.get("v").and_then(Value::as_u64) {
+        Some(1) => 1,
+        Some(2) => 2,
+        _ => return Err(invalid("v", "unsupported schema version")),
+    };
     let kind = take_str(&m, "type")?.to_string();
-    let (required, optional): (&[&str], &[&str]) = match kind.as_str() {
-        "request" => (
+    let (required, optional): (&[&str], &[&str]) = match (kind.as_str(), version) {
+        ("request", 1) => (
             &[
                 "action_class",
                 "subject_hash",
@@ -273,9 +328,19 @@ pub fn decode(payload: &str) -> Result<SignedEvent, ApprovalError> {
             ],
             &[],
         ),
-        "approve" => (&[], &["on_behalf_of", "basis_hash"]),
-        "deny" => (&["reason_code"], &["on_behalf_of", "basis_hash"]),
-        "consume" => (&[], &[]),
+        ("request", _) => (
+            &[
+                "action_class",
+                "subject_hash",
+                "subject_ref",
+                "valid_for_secs",
+                "node",
+            ],
+            &[],
+        ),
+        ("approve", _) => (&[], &["on_behalf_of", "basis_hash"]),
+        ("deny", _) => (&["reason_code"], &["on_behalf_of", "basis_hash"]),
+        ("consume", _) => (&[], &[]),
         _ => return Err(invalid("type", "unknown event type")),
     };
     let common = ["v", "type", "request_id", "actor", "ts", "sig"];
@@ -307,6 +372,7 @@ pub fn decode(payload: &str) -> Result<SignedEvent, ApprovalError> {
             subject_hash: take_str(&m, "subject_hash")?.to_string(),
             subject_ref: take_str(&m, "subject_ref")?.to_string(),
             valid_for_secs: take_u64(&m, "valid_for_secs")?,
+            node: opt_str(&m, "node")?,
         },
         "approve" => Body::Approve {
             on_behalf_of: opt_str(&m, "on_behalf_of")?,
@@ -321,6 +387,7 @@ pub fn decode(payload: &str) -> Result<SignedEvent, ApprovalError> {
         _ => Body::Consume,
     };
     let event = Event {
+        version,
         request_id: take_str(&m, "request_id")?.to_string(),
         actor: take_str(&m, "actor")?.to_string(),
         ts: take_u64(&m, "ts")?,

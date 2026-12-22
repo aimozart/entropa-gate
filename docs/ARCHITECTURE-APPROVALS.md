@@ -14,9 +14,10 @@ Each event is one Entropa record (record format v2): payload = canonical JSON of
 
 | Field | Events | Meaning |
 |---|---|---|
-| `v` | all | schema version, `1` |
+| `v` | all | schema version, `1` or `2`; a node records only `2` (version 1 events still decode, so existing records and bundles stay readable) |
 | `type` | all | `request`, `approve`, `deny` |
 | `request_id` | all | 64 hex: `BLAKE3("entropa-approval-request-id-v1" 0x00 || requester key id || 0x00 || action class || 0x00 || subject hash || 0x00 || ts as decimal text)` so it cannot be chosen freely |
+| `node` | request, version 2 only | 64 hex: `BLAKE3("entropa-approval-node-v1" 0x00 || the node's public key bytes)`, the node the request is for (`entropa-gate work node-id --dir DIR` prints it). A version 2 request id is `BLAKE3("entropa-approval-request-id-v2" 0x00 || requester key id || 0x00 || action class || 0x00 || subject hash || 0x00 || ts as decimal text || 0x00 || node)`, so the approve, deny and consume events that name it are bound to that node too |
 | `actor` | all | key id (16 hex, first 8 bytes of BLAKE3 over the public key) of the signer |
 | `ts` | all | unix seconds claimed by the signer |
 | `action_class` | request | one of `delete`, `spend`, `publish`, `merge`, `deploy`, `direction`, `policy_change`, `credentials_change` (D1) |
@@ -30,7 +31,7 @@ Each event is one Entropa record (record format v2): payload = canonical JSON of
 
 ## 4. Signing and canonical form
 - Canonical bytes: the event as JSON with keys sorted, no whitespace, `sig` removed.
-- Signed digest: `BLAKE3( "entropa-approval-v1" 0x00 || u32be(len) || canonical bytes )` (domain separation, length-prefixed, as in record format v2), signed through the existing `CheckpointSigner` trait, so a `Probe` in development and an AWS KMS key in production work the same.
+- Signed digest: `BLAKE3( "entropa-approval-v1" 0x00 || u32be(len) || canonical bytes )`, with `"entropa-approval-v2"` for a version 2 event (domain separation, length-prefixed, as in record format v2), signed through the existing `CheckpointSigner` trait, so a `Probe` in development and an AWS KMS key in production work the same.
 - The stored payload is the canonical JSON with `sig` added. The decoder is strict: unknown fields, wrong types, uppercase hex, oversize tokens, or a `v` other than 1 reject the event (it is logged by the replay as `rejected`, never silently dropped).
 
 ## 5. Actor directory and rules
@@ -68,6 +69,7 @@ Approvals are signed by the approver's own key. An approver without a key of the
 | A10 | Omission (an approval was never recorded, or an action ran without asking) | **cannot be proven absent by the ledger**; mitigations: the hook (S2h) blocks the action classes until the gate allows (later stage), chain-head anchoring, witnesses (S5) |
 | A11 | Free text smuggling (secrets, patient data) | no free-text fields; strict charset and length; unknown fields rejected |
 | A12 | Race: approve and deny arrive together | rule 5, order is the log order |
+| A13 | An approval recorded on one node copied to another node (with the same or another directory) to open the same action there | version 2: the request names its node inside its derived id; a node records version 2 events only and refuses a request for another node (`wrong_node`); an approval, denial or consume for a request not in this node's log is refused |
 
 ## 10. Test plan (S3b writes these red; S3c makes them green)
 Fixtures: throwaway `Probe` keys for the owner-stand-in human, the reviewer (ai, attestor), the author (ai requester), a service, and a directory built in the test. All data synthetic.
