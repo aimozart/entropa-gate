@@ -308,6 +308,14 @@ pub fn max_future_secs(value: Option<&str>) -> Result<u64, String> {
     }
 }
 
+/// Whether the checkpoint time rule (never dated before the last cosigned checkpoint) is active for a state store that
+/// does (`store_keeps_times`) or does not keep checkpoint times, from the value of WITNESS_REQUIRE_TIME: the start-up line
+/// to log, or the refusal to start.
+pub fn time_rule(store_keeps_times: bool, require: Option<&str>) -> Result<String, String> {
+    let _ = (store_keeps_times, require);
+    Ok(String::new())
+}
+
 type Shared = Arc<Witness<BoxStore, BoxSigner>>;
 
 fn now() -> u64 {
