@@ -228,3 +228,25 @@ mod tests {
         assert_eq!(p.notes, "n");
     }
 }
+
+/// A blank login email never matches a partner, even one whose stored email is empty.
+#[cfg(test)]
+mod blank_email_tests {
+    use super::*;
+    use crate::fake_firestore::FakeFirestore;
+
+    #[tokio::test]
+    async fn le1_a_blank_email_matches_no_partner() {
+        let f = FakeFirestore::start().await;
+        f.db.lock().unwrap().docs.insert(
+            "partners/acme".to_string(),
+            serde_json::json!({"email": {"stringValue": ""}}),
+        );
+        for blank in ["", "   ", "\t"] {
+            assert!(
+                find_partner_by_email(blank).await.is_none(),
+                "{blank:?} matched a partner"
+            );
+        }
+    }
+}

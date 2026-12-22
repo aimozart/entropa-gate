@@ -764,3 +764,50 @@ mod code_doc_props {
         }
     }
 }
+
+/// A login-code document whose attempt or issue counters are present but not a whole number of the writer's form does not
+/// read (the login is then refused), never read as 0, which would reset the guess and issue limits. A missing counter (a
+/// document written before it existed) still reads as 0.
+#[cfg(test)]
+mod strict_counter_tests {
+    use super::*;
+
+    fn with(name: &str, value: Value) -> Value {
+        let mut d = login_code_fields("h", "acme", 1_800_000_000, 2);
+        d["fields"]["issued_in_window"] = json!({"integerValue": "1"});
+        d["fields"]["window_start"] = json!({"integerValue": "1800000000"});
+        d["fields"][name] = value;
+        d
+    }
+
+    #[test]
+    fn ds1_a_counter_that_is_present_but_malformed_does_not_read() {
+        for name in ["attempts", "issued_in_window", "window_start"] {
+            for bad in [
+                json!({"integerValue": "abc"}),
+                json!({"integerValue": "-1"}),
+                json!({"integerValue": "01"}),
+                json!({"integerValue": ""}),
+                json!({"stringValue": "3"}),
+                json!({"integerValue": 3}),
+            ] {
+                assert!(
+                    parse_login_code_fields(&with(name, bad.clone())).is_none(),
+                    "{name} = {bad} was read"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ds2_a_missing_counter_still_reads_as_zero() {
+        for name in ["attempts", "issued_in_window", "window_start"] {
+            let mut d = with(name, json!(null));
+            d["fields"].as_object_mut().unwrap().remove(name);
+            assert!(
+                parse_login_code_fields(&d).is_some(),
+                "{name} missing was refused"
+            );
+        }
+    }
+}
