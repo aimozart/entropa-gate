@@ -427,8 +427,7 @@ fn keep_lease(lease: Arc<Lease>) {
     });
 }
 
-/// Serve until the process is stopped. A stale `.lock` left by a crashed instance is cleared first:
-/// the service runs with one instance, so no other writer exists.
+/// Serve until the process is stopped.
 pub fn run(dir: PathBuf) -> Result<(), String> {
     let port = std::env::var("PORT")
         .ok()
@@ -478,6 +477,11 @@ struct Limits {
     body: Duration,
     /// At most this many connections are served at once; more wait to be accepted (PLATINUM_MAX_CONNECTIONS, default 64).
     max_connections: usize,
+    /// A write to the client that makes no progress for this long ends the connection (PLATINUM_WRITE_TIMEOUT_SECS,
+    /// default 30).
+    write_idle: Duration,
+    /// No connection is served for longer than this, however its writes go (PLATINUM_CONNECTION_MAX_SECS, default 600).
+    connection_max: Duration,
 }
 
 impl Limits {
@@ -493,6 +497,8 @@ impl Limits {
             header: Duration::from_secs(num("PLATINUM_HEADER_TIMEOUT_SECS", 10)),
             body: Duration::from_secs(num("PLATINUM_BODY_TIMEOUT_SECS", 30)),
             max_connections: usize::try_from(num("PLATINUM_MAX_CONNECTIONS", 64)).unwrap_or(64),
+            write_idle: Duration::from_secs(num("PLATINUM_WRITE_TIMEOUT_SECS", 30)),
+            connection_max: Duration::from_secs(num("PLATINUM_CONNECTION_MAX_SECS", 600)),
         }
     }
 }
@@ -520,6 +526,7 @@ async fn serve_limited(
         };
         let service = TowerToHyperService::new(app.clone());
         let header = limits.header;
+        let stream = TimedIo::new(stream, limits.write_idle, limits.connection_max);
         tokio::spawn(async move {
             let _slot = slot;
             let _ = hyper::server::conn::http1::Builder::new()
@@ -528,5 +535,54 @@ async fn serve_limited(
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });
+    }
+}
+
+/// A served connection's stream with limits on writing to the client: a write that makes no progress for `idle`, or any
+/// write once the connection has been open for `total`, fails (and the connection ends), so a client that does not read
+/// cannot hold a connection slot.
+struct TimedIo<T> {
+    inner: T,
+    #[allow(dead_code)] // the limits are enforced in the next change
+    idle: Duration,
+    #[allow(dead_code)]
+    total: Duration,
+}
+
+impl<T> TimedIo<T> {
+    fn new(inner: T, idle: Duration, total: Duration) -> Self {
+        TimedIo { inner, idle, total }
+    }
+}
+
+impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for TimedIo<T> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for TimedIo<T> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
