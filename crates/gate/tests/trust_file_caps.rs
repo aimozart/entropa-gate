@@ -19,6 +19,8 @@ fn peak_kib() -> u64 {
         .unwrap()
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
 #[test]
 fn tc1_a_huge_revocation_list_is_refused_without_reading_it_into_memory() {
     let t = tempfile::tempdir().unwrap();
