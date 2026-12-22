@@ -32,11 +32,18 @@ pub(crate) struct LoginCodeDoc {
     issued_in_window: u32,
     window_start_secs: u64,
     /// The times of this email's failed guesses within the last [`FAIL_WINDOW_SECS`], oldest first.
-    #[allow(dead_code)]
     fail_times: Vec<u64>,
 }
 
 impl LoginCodeDoc {
+    /// This email's failures still inside the window at `now` (a time ahead of `now` is kept: it counts until it is old).
+    fn recent_fails(&self, now_secs: u64) -> Vec<u64> {
+        self.fail_times
+            .iter()
+            .copied()
+            .filter(|t| t.saturating_add(FAIL_WINDOW_SECS) > now_secs)
+            .collect()
+    }
     fn cleared(&self) -> Self {
         Self {
             code_hash: String::new(),
@@ -51,7 +58,29 @@ fn doc_fields(d: &LoginCodeDoc) -> Value {
     let mut v = login_code_fields(&d.code_hash, &d.slug, d.created_at_secs, d.attempts);
     v["fields"]["issued_in_window"] = json!({"integerValue": d.issued_in_window.to_string()});
     v["fields"]["window_start"] = json!({"integerValue": d.window_start_secs.to_string()});
+    let times: Vec<String> = d.fail_times.iter().map(u64::to_string).collect();
+    v["fields"]["fail_times"] = json!({"stringValue": times.join(",")});
     v
+}
+
+/// The failure times stored in a document: none when the field is missing (a document written before the field existed);
+/// `None` when it holds anything but comma-separated numbers (the document is then refused, never read as no failures).
+fn parse_fail_times(f: &Value) -> Option<Vec<u64>> {
+    let Some(v) = f.get("fail_times") else {
+        return Some(Vec::new());
+    };
+    let text = v.get("stringValue")?.as_str()?;
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|t| {
+            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            t.parse().ok()
+        })
+        .collect()
 }
 
 fn optional_integer<T: std::str::FromStr + Default>(f: &Value, name: &str) -> T {
@@ -83,7 +112,7 @@ fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
         attempts: optional_integer(f, "attempts"),
         issued_in_window: optional_integer(f, "issued_in_window"),
         window_start_secs: optional_integer(f, "window_start"),
-        fail_times: Vec::new(),
+        fail_times: parse_fail_times(f)?,
     })
 }
 
@@ -98,10 +127,8 @@ const CODE_WINDOW_SECS: u64 = 3600;
 
 /// Failed guesses per email in any [`FAIL_WINDOW_SECS`]; past it, every guess for that email is refused until the oldest
 /// failure leaves the window.
-#[allow(dead_code)]
 pub(crate) const MAX_FAILS_PER_DAY: usize = 10;
 /// The window of [`MAX_FAILS_PER_DAY`], in seconds.
-#[allow(dead_code)]
 pub(crate) const FAIL_WINDOW_SECS: u64 = 24 * 3600;
 
 /// How many times a check or an issue re-reads after losing a race to another writer before it refuses.
@@ -154,7 +181,11 @@ pub(crate) async fn issue_login_code<D: CodeDocs>(
             attempts: 0,
             issued_in_window: issued + 1,
             window_start_secs: window_start,
-            fail_times: Vec::new(),
+            // a new code never forgets the email's recent failures
+            fail_times: current
+                .as_ref()
+                .map(|(d, _)| d.recent_fails(now_secs))
+                .unwrap_or_default(),
         };
         if docs.put_if(&id, &doc, version).await {
             return true;
@@ -181,6 +212,11 @@ pub(crate) async fn check_login_code<D: CodeDocs>(
         if doc.code_hash.is_empty() {
             return CodeCheck::NoCode;
         }
+        // too many failures for this email in the window: every guess, even the right code, is refused unchecked
+        let mut fails = doc.recent_fails(now_secs);
+        if fails.len() >= MAX_FAILS_PER_DAY {
+            return CodeCheck::NoCode;
+        }
         if !super::auth::is_code_within_ttl(doc.created_at_secs, now_secs)
             || doc.attempts >= MAX_ATTEMPTS
         {
@@ -188,7 +224,10 @@ pub(crate) async fn check_login_code<D: CodeDocs>(
             return CodeCheck::NoCode;
         }
         let correct = crate::secret::secret_eq(code_hash.as_bytes(), doc.code_hash.as_bytes());
-        let next = if correct || doc.attempts + 1 >= MAX_ATTEMPTS {
+        if !correct {
+            fails.push(now_secs);
+        }
+        let mut next = if correct || doc.attempts + 1 >= MAX_ATTEMPTS {
             doc.cleared()
         } else {
             LoginCodeDoc {
@@ -196,6 +235,7 @@ pub(crate) async fn check_login_code<D: CodeDocs>(
                 ..doc.clone()
             }
         };
+        next.fail_times = fails;
         if docs.put_if(&id, &next, Some(&version)).await {
             return if correct {
                 CodeCheck::Correct(doc.slug)
