@@ -226,6 +226,16 @@ mod login_timing_tests {
             .unwrap();
     }
 
+    #[tokio::test]
+    async fn t4_at_most_64_login_requests_work_at_once_and_the_next_is_answered_429() {
+        for i in 0..MAX_BACKGROUND {
+            let r = answer_then_run_bounded(std::future::pending::<()>()).await;
+            assert_eq!(r.status(), StatusCode::OK, "request {i}");
+        }
+        let r = answer_then_run_bounded(std::future::pending::<()>()).await;
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
     #[test]
     fn t3_the_answer_names_no_outcome() {
         let body = login_request_answer().0.to_string();

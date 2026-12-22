@@ -525,4 +525,96 @@ mod race_tests {
             .get(&doc_id(EMAIL))
             .is_none_or(|(d, _)| d.code_hash.is_empty()));
     }
+
+    /// Every guess an attacker gets checked (answered `Wrong`) when it asks for a new code whenever it may and guesses as
+    /// often as it is let, every minute for two days.
+    async fn attack_two_days(docs: &MemDocs) -> Vec<u64> {
+        let h = crate::admin::crypto::hash_key("123456");
+        let mut checked = Vec::new();
+        let mut guess = 0u32;
+        for minute in 0..2 * 24 * 60u64 {
+            let t = NOW + minute * 60;
+            let _ = issue_login_code(docs, EMAIL, &h, "acme", t).await;
+            for _ in 0..6 {
+                guess += 1;
+                // never the right code
+                if check_login_code(docs, EMAIL, &format!("{:06}", 200_000 + guess), t).await
+                    == CodeCheck::Wrong
+                {
+                    checked.push(t);
+                }
+            }
+        }
+        checked
+    }
+
+    #[tokio::test]
+    async fn r7_failed_guesses_per_email_are_at_most_ten_in_any_24_hours() {
+        let checked = attack_two_days(&MemDocs::default()).await;
+        assert!(!checked.is_empty());
+        for (i, start) in checked.iter().enumerate() {
+            let in_window = checked[i..]
+                .iter()
+                .take_while(|t| **t < start + FAIL_WINDOW_SECS)
+                .count();
+            assert!(
+                in_window <= MAX_FAILS_PER_DAY,
+                "{in_window} guesses were checked in the 24 hours from {start}; {} in two days",
+                checked.len()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn r8_after_ten_failures_even_the_right_code_is_refused_until_the_oldest_leaves_the_window(
+    ) {
+        let docs = MemDocs::default();
+        let h = crate::admin::crypto::hash_key("123456");
+        let mut wrong = 0;
+        for k in 0..2u64 {
+            assert!(issue_login_code(&docs, EMAIL, &h, "acme", NOW + k).await);
+            for g in 0..5u64 {
+                let r = check_login_code(
+                    &docs,
+                    EMAIL,
+                    &format!("{:06}", 300_000 + k * 10 + g),
+                    NOW + k,
+                )
+                .await;
+                assert_eq!(r, CodeCheck::Wrong);
+                wrong += 1;
+            }
+        }
+        assert_eq!(wrong, MAX_FAILS_PER_DAY);
+        // a third code this hour is still issued, but the email is locked: the right code gets the answer a wrong one gets
+        assert!(issue_login_code(&docs, EMAIL, &h, "acme", NOW + 2).await);
+        assert_ne!(
+            check_login_code(&docs, EMAIL, "123456", NOW + 3).await,
+            CodeCheck::Correct("acme".into()),
+            "a locked email accepted its right code"
+        );
+        // once the oldest failure is 24 hours old, a new code works again
+        let later = NOW + FAIL_WINDOW_SECS + 1;
+        assert!(issue_login_code(&docs, EMAIL, &h, "acme", later).await);
+        assert_eq!(
+            check_login_code(&docs, EMAIL, "123456", later).await,
+            CodeCheck::Correct("acme".into())
+        );
+    }
+
+    #[test]
+    fn r9_the_failure_times_are_stored_with_the_code_and_survive_a_cleared_code() {
+        let doc = LoginCodeDoc {
+            code_hash: "hash123".into(),
+            slug: "acme".into(),
+            created_at_secs: NOW,
+            attempts: 2,
+            issued_in_window: 1,
+            window_start_secs: NOW,
+            fail_times: vec![NOW - 5, NOW - 1],
+        };
+        let back = parse_login_code_fields(&doc_fields(&doc)).expect("should parse");
+        assert_eq!(back.fail_times, vec![NOW - 5, NOW - 1], "not stored");
+        assert_eq!(doc.cleared().fail_times, vec![NOW - 5, NOW - 1]);
+    }
 }
