@@ -58,7 +58,9 @@ pub enum SyncStep {
 pub type SyncHook = Arc<dyn Fn(SyncStep) -> std::io::Result<()> + Send + Sync>;
 
 /// State kept as one small file per log (`<log_id>.state`); the version tag is the hash of its content, so the
-/// compare-and-swap detects any other writer. One service instance is expected; the in-process lock covers threads.
+/// compare-and-swap detects any other writer. The in-process lock covers threads; an exclusive operating-system lock on
+/// the directory's `.lock` file, held through each read-check-write, covers other processes on the same directory (on a
+/// local disk; see the known limits for network and mounted volumes). One service instance is still expected.
 pub struct FileStateStore {
     dir: PathBuf,
     lock: Mutex<()>,
@@ -98,6 +100,20 @@ impl FileStateStore {
         let mut s = Self::open(dir)?;
         s.hook = Some(hook);
         Ok(s)
+    }
+
+    /// Take the directory's exclusive lock (waiting for another process that holds it); released when the handle is
+    /// dropped, on every path. A lock that cannot be taken refuses the write.
+    fn dir_lock(&self) -> Result<std::fs::File, StoreError> {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join(".lock"))
+            .map_err(|_| fail("cannot take the state lock"))?;
+        f.lock().map_err(|_| fail("cannot take the state lock"))?;
+        Ok(f)
     }
 
     fn step(&self, step: SyncStep) -> Result<(), StoreError> {
@@ -147,6 +163,8 @@ impl StateStore for FileStateStore {
         new: &State,
     ) -> Result<(), StoreError> {
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
+        check_id(log_id)?;
+        let _os = self.dir_lock()?;
         let current = self.read(log_id)?.map(|(_, v)| v);
         if current.as_deref() != expected {
             return Err(StoreError::Conflict);
@@ -170,6 +188,7 @@ impl StateStore for FileStateStore {
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         check_id(log_id)?;
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
+        let _os = self.dir_lock()?;
         let p = self.dir.join(format!("{log_id}.equivocation.log"));
         let n = std::fs::read_to_string(&p)
             .map(|t| t.lines().count())
