@@ -586,3 +586,57 @@ impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for TimedIo<T> {
         std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
+
+/// A client that does not read cannot hold a connection: a write that makes no progress for the idle limit fails, and so
+/// does any write once the connection has been open for the total limit, however slowly the client keeps reading.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod write_limit_tests {
+    use super::TimedIo;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn sv2a_a_write_the_client_never_reads_fails_after_the_idle_limit() {
+        let (server, _client) = tokio::io::duplex(16);
+        let mut io = TimedIo::new(server, Duration::from_millis(300), Duration::from_secs(60));
+        let r = tokio::time::timeout(Duration::from_secs(3), io.write_all(&[0u8; 64])).await;
+        assert!(
+            matches!(r, Ok(Err(ref e)) if e.kind() == std::io::ErrorKind::TimedOut),
+            "a stalled write did not fail with a timeout: {r:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sv2b_a_client_that_reads_a_byte_at_a_time_is_cut_off_at_the_total_limit() {
+        let (server, mut client) = tokio::io::duplex(1);
+        let reader = tokio::spawn(async move {
+            let mut b = [0u8; 1];
+            while client.read(&mut b).await.is_ok_and(|n| n > 0) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let mut io = TimedIo::new(server, Duration::from_secs(60), Duration::from_millis(500));
+        let r = tokio::time::timeout(Duration::from_secs(3), io.write_all(&[0u8; 200])).await;
+        reader.abort();
+        assert!(
+            matches!(r, Ok(Err(ref e)) if e.kind() == std::io::ErrorKind::TimedOut),
+            "a slow reader kept the connection past the total limit: {r:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sv2c_a_client_that_reads_promptly_gets_the_whole_response() {
+        let (server, mut client) = tokio::io::duplex(64);
+        let reader = tokio::spawn(async move {
+            let mut all = Vec::new();
+            client.read_to_end(&mut all).await.unwrap();
+            all.len()
+        });
+        let mut io = TimedIo::new(server, Duration::from_secs(5), Duration::from_secs(30));
+        io.write_all(&[7u8; 100_000]).await.unwrap();
+        io.shutdown().await.unwrap();
+        drop(io);
+        assert_eq!(reader.await.unwrap(), 100_000);
+    }
+}
