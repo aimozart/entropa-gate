@@ -57,13 +57,14 @@ fn next_cache(
     fetched: Result<Vec<PartnerRecord>, ()>,
     now_secs: u64,
 ) -> Cached {
-    let partners = match fetched {
-        Ok(partners) => partners,
-        Err(()) => previous.map(|c| c.partners).unwrap_or_default(),
+    let (partners, read) = match fetched {
+        Ok(partners) => (partners, true),
+        Err(()) => previous.map_or((Vec::new(), false), |c| (c.partners, c.read)),
     };
     Cached {
         partners,
         refreshed_at_secs: now_secs,
+        read,
     }
 }
 
@@ -77,6 +78,8 @@ pub trait PartnerDirectory: Send + Sync {
 struct Cached {
     partners: Vec<PartnerRecord>,
     refreshed_at_secs: u64,
+    /// Whether the list came from a successful read (false: every read so far failed, so it says nothing).
+    read: bool,
 }
 
 const CACHE_TTL_SECS: u64 = 30;
@@ -103,8 +106,9 @@ impl Default for CachedPartnerDirectory {
     }
 }
 
-impl PartnerDirectory for CachedPartnerDirectory {
-    async fn authenticate(&self, raw_key: &str) -> Option<PartnerRecord> {
+impl CachedPartnerDirectory {
+    /// Refresh the cached list when it is older than its TTL.
+    async fn refresh(&self) {
         let needs_refresh = {
             let guard = self.cache.lock().unwrap();
             match guard.as_ref() {
@@ -120,6 +124,20 @@ impl PartnerDirectory for CachedPartnerDirectory {
             let previous = guard.take();
             *guard = Some(next_cache(previous, fetched, now_secs()));
         }
+    }
+
+    /// Whether the registry lists `slug`; `None` when the registry has never been read (unknown, not "no").
+    pub(crate) async fn has_slug(&self, slug: &str) -> Option<bool> {
+        self.refresh().await;
+        let guard = self.cache.lock().unwrap();
+        let cached = guard.as_ref().filter(|c| c.read)?;
+        Some(cached.partners.iter().any(|p| p.slug == slug))
+    }
+}
+
+impl PartnerDirectory for CachedPartnerDirectory {
+    async fn authenticate(&self, raw_key: &str) -> Option<PartnerRecord> {
+        self.refresh().await;
         let guard = self.cache.lock().unwrap();
         let partners = &guard.as_ref()?.partners;
         find_by_raw_key(partners, raw_key).cloned()

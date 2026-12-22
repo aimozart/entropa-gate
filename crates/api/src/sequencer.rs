@@ -7,7 +7,7 @@
 //! `a stage record (not published)`.
 
 use crate::pull_subscriber::Subscriber;
-use crate::transparency_proto::{decode_queued, ProtoState};
+use crate::transparency_proto::{decode_queued, NotQueued, ProtoState};
 
 /// Process one pulled batch. A message whose record is saved is acknowledged; a message that can never be recorded
 /// (malformed, a partner that is not a plain slug, a field over the record limit) is acknowledged too, counted and logged
@@ -31,9 +31,16 @@ pub async fn drain_and_process<S: Subscriber>(
                 continue;
             }
         };
-        if state.ingest(&partner, &record).await.is_ok() {
-            ack_ids.push(message.ack_id);
-            succeeded_count += 1;
+        match state.ingest_queued(&partner, &record).await {
+            Ok(_) => {
+                ack_ids.push(message.ack_id);
+                succeeded_count += 1;
+            }
+            Err(NotQueued::Drop(class)) => {
+                state.record_drop(class);
+                ack_ids.push(message.ack_id);
+            }
+            Err(NotQueued::Retry) => {}
         }
     }
 

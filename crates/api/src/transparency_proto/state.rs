@@ -83,6 +83,33 @@ impl PartnerKeys {
             }
         }
     }
+
+    /// Whether `slug` is a partner: always with no registry (local runs and tests), from the registry otherwise; `None`
+    /// when the registry has never been read.
+    pub(super) async fn knows(&self, slug: &str) -> Option<bool> {
+        match self {
+            PartnerKeys::None => Some(true),
+            PartnerKeys::Directory(d) => d.has_slug(slug).await,
+            PartnerKeys::Fixed(pairs) => Some(pairs.iter().any(|(_, s)| s == slug)),
+        }
+    }
+}
+
+/// How long a wiped partner's queued messages are refused by this instance whatever the registry cache says: longer than
+/// the registry cache's own TTL (30 s), after which the registry no longer lists the partner.
+const WIPED_HOLD: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What became of a queued message that was not recorded.
+pub(crate) enum NotQueued {
+    /// It can never be recorded (its class): acknowledge and drop it.
+    Drop(&'static str),
+    /// A retry may record it: leave it to be delivered again.
+    Retry,
+}
+
+enum Refused {
+    Wiped,
+    Other(String),
 }
 
 /// Where records are saved durably before they join a partner's tree.
@@ -135,6 +162,8 @@ pub struct ProtoState {
     writers: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// Queued messages dropped because they can never be recorded, by class.
     dropped: Arc<Mutex<HashMap<&'static str, u64>>>,
+    /// Partners whose tree this instance wiped, and when.
+    wiped: Arc<Mutex<HashMap<String, std::time::Instant>>>,
 }
 
 /// The stderr line for a dropped message: its class only, never any part of the message.
@@ -176,6 +205,7 @@ impl ProtoState {
             store: Arc::new(RecordStore::Memory(Mutex::new(MemoryRecords::default()))),
             writers: Arc::new(Mutex::new(HashMap::new())),
             dropped: Arc::new(Mutex::new(HashMap::new())),
+            wiped: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -281,6 +311,7 @@ impl ProtoState {
             }),
             writers: Arc::new(Mutex::new(HashMap::new())),
             dropped: Arc::new(Mutex::new(HashMap::new())),
+            wiped: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -326,6 +357,51 @@ impl ProtoState {
     /// the submission was *not* durably accepted and must not be reported as such by
     /// either caller.
     pub async fn ingest(&self, partner: &str, payload: &[u8]) -> Result<usize, String> {
+        self.ingest_checked(partner, payload)
+            .await
+            .map_err(|r| match r {
+                Refused::Wiped => "the partner's account was cancelled".to_string(),
+                Refused::Other(e) => e,
+            })
+    }
+
+    /// Record one queued message: dropped when its partner is not in the registry or was just wiped by this instance, left
+    /// for redelivery when the registry cannot be read or the save fails.
+    pub(crate) async fn ingest_queued(
+        &self,
+        partner: &str,
+        payload: &[u8],
+    ) -> Result<usize, NotQueued> {
+        match self.keys.knows(partner).await {
+            Some(true) => {}
+            Some(false) => return Err(NotQueued::Drop("partner_unknown")),
+            None => return Err(NotQueued::Retry),
+        }
+        self.ingest_checked(partner, payload)
+            .await
+            .map_err(|r| match r {
+                Refused::Wiped => NotQueued::Drop("partner_cancelled"),
+                Refused::Other(_) => NotQueued::Retry,
+            })
+    }
+
+    /// The writer lock of one partner.
+    fn writer(&self, partner: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.writers
+            .lock()
+            .unwrap()
+            .entry(partner.to_string())
+            .or_default()
+            .clone()
+    }
+
+    fn was_wiped(&self, partner: &str) -> bool {
+        let mut wiped = self.wiped.lock().unwrap();
+        wiped.retain(|_, at| at.elapsed() < WIPED_HOLD);
+        wiped.contains_key(partner)
+    }
+
+    async fn ingest_checked(&self, partner: &str, payload: &[u8]) -> Result<usize, Refused> {
         // One real moment, captured once and reused everywhere below -- this is
         // the actual submission timestamp the product's whole "timestamped proof
         // of activity" claim rests on, not an approximation from a later
@@ -334,18 +410,18 @@ impl ProtoState {
 
         // a partner name goes into storage paths: only a plain slug is accepted, before anything is built from it
         if !transparency_persistence::is_valid_partner_slug(partner) {
-            return Err("the partner is not a valid slug".to_string());
+            return Err(Refused::Other(
+                "the partner is not a valid slug".to_string(),
+            ));
         }
 
         // one writer per partner from here until the record is saved and in the tree
-        let writer = self
-            .writers
-            .lock()
-            .unwrap()
-            .entry(partner.to_string())
-            .or_default()
-            .clone();
+        let writer = self.writer(partner);
         let _writing = writer.lock().await;
+        // a tree wiped while this waited stays wiped
+        if self.was_wiped(partner) {
+            return Err(Refused::Wiped);
+        }
 
         // the record is saved durably FIRST; only a saved record joins the tree and its checkpoint
         let index = self.len(partner);
@@ -354,7 +430,9 @@ impl ProtoState {
             .save(&self.epoch, partner, index, payload, submitted_at)
             .await
         {
-            return Err("could not durably persist this submission".to_string());
+            return Err(Refused::Other(
+                "could not durably persist this submission".to_string(),
+            ));
         }
         {
             let mut partners = self.partners.lock().unwrap();
@@ -403,6 +481,14 @@ impl ProtoState {
     /// else's already-issued receipts. Returns `false` if the durable delete didn't
     /// fully succeed -- caller should not report the wipe as complete in that case.
     pub async fn delete_partner_tree(&self, partner: &str) -> bool {
+        // the partner's writer is held for the whole wipe: a save in flight ends first and is wiped with the rest, and every
+        // later one (a queued message, a racing submission) finds the partner wiped
+        let writer = self.writer(partner);
+        let _writing = writer.lock().await;
+        self.wiped
+            .lock()
+            .unwrap()
+            .insert(partner.to_string(), std::time::Instant::now());
         let persisted_ok = if crate::persistence::project().is_some() {
             transparency_persistence::delete_all_records(&self.epoch, partner).await
         } else {

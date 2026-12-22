@@ -23,5 +23,5 @@ mod state;
 mod wipe_tests;
 
 pub use handlers::router;
-pub(crate) use state::decode_queued;
 pub use state::ProtoState;
+pub(crate) use state::{decode_queued, NotQueued};

@@ -25,7 +25,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 
-use super::state::{decode_queued, ProtoState};
+use super::state::{decode_queued, NotQueued, ProtoState};
 
 #[derive(Deserialize)]
 pub(super) struct PushAuth {
@@ -74,9 +74,13 @@ pub(super) async fn handle_push(state: &ProtoState, body: &[u8]) -> StatusCode {
             return StatusCode::OK;
         }
     };
-    match state.ingest(&partner, &record).await {
+    match state.ingest_queued(&partner, &record).await {
         Ok(_) => StatusCode::OK,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Err(NotQueued::Drop(class)) => {
+            state.record_drop(class);
+            StatusCode::OK
+        }
+        Err(NotQueued::Retry) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
