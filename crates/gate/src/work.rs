@@ -257,10 +257,23 @@ struct NodeTrust {
     audience: String,
     subjects: BTreeMap<String, Handle>,
 }
+/// The largest work trust file read (bytes).
+pub const MAX_TRUST_FILE: u64 = 64 * 1024;
+/// The largest approvals directory read (bytes).
+pub const MAX_DIRECTORY_FILE: u64 = 1024 * 1024;
+/// The largest revocation list read: the most the token checks accept.
+pub const MAX_REVOCATIONS_FILE: u64 = entropa_tokens::MAX_LIST_BYTES as u64;
+
 /// One of the node's trust files (work trust, revocation list, approvals directory), read only when it is a plain file, not a
-/// link, that belongs to the node directory's owner and that neither group nor others may write.
+/// link, that belongs to the node directory's owner and that neither group nor others may write, and no larger than its cap
+/// (a larger file is refused before it is read).
 fn read_trusted(dir: &Path, name: &str) -> Option<Vec<u8>> {
-    read_owned_file(dir, &dir.join(name), None, || {}).ok()
+    let cap = match name {
+        "work-revocations.bin" => MAX_REVOCATIONS_FILE,
+        "approvals-directory.json" => MAX_DIRECTORY_FILE,
+        _ => MAX_TRUST_FILE,
+    };
+    read_owned_file(dir, &dir.join(name), Some(cap), || {}).ok()
 }
 fn node_trust(dir: &Path) -> Option<NodeTrust> {
     let t = String::from_utf8(read_trusted(dir, "work-trust.json")?).ok()?;
