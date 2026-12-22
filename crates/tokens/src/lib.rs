@@ -19,7 +19,8 @@ pub use design_c::{
     append_c, issue_c, verify_c, verify_c_seen, Narrowing, Wallet, MAX_BLOCKS, MAX_C_BYTES,
 };
 pub use revoke::{
-    empty_revocations, issue_revocations, Reason, RevocationsSeen, MAX_ISSUERS_SEEN, MAX_LIST_BYTES,
+    empty_revocations, issue_revocations, revocation_list_stamp, Reason, RevocationsSeen,
+    MAX_ISSUERS_SEEN, MAX_LIST_BYTES,
 };
 pub use verify::{
     digest, key_id_of, Deny, Policy, Trust, Verified, ALG, PUBKEY_HEX_LEN, SIG_HEX_LEN,

@@ -180,10 +180,76 @@ fn write_trust(
     replace_file(dir, "node.pub", probe.pubkey_hex().as_bytes())
 }
 
-/// Store the issuer's signed revocation list (the node refuses every token without a current one). A newer list replaces the one in
-/// force, which is kept as `work-revocations.bin.prev-N`; the list in force is never missing or partly written.
+/// Store the issuer's signed revocation list (the node refuses every token without a current one). Only a list not older than the
+/// newest one already set from its issuer key replaces the one in force (an equal time is taken), which is kept as
+/// `work-revocations.bin.prev-N`; the list in force is never missing or partly written. Something that is not a revocation list
+/// is refused.
 pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
+    let (key_id, issued_at) = entropa_tokens::revocation_list_stamp(list)
+        .ok_or_else(|| GateError::Invalid("not a revocation list".into()))?;
+    // one set at a time, so two racing sets end with the newer list in force whatever their order
+    let _held = revocations_lock(dir)?;
+    let seen = entropa_tokens::RevocationsSeen::default();
+    for (k, t) in read_newest(dir)? {
+        seen.admit(&k, t)
+            .map_err(|_| GateError::Io("the stored newest revocation time does not read".into()))?;
+    }
+    seen.admit(&key_id, issued_at).map_err(|_| {
+        GateError::Invalid("the revocation list is older than the one in force".into())
+    })?;
+    let newest = seen
+        .newest()
+        .map_err(|_| GateError::Io("the stored newest revocation time does not read".into()))?;
+    let text: String = newest.iter().map(|(k, t)| format!("{k} {t}\n")).collect();
+    // the newest time is kept before the new list takes effect
+    replace_file(dir, NEWEST_FILE, text.as_bytes())?;
     replace_file(dir, "work-revocations.bin", list)
+}
+
+/// The newest revocation-list issue time taken from each issuer key, kept next to the list (every command is a new process).
+const NEWEST_FILE: &str = "work-revocations.newest";
+
+/// The lock every revocation-list set holds (an operating-system lock on `.revocations.lock`, released when the process ends).
+fn revocations_lock(dir: &Path) -> Res<std::fs::File> {
+    let fail = || GateError::Io("cannot take the revocation lock".into());
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let f = o.open(dir.join(".revocations.lock")).map_err(|_| fail())?;
+    f.lock().map_err(|_| fail())?;
+    Ok(f)
+}
+
+/// The stored newest times: none when the file does not exist (a node set up before they were kept); refused when it exists
+/// but is not an owner-only plain file of at most 64 KiB holding `<key id> <time>` lines (fail closed).
+fn read_newest(dir: &Path) -> Res<Vec<(String, u64)>> {
+    let p = dir.join(NEWEST_FILE);
+    let unreadable = || GateError::Io("the stored newest revocation time does not read".into());
+    match std::fs::symlink_metadata(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(unreadable()),
+        Ok(_) => {}
+    }
+    let bytes = read_owned_file(dir, &p, Some(64 * 1024), || {}).map_err(|_| unreadable())?;
+    let text = String::from_utf8(bytes).map_err(|_| unreadable())?;
+    let number = |t: &str| -> Option<u64> {
+        let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        if !digits || (t.len() > 1 && t.starts_with('0')) {
+            return None;
+        }
+        t.parse().ok()
+    };
+    text.lines()
+        .map(|l| match l.split(' ').collect::<Vec<_>>().as_slice() {
+            [k, t] if !k.is_empty() => number(t).map(|t| ((*k).to_string(), t)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(unreadable)
 }
 
 struct NodeTrust {
