@@ -18,6 +18,8 @@
 
 #[cfg(test)]
 mod contact_route_tests;
+#[cfg(test)]
+mod dedupe_tests;
 mod export;
 #[cfg(test)]
 mod export_lock_tests;
