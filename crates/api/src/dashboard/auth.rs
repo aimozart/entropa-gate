@@ -46,7 +46,7 @@ pub fn verify_session(token: &str, secret: &str, now_secs: u64) -> Option<String
         return None;
     };
     let expires_at: u64 = expires_at_str.parse().ok()?;
-    if now_secs > expires_at {
+    if now_secs >= expires_at {
         return None;
     }
     let expected_mac = hmac_hex(secret, &format!("{slug}.{expires_at_str}"))?;
@@ -116,6 +116,17 @@ mod session_tests {
             verify_session(&token, "secret", 1_700_000_000),
             Some("acme".to_string())
         );
+    }
+
+    #[test]
+    fn a_session_is_refused_from_its_expiry_second_on() {
+        // like the capability tokens (refused when now >= expiry): the expiry second is not inside the session
+        let token = sign_session("acme", 1_700_000_000, "secret");
+        assert_eq!(
+            verify_session(&token, "secret", 1_699_999_999),
+            Some("acme".to_string())
+        );
+        assert_eq!(verify_session(&token, "secret", 1_700_000_000), None);
     }
 
     #[test]

@@ -144,8 +144,10 @@ fn main() {
         .build()
         .unwrap_or_else(|_| die("no runtime"));
     let r = rt.block_on(async move {
-        let l = tokio::net::TcpListener::bind((bind.as_str(), port)).await?;
-        axum::serve(l, router).await
+        let l = tokio::net::TcpListener::bind((bind.as_str(), port))
+            .await
+            .map_err(|_| "cannot bind".to_string())?;
+        entropa_witnessd::serve(l, router, entropa_witnessd::ServeLimits::from_env()).await
     });
     if r.is_err() {
         die("server stopped");

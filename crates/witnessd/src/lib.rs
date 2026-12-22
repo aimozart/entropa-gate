@@ -58,7 +58,9 @@ pub enum SyncStep {
 pub type SyncHook = Arc<dyn Fn(SyncStep) -> std::io::Result<()> + Send + Sync>;
 
 /// State kept as one small file per log (`<log_id>.state`); the version tag is the hash of its content, so the
-/// compare-and-swap detects any other writer. One service instance is expected; the in-process lock covers threads.
+/// compare-and-swap detects any other writer. The in-process lock covers threads; an exclusive operating-system lock on
+/// the directory's `.lock` file, held through each read-check-write, covers other processes on the same directory (on a
+/// local disk; see the known limits for network and mounted volumes). One service instance is still expected.
 pub struct FileStateStore {
     dir: PathBuf,
     lock: Mutex<()>,
@@ -98,6 +100,20 @@ impl FileStateStore {
         let mut s = Self::open(dir)?;
         s.hook = Some(hook);
         Ok(s)
+    }
+
+    /// Take the directory's exclusive lock (waiting for another process that holds it); released when the handle is
+    /// dropped, on every path. A lock that cannot be taken refuses the write.
+    fn dir_lock(&self) -> Result<std::fs::File, StoreError> {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join(".lock"))
+            .map_err(|_| fail("cannot take the state lock"))?;
+        f.lock().map_err(|_| fail("cannot take the state lock"))?;
+        Ok(f)
     }
 
     fn step(&self, step: SyncStep) -> Result<(), StoreError> {
@@ -147,6 +163,8 @@ impl StateStore for FileStateStore {
         new: &State,
     ) -> Result<(), StoreError> {
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
+        check_id(log_id)?;
+        let _os = self.dir_lock()?;
         let current = self.read(log_id)?.map(|(_, v)| v);
         if current.as_deref() != expected {
             return Err(StoreError::Conflict);
@@ -170,6 +188,7 @@ impl StateStore for FileStateStore {
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         check_id(log_id)?;
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
+        let _os = self.dir_lock()?;
         let p = self.dir.join(format!("{log_id}.equivocation.log"));
         let n = std::fs::read_to_string(&p)
             .map(|t| t.lines().count())
@@ -332,5 +351,106 @@ pub fn key_file_allowed(
         )),
         KeyMount::Strict if private => Ok(None),
         KeyMount::Strict => Err("the key file must not be readable by group or others (chmod 600); for a platform secret volume set WITNESS_KEY_MOUNT=secret-volume".to_string()),
+    }
+}
+
+/// The server's connection limits (each settable by operators; a value that is not a positive whole number keeps the
+/// default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServeLimits {
+    /// A client must send a request's whole header block within this (WITNESS_HEADER_TIMEOUT_SECS, default 10).
+    pub header: std::time::Duration,
+    /// A request body must arrive within this (WITNESS_BODY_TIMEOUT_SECS, default 30).
+    pub body: std::time::Duration,
+    /// At most this many connections are served at once; more wait to be accepted (WITNESS_MAX_CONNECTIONS, default 64).
+    pub max_connections: usize,
+}
+
+impl ServeLimits {
+    /// The limits from the environment, defaults where unset or not a positive whole number.
+    pub fn from_env() -> Self {
+        let num = |k: &str, default: u64| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(default)
+        };
+        ServeLimits {
+            header: std::time::Duration::from_secs(num("WITNESS_HEADER_TIMEOUT_SECS", 10)),
+            body: std::time::Duration::from_secs(num("WITNESS_BODY_TIMEOUT_SECS", 30)),
+            max_connections: usize::try_from(num("WITNESS_MAX_CONNECTIONS", 64)).unwrap_or(64),
+        }
+    }
+}
+
+/// Serve `router` on `listener` within `limits`.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    limits: ServeLimits,
+) -> Result<(), String> {
+    let body = limits.body;
+    let app = router.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            body_in_time(req, next, body)
+        },
+    ));
+    let slots = Arc::new(tokio::sync::Semaphore::new(limits.max_connections.max(1)));
+    loop {
+        let slot = slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| "server stopped".to_string())?;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                // out of file handles and the like: wait a moment rather than spin
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let service = hyper_util::service::TowerToHyperService::new(app.clone());
+        let header = limits.header;
+        tokio::spawn(async move {
+            let _slot = slot;
+            let _ = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(header)
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await;
+        });
+    }
+}
+
+/// Reads the whole request body within `limit` before the route sees it: a body that stops arriving gets 408, one over
+/// the size cap 413 (as before), any other body read failure 400.
+async fn body_in_time(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+    limit: std::time::Duration,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (parts, body) = req.into_parts();
+    match tokio::time::timeout(limit, axum::body::to_bytes(body, MAX_BODY)).await {
+        Err(_) => (StatusCode::REQUEST_TIMEOUT, "{\"error\":\"timeout\"}").into_response(),
+        Ok(Err(e)) => {
+            let too_large = std::error::Error::source(&e)
+                .is_some_and(|s| s.is::<http_body_util::LengthLimitError>())
+                || e.into_inner().is::<http_body_util::LengthLimitError>();
+            if too_large {
+                (StatusCode::PAYLOAD_TOO_LARGE, "{\"error\":\"too large\"}").into_response()
+            } else {
+                (StatusCode::BAD_REQUEST, "{\"error\":\"bad request\"}").into_response()
+            }
+        }
+        Ok(Ok(bytes)) => {
+            next.run(axum::extract::Request::from_parts(
+                parts,
+                axum::body::Body::from(bytes),
+            ))
+            .await
+        }
     }
 }
