@@ -1,0 +1,13 @@
+{
+  "counts": {
+    "clean": 600,
+    "secrets": 120
+  },
+  "files": {
+    "eg_clean_ml.jsonl": "3d15fa65b2a10073e46edaa05a1343932d8369dd90a92941914fa724a828512a",
+    "eg_policy_extra.json": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+    "eg_secrets_ml.jsonl": "5e31a02da7e48706cb44082c3324c67ccd83ba434037c5c8663d35c0a0bbba72"
+  },
+  "note": "open dev set of multi-line messages (400 bytes to 8 KB), written by gen_eval_dev_ml before the per-line decode budget; never sealed",
+  "seed": 20261222
+}
