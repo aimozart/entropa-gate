@@ -173,6 +173,7 @@ async fn snapshot_read(
     let dir = s.dir.clone();
     let pause = s.pause.clone();
     let flight = s.witness_flight.clone();
+    let lease = s.lease.clone();
     let pubkey = signer
         .as_ref()
         .map(|k| k.pubkey_hex())
@@ -184,7 +185,7 @@ async fn snapshot_read(
         drop(writer);
         let (snap, pubkey) = (snap?, pubkey?);
         if export {
-            ask_witnesses_outside_writer(&dir, snap.dir(), sub, &write, &flight)?;
+            ask_witnesses_outside_writer(&dir, snap.dir(), sub, &write, &flight, lease.as_deref())?;
         }
         if let Some(p) = pause {
             p();
@@ -209,13 +210,16 @@ async fn snapshot_read(
 /// export's copy of the ledger, the witnesses are asked with no lock held, and only keeping their statements takes the
 /// writer again (briefly), in the live ledger and then in the copy, so the export carries them. Keeping never moves a
 /// witness's state backwards (see [`write_back`]). One export asks at a time: another export meanwhile skips the asking and
-/// carries the statements already kept (never a wrong one; at worst fewer than possible).
+/// carries the statements already kept (never a wrong one; at worst fewer than possible). With a writer lease, the live
+/// ledger is written only while this server holds it (checked under the writer); without it the statements are kept in the
+/// export's copy only, since another server may be writing the live ledger.
 fn ask_witnesses_outside_writer(
     dir: &std::path::Path,
     copy: &std::path::Path,
     sub: &str,
     write: &tokio::sync::Mutex<()>,
     flight: &std::sync::Mutex<()>,
+    lease: Option<&Lease>,
 ) -> Result<(), String> {
     let urls = witness_urls_from_env()?;
     if urls.is_empty() {
@@ -245,17 +249,22 @@ fn ask_witnesses_outside_writer(
     }
     let kept: Vec<_> = {
         let _writer = write.blocking_lock();
-        write_back(&dir.join(sub), &replies)
-            .into_iter()
-            .zip(replies)
-            .filter_map(|(r, reply)| match r {
-                Ok(()) => Some(reply),
-                Err(e) => {
-                    eprintln!("witness sync ({sub}) failed: {e}");
-                    None
-                }
-            })
-            .collect()
+        if lease.is_some_and(|l| !l.may_write()) {
+            // not the writer: the live ledger is left alone; the copy judges each reply against its own kept state
+            replies
+        } else {
+            write_back(&dir.join(sub), &replies)
+                .into_iter()
+                .zip(replies)
+                .filter_map(|(r, reply)| match r {
+                    Ok(()) => Some(reply),
+                    Err(e) => {
+                        eprintln!("witness sync ({sub}) failed: {e}");
+                        None
+                    }
+                })
+                .collect()
+        }
     };
     for r in write_back(&copy.join(sub), &kept) {
         if let Err(e) = r {
