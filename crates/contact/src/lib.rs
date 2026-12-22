@@ -151,6 +151,8 @@ pub struct Guard {
     pub header_timeout: Duration,
     /// How long a client may take to send its request body.
     pub body_timeout: Duration,
+    /// At most this many connections are served at once; a connection beyond that is closed when accepted.
+    pub max_connections: usize,
 }
 
 impl Default for Guard {
@@ -159,6 +161,7 @@ impl Default for Guard {
             per_ip_per_day: 10,
             header_timeout: Duration::from_secs(5),
             body_timeout: Duration::from_secs(10),
+            max_connections: 256,
         }
     }
 }
@@ -421,8 +424,9 @@ pub fn app_with(mailer: Arc<dyn Mailer>, limits: Limits, guard: &Guard) -> Route
         .with_state(st)
 }
 
-/// Serve the application on `listener` until the process stops: one request per connection, and a client that does not
-/// send its headers within `guard.header_timeout` is closed.
+/// Serve the application on `listener` until the process stops: one request per connection, a client that does not
+/// send its headers within `guard.header_timeout` is closed, and at most `guard.max_connections` are served at once (a
+/// connection beyond that is closed when accepted).
 pub async fn serve(
     listener: tokio::net::TcpListener,
     mailer: Arc<dyn Mailer>,
@@ -430,6 +434,7 @@ pub async fn serve(
     guard: Guard,
 ) -> std::io::Result<()> {
     let router = app_with(mailer, limits, &guard);
+    let slots = Arc::new(tokio::sync::Semaphore::new(guard.max_connections));
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(c) => c,
@@ -438,8 +443,14 @@ pub async fn serve(
                 continue;
             }
         };
+        // past the cap the connection is closed at once: it is dropped here, unanswered
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
         let router = router.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             let svc = hyper::service::service_fn(move |mut req: hyper::Request<Incoming>| {
                 req.extensions_mut().insert(ConnectInfo(peer));
                 let mut r = router.clone();
