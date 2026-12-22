@@ -22,6 +22,8 @@ pub use admin::limit::{
 pub use admin::router as admin_router;
 pub mod contact;
 pub mod dashboard;
+#[cfg(test)]
+mod fake_firestore;
 pub mod gmail;
 pub mod heartbeat;
 mod html;

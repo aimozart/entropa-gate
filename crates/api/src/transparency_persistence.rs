@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use crate::persistence::{access_token, base_url, project};
+use crate::persistence::{access_token, api_root, base_url, project};
 
 /// Each customer gets their own private Merkle tree -- one customer's usage is never
 /// intermingled with another's, in storage or in the tree math itself. The owner's
@@ -156,16 +156,16 @@ fn pad_gaps_with_tombstones(mut records: Vec<(usize, Vec<u8>, u64)>) -> Vec<(Vec
 /// with a visible tombstone rather than silently shifting every later record's
 /// position -- see `pad_gaps_with_tombstones`. See this module's own doc
 /// comment for the honest O(n) limitation.
-pub async fn load_all_records(epoch: &str, partner: &str) -> Vec<(Vec<u8>, u64)> {
+pub async fn load_all_records(epoch: &str, partner: &str) -> Result<Vec<(Vec<u8>, u64)>, String> {
     let Some(project) = project() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(path) = partner_records_path(&project, epoch, partner) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let client = reqwest::Client::new();
     let Some(token) = access_token(&client).await else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
 
     let mut records = Vec::new();
@@ -227,7 +227,7 @@ pub async fn load_all_records(epoch: &str, partner: &str) -> Vec<(Vec<u8>, u64)>
             break;
         }
     }
-    pad_gaps_with_tombstones(records)
+    Ok(pad_gaps_with_tombstones(records))
 }
 
 /// Deletes every persisted record in one partner's private tree -- the real,
@@ -277,7 +277,7 @@ pub async fn delete_all_records(epoch: &str, partner: &str) -> bool {
                 let Some(name) = doc.get("name").and_then(|n| n.as_str()) else {
                     continue;
                 };
-                let delete_url = format!("https://firestore.googleapis.com/v1/{name}");
+                let delete_url = format!("{}/{name}", api_root());
                 let deleted = client
                     .delete(&delete_url)
                     .bearer_auth(&token)

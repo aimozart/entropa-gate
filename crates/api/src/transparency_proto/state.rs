@@ -229,13 +229,15 @@ impl ProtoState {
     /// gets no entry -- their tree is created lazily on first submission. See
     /// `transparency_persistence`'s own doc comment for the honest O(n)-per-partner
     /// replay limitation this accepts for now.
-    pub async fn resume(epoch: &str, signer: Probe) -> Self {
+    pub async fn resume(epoch: &str, signer: Probe) -> Result<Self, String> {
         let signer = Arc::new(signer);
         let known_partners = crate::admin::store::list_partners().await;
         let mut partners = HashMap::new();
         let mut total_records = 0usize;
         for partner in &known_partners {
-            let records = transparency_persistence::load_all_records(epoch, &partner.slug).await;
+            let records = transparency_persistence::load_all_records(epoch, &partner.slug)
+                .await
+                .unwrap_or_default();
             if records.is_empty() {
                 continue;
             }
@@ -262,7 +264,7 @@ impl ProtoState {
             "📦 transparency log resumed — epoch {epoch}, {} partner tree(s), {total_records} record(s) total",
             partners.len()
         );
-        Self {
+        Ok(Self {
             partners: Arc::new(Mutex::new(partners)),
             signer,
             epoch: Arc::from(epoch),
@@ -276,7 +278,7 @@ impl ProtoState {
             }),
             writers: Arc::new(Mutex::new(HashMap::new())),
             dropped: Arc::new(Mutex::new(HashMap::new())),
-        }
+        })
     }
 
     pub fn signer_pubkey_hex(&self) -> String {

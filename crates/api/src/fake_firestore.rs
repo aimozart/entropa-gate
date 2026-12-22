@@ -1,0 +1,219 @@
+//! Test builds only: a loopback stand-in for the Firestore REST calls this crate makes (list a collection in pages, read,
+//! write with an optional `currentDocument.exists=false` precondition, delete), with switches that make the partner list or
+//! a page of records fail. Writes without the precondition replace the document, as Firestore's own PATCH does.
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{Method, StatusCode, Uri};
+use axum::response::IntoResponse;
+use axum::Router;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use crate::persistence::test_firestore::{self, Fake};
+
+const PREFIX: &str = "/v1/projects/p/databases/(default)/documents/";
+
+pub(crate) struct Db {
+    /// Document path below `.../documents/` -> its `fields` object.
+    pub(crate) docs: BTreeMap<String, Value>,
+    /// The partner list answers 500.
+    pub(crate) fail_partner_list: bool,
+    /// A records list answers 500 from this page on (0 = the first page).
+    pub(crate) fail_records_page: Option<usize>,
+    /// Documents per page of a list.
+    pub(crate) page_size: usize,
+}
+
+pub(crate) struct FakeFirestore {
+    pub(crate) db: Arc<Mutex<Db>>,
+    base: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FakeFirestore {
+    /// Start on loopback and route this thread's Firestore calls to it (project `p`, a fake token).
+    pub(crate) async fn start() -> Self {
+        let db = Arc::new(Mutex::new(Db {
+            docs: BTreeMap::new(),
+            fail_partner_list: false,
+            fail_records_page: None,
+            page_size: 2,
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(handle).with_state(db.clone());
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let f = FakeFirestore { db, base, task };
+        f.token(true);
+        f
+    }
+
+    /// Whether a token can be had.
+    pub(crate) fn token(&self, ok: bool) {
+        test_firestore::set(Some(Fake {
+            base: self.base.clone(),
+            project: "p".to_string(),
+            token: ok,
+        }));
+    }
+
+    pub(crate) fn put_partner(&self, slug: &str) {
+        self.db.lock().unwrap().docs.insert(
+            format!("partners/{slug}"),
+            json!({
+                "display_name": {"stringValue": slug},
+                "email": {"stringValue": format!("{slug}@example.test")},
+                "api_key_hash": {"stringValue": "00"},
+                "notes": {"stringValue": ""},
+            }),
+        );
+    }
+
+    pub(crate) fn put_record(&self, epoch: &str, slug: &str, index: usize, record: &[u8], ts: u64) {
+        self.db.lock().unwrap().docs.insert(
+            records_doc(epoch, slug, index),
+            json!({
+                "index": {"integerValue": index.to_string()},
+                "record_hex": {"stringValue": hex::encode(record)},
+                "submitted_at": {"integerValue": ts.to_string()},
+            }),
+        );
+    }
+
+    /// A stored record as (bytes, submission time), if any.
+    pub(crate) fn record(&self, epoch: &str, slug: &str, index: usize) -> Option<(Vec<u8>, u64)> {
+        let db = self.db.lock().unwrap();
+        let f = db.docs.get(&records_doc(epoch, slug, index))?;
+        let bytes = hex::decode(f["record_hex"]["stringValue"].as_str()?).ok()?;
+        let ts = f["submitted_at"]["integerValue"].as_str()?.parse().ok()?;
+        Some((bytes, ts))
+    }
+}
+
+impl Drop for FakeFirestore {
+    fn drop(&mut self) {
+        test_firestore::set(None);
+        self.task.abort();
+    }
+}
+
+pub(crate) fn records_doc(epoch: &str, slug: &str, index: usize) -> String {
+    format!("transparency_log/{epoch}/partners/{slug}/records/{index}")
+}
+
+fn full_name(path: &str) -> String {
+    format!("projects/p/databases/(default)/documents/{path}")
+}
+
+fn index_of(fields: &Value) -> u64 {
+    fields["index"]["integerValue"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(u64::MAX)
+}
+
+async fn handle(
+    State(db): State<Arc<Mutex<Db>>>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> axum::response::Response {
+    let path = uri.path().replace("%28", "(").replace("%29", ")");
+    let Some(rest) = path.strip_prefix(PREFIX) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let rest = rest.to_string();
+    let query = uri.query().unwrap_or("").to_string();
+    let mut db = db.lock().unwrap();
+    let collection = rest.split('/').count() % 2 == 1;
+    if method == Method::GET && collection {
+        if rest == "partners" && db.fail_partner_list {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        let mut docs: Vec<(&String, &Value)> = db
+            .docs
+            .iter()
+            .filter(|(k, _)| {
+                k.strip_prefix(&format!("{rest}/"))
+                    .is_some_and(|tail| !tail.contains('/'))
+            })
+            .collect();
+        if query.contains("orderBy=index") {
+            docs.sort_by_key(|(_, f)| index_of(f));
+        }
+        let offset: usize = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("pageToken="))
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0);
+        let page = offset / db.page_size.max(1);
+        if rest.ends_with("/records") && db.fail_records_page.is_some_and(|n| page >= n) {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        let end = (offset + db.page_size).min(docs.len());
+        let out: Vec<Value> = docs
+            .get(offset..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|(k, f)| json!({"name": full_name(k), "fields": f}))
+            .collect();
+        let mut v = json!({});
+        if !out.is_empty() {
+            v["documents"] = json!(out);
+        }
+        if end < docs.len() {
+            v["nextPageToken"] = json!(end.to_string());
+        }
+        return axum::Json(v).into_response();
+    }
+    match method {
+        Method::GET => match db.docs.get(&rest) {
+            Some(f) => axum::Json(json!({"name": full_name(&rest), "fields": f})).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
+        Method::PATCH => {
+            if query.contains("currentDocument.exists=false") && db.docs.contains_key(&rest) {
+                return (
+                    StatusCode::CONFLICT,
+                    axum::Json(json!({"error": {"code": 409, "status": "ALREADY_EXISTS"}})),
+                )
+                    .into_response();
+            }
+            let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let fields = v["fields"].clone();
+            db.docs.insert(rest.clone(), fields.clone());
+            axum::Json(json!({"name": full_name(&rest), "fields": fields})).into_response()
+        }
+        Method::DELETE => {
+            db.docs.remove(&rest);
+            axum::Json(json!({})).into_response()
+        }
+        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_fake_answers_the_partner_list_and_records() {
+        let f = FakeFirestore::start().await;
+        f.put_partner("acme");
+        f.put_record("e", "acme", 0, b"r0", 7);
+        let partners = crate::admin::store::try_list_partners().await.unwrap();
+        assert_eq!(partners.len(), 1);
+        assert_eq!(partners[0].slug, "acme");
+        let records = crate::transparency_persistence::load_all_records("e", "acme")
+            .await
+            .unwrap();
+        assert_eq!(records, vec![(b"r0".to_vec(), 7)]);
+        assert_eq!(f.record("e", "acme", 0), Some((b"r0".to_vec(), 7)));
+    }
+}
