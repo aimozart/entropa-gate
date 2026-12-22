@@ -151,6 +151,8 @@ pub struct Guard {
     pub header_timeout: Duration,
     /// How long a client may take to send its request body.
     pub body_timeout: Duration,
+    /// At most this many connections are served at once; a connection beyond that is closed when accepted.
+    pub max_connections: usize,
 }
 
 impl Default for Guard {
@@ -159,6 +161,7 @@ impl Default for Guard {
             per_ip_per_day: 10,
             header_timeout: Duration::from_secs(5),
             body_timeout: Duration::from_secs(10),
+            max_connections: 256,
         }
     }
 }
