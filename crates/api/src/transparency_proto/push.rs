@@ -66,7 +66,7 @@ fn decode_push_body(body: &[u8]) -> Result<(String, Vec<u8>), &'static str> {
 /// One authenticated push delivery. Any non-2xx response makes Pub/Sub redeliver, so only a failure that a retry can fix
 /// (a failed save) answers 500; a message that can never be recorded is acknowledged with 200, counted and logged by class
 /// (never redelivered forever).
-async fn handle_push(state: &ProtoState, body: &[u8]) -> StatusCode {
+pub(super) async fn handle_push(state: &ProtoState, body: &[u8]) -> StatusCode {
     let (partner, record) = match decode_push_body(body) {
         Ok(decoded) => decoded,
         Err(class) => {

@@ -19,6 +19,8 @@ mod rate_tier;
 #[cfg(test)]
 mod resume_safety_tests;
 mod state;
+#[cfg(test)]
+mod wipe_tests;
 
 pub use handlers::router;
 pub(crate) use state::decode_queued;

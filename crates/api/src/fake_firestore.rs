@@ -24,6 +24,9 @@ pub(crate) struct Db {
     pub(crate) fail_records_page: Option<usize>,
     /// Documents per page of a list.
     pub(crate) page_size: usize,
+    /// While set, every write is held: the fake signals the first notify when one arrives and applies it only after the
+    /// second is notified.
+    pub(crate) hold_writes: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
 pub(crate) struct FakeFirestore {
@@ -40,6 +43,7 @@ impl FakeFirestore {
             fail_partner_list: false,
             fail_records_page: None,
             page_size: 2,
+            hold_writes: None,
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -82,6 +86,23 @@ impl FakeFirestore {
                 "submitted_at": {"integerValue": ts.to_string()},
             }),
         );
+    }
+
+    /// Hold every write from now on; returns (a write arrived, let it through).
+    pub(crate) fn hold_writes(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let pair = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        self.db.lock().unwrap().hold_writes = Some(pair.clone());
+        pair
+    }
+
+    /// How many records are stored for `slug`.
+    pub(crate) fn record_count(&self, epoch: &str, slug: &str) -> usize {
+        let prefix = format!("transparency_log/{epoch}/partners/{slug}/records/");
+        let db = self.db.lock().unwrap();
+        db.docs.keys().filter(|k| k.starts_with(&prefix)).count()
     }
 
     /// A stored record as (bytes, submission time), if any.
@@ -128,6 +149,13 @@ async fn handle(
     };
     let rest = rest.to_string();
     let query = uri.query().unwrap_or("").to_string();
+    if method == Method::PATCH {
+        let hold = db.lock().unwrap().hold_writes.clone();
+        if let Some((seen, release)) = hold {
+            seen.notify_one();
+            release.notified().await;
+        }
+    }
     let mut db = db.lock().unwrap();
     let collection = rest.split('/').count() % 2 == 1;
     if method == Method::GET && collection {
