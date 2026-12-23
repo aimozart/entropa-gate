@@ -292,8 +292,9 @@ const LEAF_MAX: usize = 4096;
 /// EG1c: candidates made from a whole LEAF rather than one token: the whole text (when it has more than one word) and each line of at least 12
 /// characters, rot13'd and reversed (a keyword and its value disguised together land in one decoded text), and each line with a regular
 /// hyphen grouping (a hyphen at every g+1-th position, g from 3 to 8, at least two of them) removed. Same expansion budget as the token-wise views.
-fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
-    let mut skipped = false;
+/// The leaves of a text that get their own candidates and allowance: the whole text when it holds a space, each line of 12 characters
+/// or more (a single-line text without a space is its own leaf), leaving out a line longer than the leaf limit.
+fn leaf_ranges(raw: &str) -> Vec<(usize, usize)> {
     let mut leaves: Vec<(usize, usize)> = Vec::new();
     if raw.chars().any(char::is_whitespace) {
         leaves.push((0, raw.len()));
@@ -308,11 +309,25 @@ fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
         }
         at = end + 1;
     }
-    for (a, b) in leaves {
+    leaves.retain(|&(a, b)| b - a <= LEAF_MAX || (a, b) == (0, raw.len()));
+    leaves
+}
+
+/// The most bytes the decoded view of `raw` may make: the token pool plus the allowance of each leaf. It is at most 52 times the
+/// text's length plus 1,024 (a pool of four times plus 1,024; the leaves are the whole text and its lines, at most twice the text,
+/// each allowed 24 times its length). The request's own cap is built from this, so it can never be lower than what the view may spend.
+pub fn view_bound(raw: &str) -> usize {
+    leaf_ranges(raw)
+        .iter()
+        .fold(pool_for(raw.len()), |acc, &(a, b)| {
+            acc.saturating_add(allowance_for(b - a))
+        })
+}
+
+fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
+    let mut skipped = false;
+    for (a, b) in leaf_ranges(raw) {
         let leaf = &raw[a..b];
-        if leaf.len() > LEAF_MAX && (a, b) != (0, raw.len()) {
-            continue;
-        }
         // a multi-line whole text gets rot13 and reverse only: its lines are leaves of their own and carry the hyphen candidates
         let cands = leaf_expansions(leaf, !((a, b) == (0, raw.len()) && leaf.contains('\n')));
         // each leaf has its own allowance, so no leaf (and no token decoder) can use up another's

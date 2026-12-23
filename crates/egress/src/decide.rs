@@ -3,7 +3,7 @@
 use crate::detect::{scan_kind, Det, DetectCfg, ViewKind};
 use crate::policy::{parse_url, Engine, Limits, Mode, Policy, PolicyError, PolicyVerifier, Tier};
 use crate::record::{EvidenceRequest, RecordSink};
-use crate::views::{decoded_within, fold, strip, View};
+use crate::views::{decoded_within, fold, strip, view_bound, View};
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -746,13 +746,43 @@ struct Scan {
     url: Option<Reason>,
 }
 
+/// What one text may cost: the raw text, its folded and stripped views (neither longer than the text), and, when it is decoded, the most
+/// its decoded view may make.
+fn text_bound(text: &str, decode: bool) -> usize {
+    let views = text.len().saturating_mul(3);
+    if decode {
+        views.saturating_add(view_bound(text))
+    } else {
+        views
+    }
+}
+
+/// The cap of one scan: the sum of what each field may cost, and the joined view of the tail and the joined fields (not decoded). It
+/// is built from the same bounds the views keep, so a scan is refused for its budget only when a view itself is used up; for a text of
+/// n bytes it is at most 55n + 1,024 per field plus 3 times the joined text.
+fn scan_bound(leaves: &[Leaf], tail: &str) -> usize {
+    let fields = leaves.iter().fold(0usize, |acc, l| {
+        acc.saturating_add(text_bound(&l.text, true))
+    });
+    let joined = leaves
+        .iter()
+        .filter(|l| l.join)
+        .fold(tail.len(), |acc, l| acc.saturating_add(l.text.len()));
+    fields.saturating_add(joined.saturating_mul(3))
+}
+
 fn scan_all(
     leaves: &[Leaf],
     tail: &str,
     cfg: &DetectCfg,
-    budget: &mut Budget,
     fault: Option<Fault>,
 ) -> Result<Scan, Reason> {
+    let mut budget = Budget(if fault == Some(Fault::Budget) {
+        0
+    } else {
+        scan_bound(leaves, tail)
+    });
+    let budget = &mut budget;
     let mut found = Vec::new();
     let mut url = None;
     for (i, l) in leaves.iter().enumerate() {
@@ -863,14 +893,6 @@ fn core(
     {
         return blk(Reason::SizeLimit);
     }
-    let input_bytes = req.body.len()
-        + req.attachments.iter().map(|a| a.bytes.len()).sum::<usize>()
-        + conv.tail.len().min(lim.tail_bytes);
-    let mut budget = Budget(if fault == Some(Fault::Budget) {
-        0
-    } else {
-        input_bytes.saturating_mul(24).saturating_add(65_536)
-    });
     if fault == Some(Fault::Parser) {
         return blk(Reason::InternalError);
     }
@@ -986,7 +1008,7 @@ fn core(
         t[s..].to_string()
     };
     let cfg = policy.detect_cfg();
-    let scan = match scan_all(&leaves, &tail, cfg, &mut budget, fault) {
+    let scan = match scan_all(&leaves, &tail, cfg, fault) {
         Ok(s) => s,
         Err(r) => return blk(r),
     };
@@ -1155,7 +1177,7 @@ fn core(
             body: None,
         });
     }
-    match scan_all(&leaves2, &tail, cfg, &mut budget, None) {
+    match scan_all(&leaves2, &tail, cfg, None) {
         Ok(s2) => {
             let residual = s2
                 .found
