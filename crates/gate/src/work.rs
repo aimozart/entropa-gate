@@ -893,6 +893,11 @@ fn node_pub(dir: &Path) -> Res<String> {
         Err(_) => io("no node public key (node.pub)"),
     }
 }
+/// The fingerprint of the work ledger's log key, from `node.pub`: the first 16 hex digits of BLAKE3 over the public key (the
+/// `key_id` a pin names).
+pub fn log_key_id(dir: &Path) -> Res<String> {
+    Ok(entropa_approvals::key_id(&node_pub(dir)?))
+}
 fn ledger_root(store: &FileStore, size: usize) -> Option<String> {
     let mut leaves = Vec::with_capacity(size);
     for i in 0..size {
