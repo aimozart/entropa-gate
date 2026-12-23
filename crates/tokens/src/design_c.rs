@@ -387,6 +387,15 @@ fn verify_c_with(
     let t = parse_c(bytes)?;
     let eff = walk(&t, trust)?;
     check_policy(&eff, policy)?;
+    // the lifetime cap holds for the root as issued: a block can only shrink the window, so judging the narrowed window alone would let
+    // a root issued for longer than the cap be used in any cap-long window of its lifetime
+    if t.root_claims
+        .expiry
+        .saturating_sub(t.root_claims.not_before)
+        > policy.max_ttl
+    {
+        return Err(Deny::TtlTooLong);
+    }
     // design C narrows by appended blocks; a root that names a parent cannot have that parent checked here, so it is refused (fail closed)
     if t.root_claims.parent.is_some() {
         return Err(Deny::ParentMissing);

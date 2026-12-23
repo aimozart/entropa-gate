@@ -70,6 +70,7 @@ Approvals are signed by the approver's own key. An approver without a key of the
 | A11 | Free text smuggling (secrets, patient data) | no free-text fields; strict charset and length; unknown fields rejected |
 | A12 | Race: approve and deny arrive together | rule 5, order is the log order |
 | A13 | An approval recorded on one node copied to another node (with the same or another directory) to open the same action there | version 2: the request names its node inside its derived id; a node records version 2 events only and refuses a request for another node (`wrong_node`); an approval, denial or consume for a request not in this node's log is refused |
+| A14 | Another actor of the directory (an agent, the approver) uses up someone else's approval by writing its consume first | only the requester's consume is accepted; a consume after the request's expiry is rejected (tests: crates/approvals/tests/consume_requester.rs) |
 
 ## 10. Test plan (S3b writes these red; S3c makes them green)
 Fixtures: throwaway `Probe` keys for the owner-stand-in human, the reviewer (ai, attestor), the author (ai requester), a service, and a directory built in the test. All data synthetic.
