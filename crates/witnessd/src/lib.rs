@@ -123,7 +123,7 @@ impl FileStateStore {
         }
     }
 
-    fn read(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
+    fn read(&self, log_id: &str) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
         check_id(log_id)?;
         let p = self.dir.join(format!("{log_id}.state"));
         let text = match std::fs::read_to_string(&p) {
@@ -131,41 +131,25 @@ impl FileStateStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(fail("cannot read the state")),
         };
-        let mut it = text.split_whitespace();
-        let size: usize = it
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| fail("corrupt state"))?;
-        let root_hex = it.next().ok_or_else(|| fail("corrupt state"))?;
-        let mut root = [0u8; 32];
-        let raw = hex::decode(root_hex).map_err(|_| fail("corrupt state"))?;
-        if raw.len() != 32 {
-            return Err(fail("corrupt state"));
-        }
-        root.copy_from_slice(&raw);
+        let (state, ts) = parse_state(&text)?;
         Ok(Some((
-            State { size, root },
+            state,
+            ts,
             hex::encode(blake3::hash(text.as_bytes()).as_bytes()),
         )))
     }
-}
 
-impl StateStore for FileStateStore {
-    fn get(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
-        let _g = self.lock.lock().map_err(|_| fail("lock"))?;
-        self.read(log_id)
-    }
-
-    fn compare_and_swap(
+    fn write(
         &self,
         log_id: &str,
         expected: Option<&str>,
         new: &State,
+        log_timestamp: Option<u64>,
     ) -> Result<(), StoreError> {
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
         check_id(log_id)?;
         let _os = self.dir_lock()?;
-        let current = self.read(log_id)?.map(|(_, v)| v);
+        let current = self.read(log_id)?.map(|(_, _, v)| v);
         if current.as_deref() != expected {
             return Err(StoreError::Conflict);
         }
@@ -174,7 +158,7 @@ impl StateStore for FileStateStore {
         // on disk before the caller can return a statement for it: sync the file, rename, sync the directory
         let mut f = std::fs::File::create(&tmp).map_err(|_| fail("cannot write the state"))?;
         use std::io::Write;
-        f.write_all(format!("{} {}\n", new.size, hex::encode(new.root)).as_bytes())
+        f.write_all(state_text(new, log_timestamp).as_bytes())
             .map_err(|_| fail("cannot write the state"))?;
         self.step(SyncStep::FileSync)?;
         f.sync_all().map_err(|_| fail("cannot write the state"))?;
@@ -183,6 +167,86 @@ impl StateStore for FileStateStore {
         std::fs::rename(&tmp, &p).map_err(|_| fail("cannot replace the state"))?;
         self.step(SyncStep::DirSync)?;
         sync_dir(&self.dir).map_err(|_| fail("cannot write the state"))
+    }
+}
+
+/// A stored state as text: `<size> <root hex>` and, since checkpoint timestamps are kept, ` <last log timestamp>`.
+pub(crate) fn state_text(new: &State, log_timestamp: Option<u64>) -> String {
+    match log_timestamp {
+        Some(t) => format!("{} {} {t}\n", new.size, hex::encode(new.root)),
+        None => format!("{} {}\n", new.size, hex::encode(new.root)),
+    }
+}
+
+/// Read a stored state: exactly the text [`state_text`] writes (`<size> <64 lowercase hex>` and, since checkpoint
+/// timestamps are kept, ` <time>`; numbers without leading zeros), with or without its final newline. A state written
+/// before timestamps were kept has none (`None`). Any other text is a corrupt state (fail closed).
+pub(crate) fn parse_state(text: &str) -> Result<(State, Option<u64>), StoreError> {
+    let corrupt = || fail("corrupt state");
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let parts: Vec<&str> = body.split(' ').collect();
+    let number = |t: &str| -> Option<u64> {
+        let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        if !digits || (t.len() > 1 && t.starts_with('0')) {
+            return None;
+        }
+        t.parse().ok()
+    };
+    let (size_t, root_t, time_t) = match parts.as_slice() {
+        [s, r] => (*s, *r, None),
+        [s, r, t] => (*s, *r, Some(*t)),
+        _ => return Err(corrupt()),
+    };
+    let size = usize::try_from(number(size_t).ok_or_else(corrupt)?).map_err(|_| corrupt())?;
+    if root_t.len() != 64
+        || !root_t
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(corrupt());
+    }
+    let mut root = [0u8; 32];
+    hex::decode_to_slice(root_t, &mut root).map_err(|_| corrupt())?;
+    let ts = match time_t {
+        None => None,
+        Some(t) => Some(number(t).ok_or_else(corrupt)?),
+    };
+    Ok((State { size, root }, ts))
+}
+
+impl StateStore for FileStateStore {
+    fn stores_time(&self) -> bool {
+        true
+    }
+    fn get(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
+        Ok(self.get_with_time(log_id)?.map(|(s, _, v)| (s, v)))
+    }
+
+    fn compare_and_swap(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+    ) -> Result<(), StoreError> {
+        self.write(log_id, expected, new, None)
+    }
+
+    fn get_with_time(
+        &self,
+        log_id: &str,
+    ) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
+        let _g = self.lock.lock().map_err(|_| fail("lock"))?;
+        self.read(log_id)
+    }
+
+    fn compare_and_swap_with_time(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+        log_timestamp: u64,
+    ) -> Result<(), StoreError> {
+        self.write(log_id, expected, new, Some(log_timestamp))
     }
 
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
@@ -237,6 +301,72 @@ impl StateStore for BoxStore {
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         self.0.record_equivocation(log_id, evidence)
     }
+    fn stores_time(&self) -> bool {
+        self.0.stores_time()
+    }
+    fn get_with_time(
+        &self,
+        log_id: &str,
+    ) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
+        self.0.get_with_time(log_id)
+    }
+    fn compare_and_swap_with_time(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+        log_timestamp: u64,
+    ) -> Result<(), StoreError> {
+        self.0
+            .compare_and_swap_with_time(log_id, expected, new, log_timestamp)
+    }
+}
+
+/// How far (seconds) a checkpoint's timestamp may be ahead of the witness clock, from the value of
+/// WITNESS_MAX_FUTURE_SECS: unset or empty means the default (600); anything but a whole number is refused (the service
+/// does not start), never replaced by the default.
+pub fn max_future_secs(value: Option<&str>) -> Result<u64, String> {
+    match value {
+        None | Some("") => Ok(entropa_witness::DEFAULT_MAX_FUTURE_SECS),
+        Some(v) if v.bytes().all(|b| b.is_ascii_digit()) => v.parse::<u64>().map_err(|_| {
+            "WITNESS_MAX_FUTURE_SECS must be a whole number of seconds: refusing to start"
+                .to_string()
+        }),
+        Some(_) => Err(
+            "WITNESS_MAX_FUTURE_SECS must be a whole number of seconds: refusing to start"
+                .to_string(),
+        ),
+    }
+}
+
+/// Whether the checkpoint time rule (never dated before the last cosigned checkpoint) is active for a state store that
+/// does (`store_keeps_times`) or does not keep checkpoint times, from the value of WITNESS_REQUIRE_TIME: the start-up line
+/// to log, or the refusal to start.
+pub fn time_rule(store_keeps_times: bool, require: Option<&str>) -> Result<String, String> {
+    let required = match require {
+        None | Some("") => false,
+        Some("1") => true,
+        Some(_) => {
+            return Err(
+                "WITNESS_REQUIRE_TIME must be unset or exactly 1: refusing to start".to_string(),
+            )
+        }
+    };
+    match (store_keeps_times, required) {
+        (true, _) => Ok(
+            "witness time rule: active (the state store keeps checkpoint times; a checkpoint dated before the last \
+             cosigned one is refused)"
+                .to_string(),
+        ),
+        (false, false) => Ok(
+            "witness time rule: inactive (this state store keeps no checkpoint times, so a checkpoint dated before the \
+             last cosigned one is not refused; WITNESS_REQUIRE_TIME=1 refuses such a store)"
+                .to_string(),
+        ),
+        (false, true) => Err(
+            "WITNESS_REQUIRE_TIME=1 but the state store keeps no checkpoint times: refusing to start".to_string(),
+        ),
+    }
 }
 
 type Shared = Arc<Witness<BoxStore, BoxSigner>>;
@@ -260,6 +390,10 @@ fn status(e: &WitnessError) -> (StatusCode, &'static str) {
         WitnessError::Equivocation => (StatusCode::CONFLICT, "equivocation"),
         WitnessError::BadConsistency => (StatusCode::CONFLICT, "inconsistent"),
         WitnessError::StoreConflict => (StatusCode::SERVICE_UNAVAILABLE, "retry"),
+        WitnessError::TimestampInFuture => (StatusCode::CONFLICT, "timestamp in the future"),
+        WitnessError::TimestampBackwards => {
+            (StatusCode::CONFLICT, "timestamp before the stored one")
+        }
         WitnessError::Store(_) | WitnessError::Sign(_) => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal")
         }
@@ -302,8 +436,20 @@ where
             allow_first,
         })
         .collect();
+    let raw_future = std::env::var_os("WITNESS_MAX_FUTURE_SECS");
+    let future = max_future_secs(entropa_core::env_text::env_text(
+        "WITNESS_MAX_FUTURE_SECS",
+        raw_future.as_deref(),
+    )?)?;
+    let raw_require = std::env::var_os("WITNESS_REQUIRE_TIME");
+    let rule = time_rule(
+        store.stores_time(),
+        entropa_core::env_text::env_text("WITNESS_REQUIRE_TIME", raw_require.as_deref())?,
+    )?;
+    eprintln!("{rule}");
     let w = Witness::new(logs, BoxStore(Box::new(store)), BoxSigner(signer))
-        .map_err(|e| format!("bad configuration: {e:?}"))?;
+        .map_err(|e| format!("bad configuration: {e:?}"))?
+        .with_max_future_secs(future);
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/pubkey", get(pubkey))
@@ -451,6 +597,75 @@ async fn body_in_time(
                 axum::body::Body::from(bytes),
             ))
             .await
+        }
+    }
+}
+
+#[cfg(test)]
+mod state_text_props {
+    //! The stored-state reader: any text is read or refused with the one closed error, never a panic; a state and its time
+    //! survive the writer and the reader; and the only text read is the writer's own. PR-time cases are few; set WTP_CASES
+    //! for more.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use proptest::prelude::*;
+
+    fn cases() -> u32 {
+        std::env::var("WTP_CASES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(10_000)
+    }
+
+    /// Text near the stored-state shape: numbers with signs and leading zeros, hex of every case and length, every kind
+    /// of whitespace, extra tokens, and arbitrary characters.
+    fn near_state() -> impl Strategy<Value = String> {
+        let token = prop_oneof![
+            "[+-]?[0-9]{1,22}",
+            "[0-9a-fA-F]{60,68}",
+            "[0-9a-f]{64}",
+            "[ \t\r\n\u{a0}]{0,3}",
+            any::<String>(),
+        ];
+        proptest::collection::vec(token, 0..6).prop_map(|t| t.join(" "))
+    }
+
+    fn state() -> impl Strategy<Value = (State, Option<u64>)> {
+        (
+            any::<usize>(),
+            any::<[u8; 32]>(),
+            proptest::option::of(any::<u64>()),
+        )
+            .prop_map(|(size, root, t)| (State { size, root }, t))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn wtp1_any_text_is_read_or_refused_with_the_closed_error(text in prop_oneof![near_state(), any::<String>()]) {
+            if let Err(e) = parse_state(&text) {
+                prop_assert_eq!(format!("{e:?}"), format!("{:?}", fail("corrupt state")));
+            }
+        }
+
+        #[test]
+        fn wtp2_a_state_and_its_time_survive_the_writer_and_the_reader((st, t) in state()) {
+            let back = parse_state(&state_text(&st, t)).unwrap();
+            prop_assert_eq!(back, (st, t));
+        }
+
+        #[test]
+        fn wtp3_the_only_text_read_is_the_writers_own(text in near_state()) {
+            if let Ok((st, t)) = parse_state(&text) {
+                // the writer's text, with or without its final newline
+                let canonical = state_text(&st, t);
+                prop_assert_eq!(
+                    text.strip_suffix('\n').unwrap_or(&text),
+                    canonical.strip_suffix('\n').unwrap_or(&canonical),
+                    "text read but not the writer's form: {:?}", text
+                );
+            }
         }
     }
 }

@@ -36,7 +36,10 @@ pub struct Request {
     pub path: String,
     /// The raw query string without the `?` (may be empty).
     pub query: String,
-    /// The client address as seen by the adapter.
+    /// The client address as seen by the adapter. It is the rate limit's key, so it must come from something the client
+    /// cannot choose (the connection's address, or a trusted proxy's entry): the limiter forgets the oldest-added client
+    /// once `max_tracked_clients` are tracked and starts a new one with a full burst, so a client that can present that
+    /// many other values resets its own limit.
     pub client: String,
     /// Request headers (names lower case); never reflected, never trusted.
     pub headers: Vec<(String, String)>,

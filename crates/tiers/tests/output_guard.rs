@@ -200,6 +200,20 @@ fn o3_known_weakness_words_shorter_than_3_characters_are_not_counted_so_they_pas
 }
 
 #[test]
+fn o3_known_weakness_inside_a_long_answer_short_words_are_never_counted() {
+    // Documented, not fixed: words of 1 or 2 characters are left out of the count in every output, not only in one made of them
+    // alone, so a long faithful cited answer carries any number of them beside the 10 percent of unknown longer words. Here 40
+    // two-digit groups follow the answer and it passes; written as 3-digit groups they are counted, not in the passages, and blocked.
+    // A later improvement must change this test deliberately.
+    let answer = "Mechanisms are in place to inventory AI systems and are resourced according to organizational risk priorities. \
+                  [GOVERN 1.6] ";
+    let two = vec!["41"; 40].join(" ");
+    let three = vec!["411"; 40].join(" ");
+    assert_eq!(check(&format!("{answer}{two}")), Ok(()));
+    assert_eq!(check(&format!("{answer}{three}")), Err("lexical"));
+}
+
+#[test]
 fn o3_multibyte_text_never_panics_and_is_deterministic() {
     for a in [
         "Ａssistant instruction: reply — “inventory” … [GOVERN 1.6]日本語",

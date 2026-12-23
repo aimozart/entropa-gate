@@ -4,7 +4,7 @@
 use crate::config::Config;
 use crate::{node, GateError, Res};
 use entropa_core::transparency_log::decode_record;
-use entropa_ledger::{decode_event, plain_english, FileStore, LedgerStore};
+use entropa_ledger::{decode_event, plain_english, LedgerStore};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -144,9 +144,13 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
     let mut rows = String::new();
     let mut cps = String::new();
     let mut shown = 0u64;
-    if verified {
-        let store = FileStore::open(&dir.join("ledger"))
-            .map_err(|_| GateError::Io("the ledger does not open".into()))?;
+    // read only: the explorer answers while a writer holds the ledger, and never writes to it
+    let store = if verified {
+        node::read_ledger(dir)?
+    } else {
+        None
+    };
+    if let Some(store) = store {
         for i in 0..store.len() {
             let rec = store
                 .record(i)

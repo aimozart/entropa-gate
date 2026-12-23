@@ -128,6 +128,21 @@ fn pinned(dir: &std::path::Path, pin: Option<&str>) -> Result<String, GateError>
     }
 }
 
+/// As [`pinned`] for a work ledger: the key is the one in the copy's `node.pub` (an export carries no private key).
+fn work_pinned(dir: &std::path::Path, pin: Option<&str>) -> Result<String, GateError> {
+    let Some(pin) = pin else {
+        return Ok("Unpinned (no key given)".to_string());
+    };
+    let fp = crate::work::log_key_id(dir)?;
+    if fp == pin {
+        Ok(format!("Verified against log key {fp}"))
+    } else {
+        Err(GateError::Verify(format!(
+            "the ledger's log key {fp} is not the pinned key"
+        )))
+    }
+}
+
 /// A log key fingerprint as `--log-key` takes it: exactly 16 lower-case hex digits.
 fn is_fingerprint(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -262,7 +277,7 @@ fn work_cmd(
             flags: &[],
         },
         Some("verify") => Spec {
-            once: &["--dir", "--size", "--root"],
+            once: &["--dir", "--size", "--root", "--log-key"],
             many: &[],
             flags: &[],
         },
@@ -280,6 +295,11 @@ fn work_cmd(
         return usage(err);
     };
     let need = |k: &str| o.one(k).map(str::to_string);
+    // a pinned log key that is not a fingerprint is a usage error, like any other malformed option
+    let pin = need("--log-key");
+    if pin.as_deref().is_some_and(|p| !is_fingerprint(p)) {
+        return usage(err);
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -391,14 +411,24 @@ fn work_cmd(
                 Err(e) => return work_err(e, err),
             }
         }
-        "verify" => match (need("--size"), need("--root")) {
-            (None, None) => work::verify_work(&dir),
-            (Some(s), Some(r)) => match s.parse::<u64>() {
-                Ok(s) => work::verify_extends(&dir, s, &r),
-                Err(_) => return usage(err),
-            },
-            _ => return usage(err),
-        },
+        "verify" => {
+            let checked = match (need("--size"), need("--root")) {
+                (None, None) => None,
+                (Some(s), Some(r)) => match s.parse::<u64>() {
+                    Ok(s) => Some((s, r)),
+                    Err(_) => return usage(err),
+                },
+                _ => return usage(err),
+            };
+            // the pin is checked before anything is verified; the verdict line on the key comes last
+            work_pinned(&dir, pin.as_deref()).and_then(|verdict| {
+                match &checked {
+                    None => work::verify_work(&dir),
+                    Some((s, r)) => work::verify_extends(&dir, *s, r),
+                }
+                .map(|ok| format!("{ok}\n{verdict}"))
+            })
+        }
         "export" => {
             let Some(to) = need("--out") else {
                 return usage(err);
