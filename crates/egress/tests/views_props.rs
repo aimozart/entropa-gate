@@ -6,7 +6,7 @@
 mod common;
 use base64::Engine;
 use common::*;
-use entropa_egress::decide::{decide, Reason};
+use entropa_egress::decide::{decide, Action, Reason};
 use entropa_egress::policy::Tier;
 use entropa_egress::views::{decoded_within, leaf_allowance, view_bound};
 use proptest::prelude::*;
@@ -152,4 +152,50 @@ fn vp3_the_decoded_view_never_makes_more_than_its_bound_and_the_bound_is_at_most
             assert!(view_bound(&raw) <= raw.len() * 52 + 1024, "{n}");
         }
     }
+}
+
+#[test]
+fn vp4_bytes_that_are_not_utf8_never_hide_an_encoded_credential() {
+    // a run of high bytes that are never valid UTF-8, before, between or after an encoded credential, in generated text: always blocked
+    let creds = [
+        "password=Q7vX2kLp9RtZ4mWn8sYb",
+        "aws AKIAQ7VX2KLP9RTZ4MWN",
+        "-----BEGIN PRIVATE KEY-----",
+    ];
+    let bad = prop::collection::vec(prop_oneof![0x80u8..=0xbf, 0xf5u8..=0xff], 1..=64);
+    runner(0x7634, cases() / 10)
+        .run(
+            &(text(2 * 1024), bad, 0usize..3, 0usize..3, any::<bool>()),
+            |(around, bad, at, c, json)| {
+                let mut v = Vec::new();
+                let p = creds[c].as_bytes();
+                match at {
+                    0 => {
+                        v.extend_from_slice(&bad);
+                        v.extend_from_slice(p);
+                    }
+                    1 => {
+                        v.extend_from_slice(b"note ");
+                        v.extend_from_slice(&bad);
+                        v.push(b' ');
+                        v.extend_from_slice(p);
+                    }
+                    _ => {
+                        v.extend_from_slice(p);
+                        v.push(b' ');
+                        v.extend_from_slice(&bad);
+                    }
+                }
+                let t = base64::engine::general_purpose::STANDARD.encode(&v);
+                let r = if json {
+                    json_req(&serde_json::json!({ "a": around, "d": t }).to_string())
+                } else {
+                    text_req(&format!("{around} {t} end"))
+                };
+                let a = decide(&r, &policy(), Tier::T1, &conv(), &Mem::new()).action();
+                prop_assert_eq!(a, Action::Block, "{} at={} json={}", creds[c], at, json);
+                Ok(())
+            },
+        )
+        .unwrap();
 }
