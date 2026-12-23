@@ -57,7 +57,13 @@ async fn main() {
     }
     println!("🔑 transparency service identity: {}", probe.id());
 
-    let state = ProtoState::resume(EPOCH, probe).await;
+    let state = match ProtoState::resume(EPOCH, probe).await {
+        Ok(state) => state,
+        Err(e) => {
+            eprintln!("error: the transparency log could not be resumed: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // Deliberately alongside the existing HTTP /api/tx, not replacing it yet -- see
     // a stage record (not published)'s sequencing. Absent

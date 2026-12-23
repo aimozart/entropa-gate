@@ -6,12 +6,12 @@
 //! load. Push delivery makes each message a real incoming HTTP request,
 //! which is the signal Cloud Run's autoscaler responds to.
 //!
-//! Safety under concurrency comes from Pub/Sub's per-key ordering guarantee
-//! (see `pubsub::Publisher::publish`'s doc comment), not from anything in
-//! this file — Pub/Sub itself never delivers two messages for the same
-//! ordering key (a customer's slug) to more than one outstanding request at
-//! a time, so two `entropa-transparency` instances can never race on the
-//! same customer's in-memory tree.
+//! Pub/Sub's per-key ordering keeps one message per customer outstanding at a
+//! time, but it does not send a customer's messages to one instance, and each
+//! instance keeps its own copy of the customer's tree. What keeps two instances
+//! consistent is the store: a record is created once at its index before it
+//! joins a tree, and an instance that finds its next index taken reloads the
+//! tree and takes the next one (see `ProtoState::ingest`).
 //!
 //! Authentication is a shared-secret query-string token rather than full
 //! Pub/Sub OIDC-JWT verification (Google's own documented alternative for a
@@ -25,7 +25,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 
-use super::state::{decode_queued, ProtoState};
+use super::state::{decode_queued, NotQueued, ProtoState};
 
 #[derive(Deserialize)]
 pub(super) struct PushAuth {
@@ -40,6 +40,8 @@ struct PushEnvelope {
 #[derive(Deserialize)]
 struct PushMessage {
     data: String,
+    #[serde(rename = "messageId", default)]
+    message_id: Option<String>,
 }
 
 /// Pure: does the request's token match the configured push secret? `None`
@@ -54,29 +56,46 @@ pub(super) fn push_token_is_valid(provided: &str, expected: Option<&str>) -> boo
 
 /// Pure: decode a Pub/Sub push envelope into `(partner, record_bytes)`, ready for `ProtoState::ingest`. The error is the
 /// class of a message that can never be recorded: `envelope`, `base64`, or one of [`decode_queued`]'s.
+#[cfg(test)]
 fn decode_push_body(body: &[u8]) -> Result<(String, Vec<u8>), &'static str> {
+    decode_push_body_with_id(body).map(|(partner, record, _)| (partner, record))
+}
+
+/// The partner, the record and the submission id (`q:` and the Pub/Sub message id, when the envelope has one).
+fn decode_push_body_with_id(
+    body: &[u8],
+) -> Result<(String, Vec<u8>, Option<String>), &'static str> {
     let envelope: PushEnvelope = serde_json::from_slice(body).map_err(|_| "envelope")?;
     use base64::Engine;
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(&envelope.message.data)
         .map_err(|_| "base64")?;
-    decode_queued(&decoded)
+    let (partner, record) = decode_queued(&decoded)?;
+    Ok((
+        partner,
+        record,
+        envelope.message.message_id.map(|m| format!("q:{m}")),
+    ))
 }
 
 /// One authenticated push delivery. Any non-2xx response makes Pub/Sub redeliver, so only a failure that a retry can fix
 /// (a failed save) answers 500; a message that can never be recorded is acknowledged with 200, counted and logged by class
 /// (never redelivered forever).
-async fn handle_push(state: &ProtoState, body: &[u8]) -> StatusCode {
-    let (partner, record) = match decode_push_body(body) {
+pub(super) async fn handle_push(state: &ProtoState, body: &[u8]) -> StatusCode {
+    let (partner, record, id) = match decode_push_body_with_id(body) {
         Ok(decoded) => decoded,
         Err(class) => {
             state.record_drop(class);
             return StatusCode::OK;
         }
     };
-    match state.ingest(&partner, &record).await {
+    match state.ingest_queued(&partner, &record, id.as_deref()).await {
         Ok(_) => StatusCode::OK,
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Err(NotQueued::Drop(class)) => {
+            state.record_drop(class);
+            StatusCode::OK
+        }
+        Err(NotQueued::Retry) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 

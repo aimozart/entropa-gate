@@ -89,12 +89,18 @@ fn parse_fail_times(f: &Value) -> Option<Vec<u64>> {
     (times.len() <= MAX_FAILS_PER_DAY).then_some(times)
 }
 
-fn optional_integer<T: std::str::FromStr + Default>(f: &Value, name: &str) -> T {
-    f.get(name)
-        .and_then(|v| v.get("integerValue"))
-        .and_then(|v| v.as_str())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_default()
+/// A counter field: 0 when missing (a document written before it existed); `None` when present but not the writer's form
+/// (an `integerValue` of decimal digits without leading zeros), so a damaged counter never reads as 0.
+fn optional_integer<T: std::str::FromStr + Default>(f: &Value, name: &str) -> Option<T> {
+    let Some(v) = f.get(name) else {
+        return Some(T::default());
+    };
+    let text = v.get("integerValue")?.as_str()?;
+    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits || (text.len() > 1 && text.starts_with('0')) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
@@ -115,9 +121,9 @@ fn parse_login_code_fields(doc: &Value) -> Option<LoginCodeDoc> {
         code_hash,
         slug,
         created_at_secs,
-        attempts: optional_integer(f, "attempts"),
-        issued_in_window: optional_integer(f, "issued_in_window"),
-        window_start_secs: optional_integer(f, "window_start"),
+        attempts: optional_integer(f, "attempts")?,
+        issued_in_window: optional_integer(f, "issued_in_window")?,
+        window_start_secs: optional_integer(f, "window_start")?,
         fail_times: parse_fail_times(f)?,
     })
 }
@@ -761,6 +767,53 @@ mod code_doc_props {
             if let Some(d) = parse_login_code_fields(&doc_with(&times)) {
                 prop_assert!(d.fail_times.len() <= MAX_FAILS_PER_DAY, "{} failure times read", d.fail_times.len());
             }
+        }
+    }
+}
+
+/// A login-code document whose attempt or issue counters are present but not a whole number of the writer's form does not
+/// read (the login is then refused), never read as 0, which would reset the guess and issue limits. A missing counter (a
+/// document written before it existed) still reads as 0.
+#[cfg(test)]
+mod strict_counter_tests {
+    use super::*;
+
+    fn with(name: &str, value: Value) -> Value {
+        let mut d = login_code_fields("h", "acme", 1_800_000_000, 2);
+        d["fields"]["issued_in_window"] = json!({"integerValue": "1"});
+        d["fields"]["window_start"] = json!({"integerValue": "1800000000"});
+        d["fields"][name] = value;
+        d
+    }
+
+    #[test]
+    fn ds1_a_counter_that_is_present_but_malformed_does_not_read() {
+        for name in ["attempts", "issued_in_window", "window_start"] {
+            for bad in [
+                json!({"integerValue": "abc"}),
+                json!({"integerValue": "-1"}),
+                json!({"integerValue": "01"}),
+                json!({"integerValue": ""}),
+                json!({"stringValue": "3"}),
+                json!({"integerValue": 3}),
+            ] {
+                assert!(
+                    parse_login_code_fields(&with(name, bad.clone())).is_none(),
+                    "{name} = {bad} was read"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ds2_a_missing_counter_still_reads_as_zero() {
+        for name in ["attempts", "issued_in_window", "window_start"] {
+            let mut d = with(name, json!(null));
+            d["fields"].as_object_mut().unwrap().remove(name);
+            assert!(
+                parse_login_code_fields(&d).is_some(),
+                "{name} missing was refused"
+            );
         }
     }
 }
