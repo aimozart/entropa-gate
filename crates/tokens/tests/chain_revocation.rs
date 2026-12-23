@@ -57,3 +57,36 @@ fn cr1_revoking_the_root_stops_a_grandchild() {
         "a grandchild of a revoked root still verifies: {got:?}"
     );
 }
+
+#[test]
+fn cr2_design_a_narrows_one_level_only() {
+    let p = Probe::spawn();
+    let mut t = Trust::default();
+    t.add(&p.pubkey_hex());
+    let policy = Policy {
+        audience: "node-1".into(),
+        now: NOW,
+        ..Policy::default()
+    };
+    let empty = entropa_tokens::empty_revocations(&p, NOW);
+    let root = issue_a(&p, &claims("a")).unwrap();
+    let parent = narrow_a(&p, &root, &claims("b")).unwrap();
+    // the issuer refuses to narrow a token that is itself narrowed
+    assert!(
+        narrow_a(&p, &parent, &claims("c")).is_err(),
+        "a narrowing of a narrowed token was made"
+    );
+    // a signed grandchild is refused by the verifier even with no revocation: its parent names a parent of its own
+    let child = issue_a(
+        &p,
+        &Claims {
+            parent: Some(claims("b").token_id),
+            ..claims("c")
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        verify_a(&child, &t, &policy, Some(&empty), Some(&parent)).unwrap_err(),
+        entropa_tokens::Deny::ParentMissing
+    );
+}
