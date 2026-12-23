@@ -105,10 +105,15 @@ pub struct WitnessReply {
     pub statement: String,
 }
 
-/// Read what a sync of the ledger at `ledger` sends: `None` when the ledger has no checkpoint yet.
+/// Read what a sync of the ledger at `ledger` sends: `None` when the ledger has no checkpoint yet. It only reads (the
+/// ledger read-only, with no writer lock, and the kept witness state); nothing is written, and a last line cut off by a
+/// crash is refused, not repaired.
 pub fn plan_sync(ledger: &Path, urls: &[String]) -> Res<Option<SyncPlan>> {
-    // read the ledger once (the store lock is held only while reading)
-    let store = FileStore::open(ledger).map_err(|_| "cannot read the ledger".to_string())?;
+    if !ledger.is_dir() {
+        return Ok(None);
+    }
+    let store =
+        FileStore::open_read_only(ledger).map_err(|_| "cannot read the ledger".to_string())?;
     let leaves: Vec<_> = (0..store.len())
         .filter_map(|i| store.record(i))
         .map(|r| leaf_hash(&r))

@@ -147,11 +147,6 @@ impl IncrementalLedger {
             }
         };
         let (rec_text, cp_text) = (read("records.log")?, read("checkpoints.log")?);
-        let mut tlog = TransparencyLog::new();
-        for line in rec_text.lines() {
-            let bytes = hex::decode(line).map_err(|_| "a record line is not hex".to_string())?;
-            tlog.append(&bytes);
-        }
         let last: Option<Checkpoint> = match cp_text.lines().last() {
             Some(l) => Some(
                 serde_json::from_str(l)
@@ -160,8 +155,31 @@ impl IncrementalLedger {
             None => None,
         };
         let covered = last.as_ref().map_or(0, |c| c.size);
+        // the last checkpoint must sign exactly the records it covers, with this writer's key: an edit to the records, a
+        // checkpoint by another key or a damaged signature is refused here, before anything is signed over it
+        let mut tlog = TransparencyLog::new();
+        let mut root_at_covered = None;
+        for line in rec_text.lines() {
+            let bytes = hex::decode(line).map_err(|_| "a record line is not hex".to_string())?;
+            tlog.append(&bytes);
+            if tlog.len() == covered {
+                root_at_covered = tlog.root();
+            }
+        }
         if covered > tlog.len() {
             return Err("the last checkpoint covers more records than exist".into());
+        }
+        if let Some(cp) = &last {
+            if covered > 0 && root_at_covered != Some(cp.root) {
+                return Err(
+                    "the last checkpoint does not match the records it covers: a person must look at it".into(),
+                );
+            }
+            if !cp.verify_signature(&self.signer.pubkey_hex()) {
+                return Err(
+                    "the last checkpoint is not signed by this writer's key: a person must look at it".into(),
+                );
+            }
         }
         let (rec_len, mut cp_len) = self.lens();
         let repaired = tlog.len() > covered;

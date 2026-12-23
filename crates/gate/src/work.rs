@@ -180,10 +180,76 @@ fn write_trust(
     replace_file(dir, "node.pub", probe.pubkey_hex().as_bytes())
 }
 
-/// Store the issuer's signed revocation list (the node refuses every token without a current one). A newer list replaces the one in
-/// force, which is kept as `work-revocations.bin.prev-N`; the list in force is never missing or partly written.
+/// Store the issuer's signed revocation list (the node refuses every token without a current one). Only a list not older than the
+/// newest one already set from its issuer key replaces the one in force (an equal time is taken), which is kept as
+/// `work-revocations.bin.prev-N`; the list in force is never missing or partly written. Something that is not a revocation list
+/// is refused.
 pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
+    let (key_id, issued_at) = entropa_tokens::revocation_list_stamp(list)
+        .ok_or_else(|| GateError::Invalid("not a revocation list".into()))?;
+    // one set at a time, so two racing sets end with the newer list in force whatever their order
+    let _held = revocations_lock(dir)?;
+    let seen = entropa_tokens::RevocationsSeen::default();
+    for (k, t) in read_newest(dir)? {
+        seen.admit(&k, t)
+            .map_err(|_| GateError::Io("the stored newest revocation time does not read".into()))?;
+    }
+    seen.admit(&key_id, issued_at).map_err(|_| {
+        GateError::Invalid("the revocation list is older than the one in force".into())
+    })?;
+    let newest = seen
+        .newest()
+        .map_err(|_| GateError::Io("the stored newest revocation time does not read".into()))?;
+    let text: String = newest.iter().map(|(k, t)| format!("{k} {t}\n")).collect();
+    // the newest time is kept before the new list takes effect
+    replace_file(dir, NEWEST_FILE, text.as_bytes())?;
     replace_file(dir, "work-revocations.bin", list)
+}
+
+/// The newest revocation-list issue time taken from each issuer key, kept next to the list (every command is a new process).
+const NEWEST_FILE: &str = "work-revocations.newest";
+
+/// The lock every revocation-list set holds (an operating-system lock on `.revocations.lock`, released when the process ends).
+fn revocations_lock(dir: &Path) -> Res<std::fs::File> {
+    let fail = || GateError::Io("cannot take the revocation lock".into());
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let f = o.open(dir.join(".revocations.lock")).map_err(|_| fail())?;
+    f.lock().map_err(|_| fail())?;
+    Ok(f)
+}
+
+/// The stored newest times: none when the file does not exist (a node set up before they were kept); refused when it exists
+/// but is not an owner-only plain file of at most 64 KiB holding `<key id> <time>` lines (fail closed).
+fn read_newest(dir: &Path) -> Res<Vec<(String, u64)>> {
+    let p = dir.join(NEWEST_FILE);
+    let unreadable = || GateError::Io("the stored newest revocation time does not read".into());
+    match std::fs::symlink_metadata(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(unreadable()),
+        Ok(_) => {}
+    }
+    let bytes = read_owned_file(dir, &p, Some(64 * 1024), || {}).map_err(|_| unreadable())?;
+    let text = String::from_utf8(bytes).map_err(|_| unreadable())?;
+    let number = |t: &str| -> Option<u64> {
+        let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        if !digits || (t.len() > 1 && t.starts_with('0')) {
+            return None;
+        }
+        t.parse().ok()
+    };
+    text.lines()
+        .map(|l| match l.split(' ').collect::<Vec<_>>().as_slice() {
+            [k, t] if !k.is_empty() => number(t).map(|t| ((*k).to_string(), t)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(unreadable)
 }
 
 struct NodeTrust {
@@ -474,25 +540,46 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
             })
             .unwrap_or(0)
     };
+    // the entry is written whole under a name no replay lists, then linked under its final name: a replay never sees it
+    // half written (an entry being written read as malformed would be set aside and the event lost)
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = out.join(format!(
+        ".writing-{}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    // owner-only whatever the umask, so a replay never refuses the node's own entry
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let written = o.open(&tmp).and_then(|mut f| {
+        #[cfg(test)]
+        outbox_hook::after_create();
+        f.write_all(pending.to_string().as_bytes())
+            .and_then(|()| f.sync_all())
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(fail());
+    }
     let mut next = highest(&out).max(highest(&out.join("done"))) + 1;
     for _ in 0..1000 {
         let p = out.join(format!("{next:08}.json"));
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        // owner-only whatever the umask, so a replay never refuses the node's own entry
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        match o.open(&p) {
-            Ok(mut f) => {
-                return f
-                    .write_all(pending.to_string().as_bytes())
-                    .and_then(|()| f.sync_all())
-                    .map_err(|_| fail());
+        // a link is made only where no entry exists yet
+        match std::fs::hard_link(&tmp, &p) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => next += 1,
-            Err(_) => return Err(fail()),
+            Err(_) => break,
         }
     }
+    let _ = std::fs::remove_file(&tmp);
     Err(fail())
 }
 
@@ -599,6 +686,28 @@ fn read_capped(f: std::fs::File, cap: Option<u64>) -> std::io::Result<Vec<u8>> {
         }
     }
     Ok(b)
+}
+
+/// Test builds only: a point in [`queue`] after an outbox entry exists and before it is written, where a test can run
+/// something (another command's replay, say). Not compiled outside `cargo test`.
+#[cfg(test)]
+pub(crate) mod outbox_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static AFTER_CREATE: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+    }
+
+    pub(crate) fn set(f: Option<Box<dyn FnMut()>>) {
+        AFTER_CREATE.with(|c| *c.borrow_mut() = f);
+    }
+
+    pub(crate) fn after_create() {
+        let f = AFTER_CREATE.with(|c| c.borrow_mut().take());
+        if let Some(mut f) = f {
+            f();
+        }
+    }
 }
 
 fn pending_files(dir: &Path) -> Vec<PathBuf> {
@@ -1189,5 +1298,72 @@ mod read_owned_file_tests {
         assert!(read_owned_file(&d, &link, None, || {}).is_err());
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o620)).unwrap();
         assert!(read_owned_file(&d, &f, None, || {}).is_err());
+    }
+}
+
+// only Unix trusts an outbox (owner check); elsewhere queue() refuses, pinned in outbox_off_unix_tests
+#[cfg(all(test, unix))]
+mod outbox_hook_tests {
+    use super::*;
+
+    #[test]
+    fn the_hook_runs_once_inside_queue() {
+        let t = tempfile::tempdir().unwrap();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+        let r = ran.clone();
+        outbox_hook::set(Some(Box::new(move || r.set(r.get() + 1))));
+        queue(t.path(), &serde_json::json!({"x": 1})).unwrap();
+        queue(t.path(), &serde_json::json!({"x": 2})).unwrap();
+        assert_eq!(ran.get(), 1);
+    }
+}
+
+/// An outbox entry another command can replay is never one still being written: a replay that runs while an entry is
+/// queued must not find it empty, set it aside as malformed, and lose the event.
+// only Unix trusts an outbox (owner check); elsewhere queue() refuses, pinned in outbox_off_unix_tests
+#[cfg(all(test, unix))]
+mod outbox_atomic_tests {
+    use super::*;
+
+    #[test]
+    fn ob1_a_replay_while_an_entry_is_being_written_never_sets_it_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().to_path_buf();
+        let d2 = dir.clone();
+        outbox_hook::set(Some(Box::new(move || {
+            let _ = replay_outbox(&d2, 0);
+        })));
+        let pending = serde_json::json!({"x": 1});
+        queue(&dir, &pending).unwrap();
+        outbox_hook::set(None);
+        let stuck: Vec<_> = std::fs::read_dir(dir.join("outbox/stuck"))
+            .map(|it| it.filter_map(Result::ok).map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(
+            stuck.is_empty(),
+            "the entry was set aside while it was written: {stuck:?}"
+        );
+        let queued: Vec<String> = pending_files(&dir)
+            .iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .collect();
+        assert_eq!(
+            queued,
+            vec![pending.to_string()],
+            "the queued entry is not in the outbox whole"
+        );
+    }
+}
+
+/// Off Unix there is no owner check for the outbox yet, so no outbox is trusted: queue() refuses and writes no entry.
+#[cfg(all(test, not(unix)))]
+mod outbox_off_unix_tests {
+    use super::*;
+
+    #[test]
+    fn queue_refuses_and_writes_no_entry_off_unix() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(queue(t.path(), &serde_json::json!({"x": 1})).is_err());
+        assert!(pending_files(t.path()).is_empty());
     }
 }
