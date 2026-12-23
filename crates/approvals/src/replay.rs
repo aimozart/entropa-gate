@@ -185,6 +185,13 @@ fn apply(
             if req.version != e.version {
                 return Err(RejectReason::Malformed);
             }
+            // only the requester uses its approval: another actor (an approver, a service) cannot use it up for it
+            if e.actor != req.requester {
+                return Err(RejectReason::BadConsume);
+            }
+            if e.ts > req.ts.saturating_add(req.valid_for_secs) {
+                return Err(RejectReason::Expired);
+            }
             match &req.decision {
                 Some(d) if d.approved && !req.consumed => {
                     req.consumed = true;
