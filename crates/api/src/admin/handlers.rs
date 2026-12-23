@@ -150,7 +150,14 @@ pub(crate) async fn api_login(
         return unauthorized_404();
     };
     let key = super::limit::client_of(&headers, conn.map(|c| c.0 .0));
-    let now = now_secs();
+    // a clock that does not read refuses: a session signed at time 0 would carry a wrong expiry
+    let Some(now) = now_secs() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "the server clock does not read"})),
+        )
+            .into_response();
+    };
     let limiter = super::limit::limiter();
     if !limiter.allowed(&key, now) {
         return (

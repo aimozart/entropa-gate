@@ -8,7 +8,7 @@ use entropa_core::pqc::Probe;
 use entropa_core::transparency_log::{Checkpoint, TransparencyLog};
 
 use super::rate_tier::{self, RateTier};
-use crate::transparency_persistence;
+use crate::transparency_persistence::{self, Saved};
 
 pub(super) fn now() -> u64 {
     SystemTime::now()
@@ -17,8 +17,9 @@ pub(super) fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// One customer's private tree: their own log, their own latest checkpoint. Never
-/// exposed to, or provable against, any other customer's data.
+/// One customer's own tree: their own log, their own latest checkpoint, never mixed
+/// with or provable against another customer's records. Not secret: the read
+/// endpoints serve it to anyone who names the partner's slug.
 pub(super) struct PartnerLog {
     pub(super) log: TransparencyLog,
     pub(super) latest_checkpoint: Option<Checkpoint>,
@@ -83,7 +84,54 @@ impl PartnerKeys {
             }
         }
     }
+
+    /// Whether `slug` is a partner: always with no registry (local runs and tests), from the registry otherwise; `None`
+    /// when the registry has never been read.
+    pub(super) async fn knows(&self, slug: &str) -> Option<bool> {
+        match self {
+            PartnerKeys::None => Some(true),
+            PartnerKeys::Directory(d) => d.has_slug(slug).await,
+            PartnerKeys::Fixed(pairs) => Some(pairs.iter().any(|(_, s)| s == slug)),
+        }
+    }
 }
+
+/// How long a wiped partner's queued messages are refused by this instance whatever the registry cache says: longer than
+/// the registry cache's own TTL (30 s), after which the registry no longer lists the partner.
+const WIPED_HOLD: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What became of a queued message that was not recorded.
+pub(crate) enum NotQueued {
+    /// It can never be recorded (its class): acknowledge and drop it.
+    Drop(&'static str),
+    /// A retry may record it: leave it to be delivered again.
+    Retry,
+}
+
+/// Why an append was not made.
+pub(super) enum Refused {
+    /// The partner's tree was just wiped.
+    Wiped,
+    /// Another writer kept taking the next index (after [`MAX_TAKEN_TRIES`] tries): try again later.
+    Busy,
+    /// Anything else (the save failed, the partner is not a valid slug, the tree could not be reloaded).
+    Other(String),
+}
+
+impl Refused {
+    pub(super) fn text(&self) -> String {
+        match self {
+            Refused::Wiped => "the partner's account was cancelled".to_string(),
+            Refused::Busy => {
+                "another writer is appending to this partner's log; try again".to_string()
+            }
+            Refused::Other(e) => e.clone(),
+        }
+    }
+}
+
+/// Tries at an append when another writer keeps taking the next index.
+const MAX_TAKEN_TRIES: usize = 3;
 
 /// Where records are saved durably before they join a partner's tree.
 pub(super) enum RecordStore {
@@ -97,6 +145,8 @@ pub(super) enum RecordStore {
 pub(super) struct MemoryRecords {
     fail: bool,
     saved: HashMap<String, Vec<usize>>,
+    /// (partner, submission id) -> index, for local runs (not bounded: a deployment keeps ids in Firestore).
+    ids: HashMap<(String, String), usize>,
 }
 
 impl RecordStore {
@@ -107,18 +157,30 @@ impl RecordStore {
         index: usize,
         payload: &[u8],
         ts: u64,
-    ) -> bool {
-        match self {
-            RecordStore::Firestore => {
-                transparency_persistence::save_record(epoch, partner, index, payload, ts).await
+        id: Option<&str>,
+    ) -> Saved {
+        match (self, id) {
+            (RecordStore::Firestore, None) => {
+                transparency_persistence::save_record_at(epoch, partner, index, payload, ts).await
             }
-            RecordStore::Memory(m) => {
+            (RecordStore::Firestore, Some(id)) => {
+                transparency_persistence::save_record_once(epoch, partner, index, payload, ts, id)
+                    .await
+            }
+            (RecordStore::Memory(m), id) => {
                 let mut m = m.lock().unwrap();
                 if m.fail {
-                    return false;
+                    return Saved::Failed;
+                }
+                if let Some(id) = id {
+                    let k = (partner.to_string(), id.to_string());
+                    if let Some(&i) = m.ids.get(&k) {
+                        return Saved::Seen(i);
+                    }
+                    m.ids.insert(k, index);
                 }
                 m.saved.entry(partner.to_string()).or_default().push(index);
-                true
+                Saved::Yes
             }
         }
     }
@@ -135,6 +197,8 @@ pub struct ProtoState {
     writers: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// Queued messages dropped because they can never be recorded, by class.
     dropped: Arc<Mutex<HashMap<&'static str, u64>>>,
+    /// Partners whose tree this instance wiped, and when.
+    wiped: Arc<Mutex<HashMap<String, std::time::Instant>>>,
 }
 
 /// The stderr line for a dropped message: its class only, never any part of the message.
@@ -176,6 +240,7 @@ impl ProtoState {
             store: Arc::new(RecordStore::Memory(Mutex::new(MemoryRecords::default()))),
             writers: Arc::new(Mutex::new(HashMap::new())),
             dropped: Arc::new(Mutex::new(HashMap::new())),
+            wiped: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -223,19 +288,24 @@ impl ProtoState {
     }
 
     /// Resume from Firestore: for every partner in the existing Admin CRM registry
-    /// (`admin::store::list_partners` -- reusing infrastructure that already exists
+    /// (`admin::store::try_list_partners` -- reusing infrastructure that already exists
     /// and is proven, rather than a new Firestore listing query), load and replay
     /// their private tree's persisted records. A partner with no records yet simply
     /// gets no entry -- their tree is created lazily on first submission. See
     /// `transparency_persistence`'s own doc comment for the honest O(n)-per-partner
-    /// replay limitation this accepts for now.
-    pub async fn resume(epoch: &str, signer: Probe) -> Self {
+    /// replay limitation this accepts for now. Err, and the service does not start, when the registry or any partner's
+    /// records cannot be read whole: a tree resumed short would have its next record saved at a stored index.
+    pub async fn resume(epoch: &str, signer: Probe) -> Result<Self, String> {
         let signer = Arc::new(signer);
-        let known_partners = crate::admin::store::list_partners().await;
+        let known_partners = crate::admin::store::try_list_partners()
+            .await
+            .map_err(|()| "the partner registry could not be read".to_string())?;
         let mut partners = HashMap::new();
         let mut total_records = 0usize;
         for partner in &known_partners {
-            let records = transparency_persistence::load_all_records(epoch, &partner.slug).await;
+            let records = transparency_persistence::load_all_records(epoch, &partner.slug)
+                .await
+                .map_err(|e| format!("partner {}: {e}", partner.slug))?;
             if records.is_empty() {
                 continue;
             }
@@ -262,7 +332,7 @@ impl ProtoState {
             "📦 transparency log resumed — epoch {epoch}, {} partner tree(s), {total_records} record(s) total",
             partners.len()
         );
-        Self {
+        Ok(Self {
             partners: Arc::new(Mutex::new(partners)),
             signer,
             epoch: Arc::from(epoch),
@@ -276,7 +346,8 @@ impl ProtoState {
             }),
             writers: Arc::new(Mutex::new(HashMap::new())),
             dropped: Arc::new(Mutex::new(HashMap::new())),
-        }
+            wiped: Arc::new(Mutex::new(HashMap::new())),
+        })
     }
 
     pub fn signer_pubkey_hex(&self) -> String {
@@ -321,6 +392,86 @@ impl ProtoState {
     /// the submission was *not* durably accepted and must not be reported as such by
     /// either caller.
     pub async fn ingest(&self, partner: &str, payload: &[u8]) -> Result<usize, String> {
+        self.ingest_checked(partner, payload)
+            .await
+            .map_err(|r| r.text())
+    }
+
+    /// Record one queued message: dropped when its partner is not in the registry or was just wiped by this instance, left
+    /// for redelivery when the registry cannot be read or the save fails.
+    /// `id` is the submission's id (`q:` and the Pub/Sub message id): a repeat of it is acknowledged without appending.
+    pub(crate) async fn ingest_queued(
+        &self,
+        partner: &str,
+        payload: &[u8],
+        id: Option<&str>,
+    ) -> Result<usize, NotQueued> {
+        match self.keys.knows(partner).await {
+            Some(true) => {}
+            Some(false) => return Err(NotQueued::Drop("partner_unknown")),
+            None => return Err(NotQueued::Retry),
+        }
+        self.ingest_once(partner, payload, id)
+            .await
+            .map_err(|r| match r {
+                Refused::Wiped => NotQueued::Drop("partner_cancelled"),
+                Refused::Busy | Refused::Other(_) => NotQueued::Retry,
+            })
+    }
+
+    /// The writer lock of one partner.
+    fn writer(&self, partner: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.writers
+            .lock()
+            .unwrap()
+            .entry(partner.to_string())
+            .or_default()
+            .clone()
+    }
+
+    fn was_wiped(&self, partner: &str) -> bool {
+        let mut wiped = self.wiped.lock().unwrap();
+        wiped.retain(|_, at| at.elapsed() < WIPED_HOLD);
+        wiped.contains_key(partner)
+    }
+
+    /// Replace this instance's copy of `partner`'s tree with the stored one (another instance has appended to it). The
+    /// signed checkpoint is kept until this instance appends and signs again.
+    async fn reload_partner(&self, partner: &str) -> Result<(), Refused> {
+        let records = transparency_persistence::load_all_records(&self.epoch, partner)
+            .await
+            .map_err(Refused::Other)?;
+        let mut log = TransparencyLog::new();
+        let mut submitted_at = Vec::with_capacity(records.len());
+        for (record, ts) in &records {
+            log.append(record);
+            submitted_at.push(*ts);
+        }
+        let mut partners = self.partners.lock().unwrap();
+        let entry = partners
+            .entry(partner.to_string())
+            .or_insert_with(PartnerLog::new);
+        entry.log = log;
+        entry.submitted_at = submitted_at;
+        Ok(())
+    }
+
+    pub(super) async fn ingest_checked(
+        &self,
+        partner: &str,
+        payload: &[u8],
+    ) -> Result<usize, Refused> {
+        self.ingest_once(partner, payload, None).await
+    }
+
+    /// Record one submission. With an `id`, a submission already stored under that id is not stored again: its index is
+    /// returned (this instance's copy of the tree is reloaded first when it does not hold that index yet).
+    pub(super) async fn ingest_once(
+        &self,
+        partner: &str,
+        payload: &[u8],
+        id: Option<&str>,
+    ) -> Result<usize, Refused> {
         // One real moment, captured once and reused everywhere below -- this is
         // the actual submission timestamp the product's whole "timestamped proof
         // of activity" claim rests on, not an approximation from a later
@@ -329,28 +480,50 @@ impl ProtoState {
 
         // a partner name goes into storage paths: only a plain slug is accepted, before anything is built from it
         if !transparency_persistence::is_valid_partner_slug(partner) {
-            return Err("the partner is not a valid slug".to_string());
+            return Err(Refused::Other(
+                "the partner is not a valid slug".to_string(),
+            ));
         }
 
         // one writer per partner from here until the record is saved and in the tree
-        let writer = self
-            .writers
-            .lock()
-            .unwrap()
-            .entry(partner.to_string())
-            .or_default()
-            .clone();
+        let writer = self.writer(partner);
         let _writing = writer.lock().await;
-
-        // the record is saved durably FIRST; only a saved record joins the tree and its checkpoint
-        let index = self.len(partner);
-        if !self
-            .store
-            .save(&self.epoch, partner, index, payload, submitted_at)
-            .await
-        {
-            return Err("could not durably persist this submission".to_string());
+        // a tree wiped while this waited stays wiped
+        if self.was_wiped(partner) {
+            return Err(Refused::Wiped);
         }
+
+        // the record is created durably FIRST, once, at the next free index; only a created record joins the tree and its
+        // checkpoint. An index taken by another writer means this copy of the tree is behind: reload it and take the next.
+        let mut tries = 0;
+        let index = loop {
+            let index = self.len(partner);
+            match self
+                .store
+                .save(&self.epoch, partner, index, payload, submitted_at, id)
+                .await
+            {
+                Saved::Yes => break index,
+                Saved::Seen(seen) => {
+                    if self.len(partner) <= seen {
+                        self.reload_partner(partner).await?;
+                    }
+                    return Ok(seen);
+                }
+                Saved::Failed => {
+                    return Err(Refused::Other(
+                        "could not durably persist this submission".to_string(),
+                    ))
+                }
+                Saved::Taken => {
+                    tries += 1;
+                    if tries >= MAX_TAKEN_TRIES {
+                        return Err(Refused::Busy);
+                    }
+                    self.reload_partner(partner).await?;
+                }
+            }
+        };
         {
             let mut partners = self.partners.lock().unwrap();
             let entry = partners
@@ -398,6 +571,14 @@ impl ProtoState {
     /// else's already-issued receipts. Returns `false` if the durable delete didn't
     /// fully succeed -- caller should not report the wipe as complete in that case.
     pub async fn delete_partner_tree(&self, partner: &str) -> bool {
+        // the partner's writer is held for the whole wipe: a save in flight ends first and is wiped with the rest, and every
+        // later one (a queued message, a racing submission) finds the partner wiped
+        let writer = self.writer(partner);
+        let _writing = writer.lock().await;
+        self.wiped
+            .lock()
+            .unwrap()
+            .insert(partner.to_string(), std::time::Instant::now());
         let persisted_ok = if crate::persistence::project().is_some() {
             transparency_persistence::delete_all_records(&self.epoch, partner).await
         } else {
