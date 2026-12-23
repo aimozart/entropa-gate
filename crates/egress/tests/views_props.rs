@@ -8,7 +8,7 @@ use base64::Engine;
 use common::*;
 use entropa_egress::decide::{decide, Reason};
 use entropa_egress::policy::Tier;
-use entropa_egress::views::{decoded_within, leaf_allowance};
+use entropa_egress::views::{decoded_within, leaf_allowance, view_bound};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
@@ -122,4 +122,34 @@ fn vp0_a_harmless_text_of_runs_is_not_refused_for_its_budget() {
     );
     assert_eq!(raw.len(), 3365);
     check(&raw).unwrap();
+}
+
+#[test]
+fn vp3_the_decoded_view_never_makes_more_than_its_bound_and_the_bound_is_at_most_52n_plus_1024() {
+    // the request's cap is built from view_bound, so this is what keeps the two from drifting apart: whatever the shape of the text
+    // up to the 64 KiB cap, the view makes no more than view_bound, and view_bound itself is at most 52 times the text plus 1,024
+    runner(0x7633, cases() / 10)
+        .run(&text(64 * 1024), |raw| {
+            let (all, left_out) = decoded_within(&raw);
+            let made: usize = all.iter().map(|d| d.text.len()).sum();
+            let bound = view_bound(&raw);
+            prop_assert!(!left_out);
+            prop_assert!(made <= bound, "{made} made, view bound {bound}");
+            prop_assert!(
+                bound <= raw.len() * 52 + 1024,
+                "view bound {bound} for {} bytes",
+                raw.len()
+            );
+            Ok(())
+        })
+        .unwrap();
+    for n in [0usize, 1, 11, 12, 1024, 4096, 65_536] {
+        for raw in [
+            "a".repeat(n),
+            "ab cd\n".repeat(n / 6 + 1)[..n].to_string(),
+            "abcdefghijklm\n".repeat(n / 14 + 1)[..n].to_string(),
+        ] {
+            assert!(view_bound(&raw) <= raw.len() * 52 + 1024, "{n}");
+        }
+    }
 }
