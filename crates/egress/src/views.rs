@@ -151,39 +151,40 @@ fn tokens(s: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// A decode of valid UTF-8 text keeps every character; in a decode with high bytes that are not UTF-8, only the runs of valid text of
-/// this many bytes or more are kept (a credential split off by such bytes is kept, the scattered characters of a garbage decode are not).
+/// A decode that is mostly text keeps every character; in any other decode, only the runs of text of this many bytes or more are kept
+/// (a credential set off by bytes that are not text is kept, the scattered characters of a garbage decode are not).
 const MIN_RUN: usize = 8;
 
-/// The text of a decode, or `None`. At least 90 percent of the bytes must be printable ASCII, a tab or a line break, or 0x80 and above.
-/// When those high bytes are also valid UTF-8 at the same 90 percent, the whole decode is the text. Otherwise the text is its runs of
-/// valid UTF-8 of at least [`MIN_RUN`] bytes joined by one ASCII space, and `None` when it has no such run: the text is never longer
-/// than the decode, a long harmless token's garbage decode makes nothing, and bytes that are not UTF-8 cannot hide the text near them.
+/// The text of a decode, or `None`. When at least 90 percent of its bytes are printable ASCII, a tab or a line break, or part of valid
+/// UTF-8 outside ASCII, the whole decode is the text. Otherwise the text is its runs of at least [`MIN_RUN`] bytes of valid UTF-8 with
+/// no control byte (below 0x20 other than tab and line breaks), joined by one ASCII space, and `None` when it has no such run. The
+/// text is never longer than the decode, a long harmless token's garbage decode makes nothing, and neither control bytes nor bytes
+/// that are not UTF-8 can hide the text next to them.
 fn decoded_text(b: &[u8]) -> Option<String> {
     if b.is_empty() {
         return None;
     }
-    let printable = |c: u8| matches!(c, 0x20..=0x7e | b'\n' | b'\t' | b'\r');
-    let any_high = b.iter().filter(|c| printable(**c) || **c >= 0x80).count();
-    if any_high * 10 < b.len() * 9 {
-        return None;
-    }
-    let mut utf8 = 0usize;
+    let control = |c: u8| c < 0x20 && !matches!(c, b'\n' | b'\t' | b'\r');
+    let mut text_bytes = 0usize;
     for chunk in b.utf8_chunks() {
-        utf8 += chunk
+        text_bytes += chunk
             .valid()
             .bytes()
-            .filter(|c| printable(*c) || *c >= 0x80)
+            .filter(|c| !control(*c) && *c != 0x7f)
             .count();
     }
-    if utf8 * 10 >= b.len() * 9 {
+    if text_bytes * 10 >= b.len() * 9 {
         return Some(String::from_utf8_lossy(b).into_owned());
     }
-    let runs: Vec<&str> = b
-        .utf8_chunks()
-        .map(|c| c.valid())
-        .filter(|v| v.len() >= MIN_RUN)
-        .collect();
+    let mut runs: Vec<&str> = Vec::new();
+    for chunk in b.utf8_chunks() {
+        runs.extend(
+            chunk
+                .valid()
+                .split(|c: char| (c as u32) < 0x80 && control(c as u8)),
+        );
+    }
+    runs.retain(|r| r.len() >= MIN_RUN);
     (!runs.is_empty()).then(|| runs.join(" "))
 }
 
