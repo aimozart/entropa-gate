@@ -182,12 +182,14 @@ fn rx(bounded: bool) -> &'static Rx {
             // a run that could be a hyphen-grouped token (the hyphens are tested for a regular grouping in `hyphen_grouped_jwt`)
             hyrun: r(r"[A-Za-z0-9._-]{30,}".to_string()),
             // a key word may carry a prefix such as `api_`, `access-` or `DB_`: `\btoken\b` alone has no boundary after an underscore (EG1b)
-            // the key word may carry a prefix (`api_`, `DB_`, camelCase `dbPassword`) and the operator may be `:=` (EG1d)
-            assign: r(r#"(?i)\b[a-z0-9_-]*?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|client[_-]?secret|access[_-]?key)\b["']?[\]}]?\s*(?::=|[:=])\s*\(*\s*(["']?)([^\s"',;]{8,})"#.to_string()),
+            // the key word may carry a prefix (`api_`, `DB_`, camelCase `dbPassword`) and the operator may be `:=` (EG1d); names ending in a
+            // secret kind of key (`secret_key`, `private_key`, `session_key`, `signing_key`, `encryption_key`, `master_key`), `credential(s)` and
+            // `bearer` are key words too
+            assign: r(r#"(?i)\b[a-z0-9_-]*?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|client[_-]?secret|access[_-]?key|(?:secret|private|session|signing|encryption|master)[_-]?key|credentials?|bearer)\b["']?[\]}]?\s*(?::=|[:=])\s*\(*\s*(["']?)([^\s"',;]{8,})"#.to_string()),
             // `curl -u user:secret` and `--user user:secret` (EG1e)
             curl_user: r(r#"(?i)\b(?:curl|wget|http)\b[^\n]*?\s(?:-u|--user)[ =]\s*["']?[^\s:"']+:([^\s"']{6,})"#.to_string()),
             // an assignment whose value is a call with a literal credential as its argument (`api_key = get_key("...")`; EG1d)
-            assign_call: r(r#"(?i)\b[a-z0-9_-]*?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|client[_-]?secret|access[_-]?key)\b["']?\s*(?::=|[:=])\s*[a-z_][a-z0-9_.:>-]*\s*\(\s*["']([A-Za-z0-9._~+/=-]{16,})["']"#.to_string()),
+            assign_call: r(r#"(?i)\b[a-z0-9_-]*?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|client[_-]?secret|access[_-]?key|(?:secret|private|session|signing|encryption|master)[_-]?key|credentials?|bearer)\b["']?\s*(?::=|[:=])\s*[a-z_][a-z0-9_.:>-]*\s*\(\s*["']([A-Za-z0-9._~+/=-]{16,})["']"#.to_string()),
             // a literal credential passed to a call whose name holds a key word (`get_credentials("...")`, `load_token("...")`; EG1d)
             lit_call: r(r#"(?i)\b[a-z_][a-z0-9_.]*(?:secret|token|password|passwd|credentials?|api[_-]?key|apikey|access[_-]?key)[a-z0-9_]*\s*\(\s*["']([A-Za-z0-9._~+/=-]{16,})["']"#.to_string()),
             ssn: r(r"\b\d{3}[- ]\d{2}[- ]\d{4}\b".to_string()),
