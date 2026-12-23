@@ -57,3 +57,23 @@ fn cp3_ordinary_repository_paths_are_still_accepted() {
     v["guardrails"][0]["file"] = Value::String("crates/standards/src/citations.rs".into());
     assert!(citations::parse(&v.to_string()).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn cp4_a_symlink_inside_the_root_that_points_outside_does_not_satisfy_the_check() {
+    // the attack: a path that looks inside the repository (no root, no ..) but is a link to a file outside it holding the marker
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut c = citations::parse(&citations_json().to_string()).unwrap();
+    let marker = c.guardrails[0].marker.clone();
+    std::fs::write(t.path().join("outside.rs"), format!("// {marker}\n")).unwrap();
+    std::os::unix::fs::symlink(t.path().join("outside.rs"), root.join("link.rs")).unwrap();
+    c.guardrails[0].file = "link.rs".into();
+    let f = citations::check_subjects(&c, &root);
+    assert!(
+        f.iter()
+            .any(|x| matches!(x, Finding::MissingSubject { file, .. } if file == "link.rs")),
+        "a marker outside the root satisfied the check through a link: {f:?}"
+    );
+}
