@@ -57,10 +57,9 @@ pub(crate) fn admin_session_cookie(secret: &str, now: u64) -> String {
     )
 }
 
-pub(crate) fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+/// Unix seconds now; `None` when the clock does not read, and then every session is refused.
+pub(crate) fn now_secs() -> Option<u64> {
+    crate::clock::wall_secs()
 }
 
 /// Pure, testable auth check: does `headers` carry a bearer token matching
@@ -92,7 +91,9 @@ pub(crate) fn check_admin_auth(headers: &HeaderMap, configured_secret: Option<&s
             cookie_str.split(';').any(|kv| {
                 kv.trim()
                     .strip_prefix(&format!("{SESSION_COOKIE}="))
-                    .is_some_and(|v| admin_session_valid(v, secret, now_secs()))
+                    .is_some_and(|v| {
+                        now_secs().is_some_and(|now| admin_session_valid(v, secret, now))
+                    })
             })
         })
 }
@@ -125,7 +126,10 @@ pub(crate) async fn require_admin_auth(
         std::env::var("ENTROPA_ADMIN_SECRET").ok(),
     ));
     let key = super::limit::client_of(&headers, conn.map(|c| c.0 .0));
-    let now = now_secs();
+    // a clock that does not read refuses: neither the failure window nor a session expiry can be judged
+    let Some(now) = now_secs() else {
+        return unauthorized_404();
+    };
     let limiter = super::limit::limiter();
     if !limiter.allowed(&key, now) {
         return unauthorized_404();
@@ -345,5 +349,49 @@ mod tests {
             format!("{SESSION_COOKIE}=anything").parse().unwrap(),
         );
         assert!(!check_admin_auth(&headers, None));
+    }
+}
+
+/// An admin session is refused while the wall clock does not read (before 1970 or failing): read as time 0, every session
+/// would look unexpired.
+#[cfg(test)]
+mod clock_fail_closed_tests {
+    use super::*;
+    use crate::clock::test_clock;
+
+    const SECRET: &str = "an-admin-secret-long-enough-for-these-tests-0123456789";
+
+    fn with_cookie(set_cookie: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        let pair = set_cookie.split(';').next().unwrap();
+        h.insert(axum::http::header::COOKIE, pair.parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn tm1_an_admin_session_is_refused_while_the_wall_clock_does_not_read() {
+        test_clock::reset();
+        let real = crate::clock::now_secs();
+        let expired = with_cookie(&admin_session_cookie(
+            SECRET,
+            real - 2 * ADMIN_SESSION_TTL_SECS,
+        ));
+        let fresh = with_cookie(&admin_session_cookie(SECRET, real));
+        assert!(!check_admin_auth(&expired, Some(SECRET)));
+        assert!(check_admin_auth(&fresh, Some(SECRET)));
+        test_clock::set_wall(Some(None));
+        let (old_taken, fresh_taken) = (
+            check_admin_auth(&expired, Some(SECRET)),
+            check_admin_auth(&fresh, Some(SECRET)),
+        );
+        test_clock::reset();
+        assert!(
+            !old_taken,
+            "an expired admin session was taken while the clock does not read"
+        );
+        assert!(
+            !fresh_taken,
+            "an admin session was taken while the clock does not read"
+        );
     }
 }

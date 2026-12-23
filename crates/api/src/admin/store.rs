@@ -43,25 +43,48 @@ pub(crate) async fn list_partners() -> Vec<PartnerRecord> {
     try_list_partners().await.unwrap_or_default()
 }
 
-/// Every partner in the registry; Err when the registry could not be read (no token, a network error, a non-success
-/// answer or one that is not a document list). With no GCP project configured, the registry is empty.
+/// Every partner in the registry, every page of it; Err when the registry could not be read (no token, a network error, a
+/// non-success answer or one that is not a document list, on any page). With no GCP project configured, the registry is
+/// empty.
 pub(crate) async fn try_list_partners() -> Result<Vec<PartnerRecord>, ()> {
     let Some(proj) = project() else {
         return Ok(Vec::new());
     };
     let client = reqwest::Client::new();
     let token = access_token(&client).await.ok_or(())?;
-    let url = format!("{}/{COLLECTION}", base_url(&proj));
-    let resp = client
-        .get(&url)
-        .bearer_auth(&token)
-        .send()
-        .await
-        .map_err(|_| ())?;
-    let status_ok = resp.status().is_success();
-    let value = resp.json::<Value>().await.map_err(|_| ())?;
-    crate::partner_directory::parse_partner_list(&value, status_ok)
+    let mut partners = Vec::new();
+    let mut page_token: Option<String> = None;
+    // every page: a partner left out would start with an empty tree
+    for _ in 0..MAX_PARTNER_PAGES {
+        let mut url = format!("{}/{COLLECTION}?pageSize=300", base_url(&proj));
+        if let Some(pt) = &page_token {
+            url.push_str(&format!("&pageToken={pt}"));
+        }
+        let resp = client
+            .get(&url)
+            .bearer_auth(&token)
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|_| ())?;
+        let status_ok = resp.status().is_success();
+        let value = resp.json::<Value>().await.map_err(|_| ())?;
+        partners.extend(crate::partner_directory::parse_partner_list(
+            &value, status_ok,
+        )?);
+        page_token = value
+            .get("nextPageToken")
+            .and_then(|t| t.as_str())
+            .map(String::from);
+        if page_token.is_none() {
+            return Ok(partners);
+        }
+    }
+    Err(())
 }
+
+/// Pages of the partner registry read at most (300 partners a page).
+const MAX_PARTNER_PAGES: usize = 1000;
 
 pub(crate) async fn get_partner(slug: &str) -> Option<PartnerRecord> {
     let proj = project()?;
@@ -81,6 +104,10 @@ pub(crate) async fn get_partner(slug: &str) -> Option<PartnerRecord> {
 /// approach. Case-insensitive since email addresses are.
 pub(crate) async fn find_partner_by_email(email: &str) -> Option<PartnerRecord> {
     let needle = email.trim().to_lowercase();
+    // a blank email names nobody, even a partner stored without one
+    if needle.is_empty() {
+        return None;
+    }
     list_partners()
         .await
         .into_iter()
@@ -203,5 +230,27 @@ mod tests {
         assert_eq!(p.display_name, "Acme");
         assert_eq!(p.api_key_hash, "hash");
         assert_eq!(p.notes, "n");
+    }
+}
+
+/// A blank login email never matches a partner, even one whose stored email is empty.
+#[cfg(test)]
+mod blank_email_tests {
+    use super::*;
+    use crate::fake_firestore::FakeFirestore;
+
+    #[tokio::test]
+    async fn le1_a_blank_email_matches_no_partner() {
+        let f = FakeFirestore::start().await;
+        f.db.lock().unwrap().docs.insert(
+            "partners/acme".to_string(),
+            serde_json::json!({"email": {"stringValue": ""}}),
+        );
+        for blank in ["", "   ", "\t"] {
+            assert!(
+                find_partner_by_email(blank).await.is_none(),
+                "{blank:?} matched a partner"
+            );
+        }
     }
 }
