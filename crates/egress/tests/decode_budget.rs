@@ -145,3 +145,57 @@ fn db5_long_input_just_under_the_size_cap_then_an_encoded_secret() {
     }
     all_blocked(&cases);
 }
+
+fn rot13(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'a'..='z' => (((c as u8 - b'a') + 13) % 26 + b'a') as char,
+            'A'..='Z' => (((c as u8 - b'A') + 13) % 26 + b'A') as char,
+            o => o,
+        })
+        .collect()
+}
+
+fn hyphen_cut(s: &str, g: usize) -> String {
+    s.chars()
+        .collect::<Vec<_>>()
+        .chunks(g)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+#[test]
+fn db6_a_disguised_secret_line_after_many_prose_lines_is_blocked() {
+    // the disguises that only the whole-line candidates can see: the token decoders cannot undo them
+    let s = secret();
+    let line = "the river runs past the old mill and under the bridge";
+    let mut cases = Vec::new();
+    for lines in [2usize, 10, 50, 300] {
+        let pad = format!("{line}\n").repeat(lines);
+        cases.push((
+            format!("rot13 after {lines} lines"),
+            format!("{pad}{}", rot13(&s)),
+        ));
+        cases.push((
+            format!("reversed after {lines} lines"),
+            format!("{pad}{}", s.chars().rev().collect::<String>()),
+        ));
+        cases.push((
+            format!("hyphen cut after {lines} lines"),
+            format!("{pad}{}", hyphen_cut(&s, 4)),
+        ));
+    }
+    all_blocked(&cases);
+}
+
+#[test]
+fn db7_the_old_k4_input_is_allowed_and_nothing_is_left_out() {
+    // the input k4 used before: 100 hyphen groups and a second line. It ran out of the shared budget once; with a pool for the token
+    // decoders and an allowance per leaf it fits, so every candidate is made and the request is allowed. The fail-closed path (a candidate
+    // that does not fit blocks) is tested with a forced tiny budget in the crate's own unit tests (decide.rs, budget_seam_tests).
+    let body = format!("{}\nx", "abc-".repeat(100));
+    let (_, left_out) = entropa_egress::views::decoded_within(&body);
+    assert!(!left_out, "a candidate was left out");
+    assert_eq!(decision(&body).0, Action::Allow);
+}

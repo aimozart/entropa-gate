@@ -19,6 +19,21 @@ pub struct Decoded {
     pub src: (usize, usize),
     /// Decoder names, outermost first.
     pub chain: Vec<&'static str>,
+    /// Whether rot13 or reversal was used at any step (a compound leaf candidate names only its last operator in `chain`): identity
+    /// numbers are not judged on such a text, where ordinary words and digit groups make their shapes by chance.
+    pub(crate) obfuscated: bool,
+}
+
+impl Decoded {
+    /// Whether rot13 or reversal was used at any step to make this text.
+    pub fn obfuscated(&self) -> bool {
+        self.obfuscated
+    }
+}
+
+/// Whether a decoder or leaf operator is rot13 or reversal.
+fn obfuscating(name: &str) -> bool {
+    matches!(name, "rot13" | "reverse")
 }
 
 /// Look-alike letter (Cyrillic, Greek) to its ASCII letter, keeping case.
@@ -136,15 +151,41 @@ fn tokens(s: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn printable(b: &[u8]) -> bool {
+/// A decode that is mostly text keeps every character; in any other decode, only the runs of text of this many bytes or more are kept
+/// (a credential set off by bytes that are not text is kept, the scattered characters of a garbage decode are not).
+const MIN_RUN: usize = 8;
+
+/// The text of a decode, or `None`. When at least 90 percent of its bytes are printable ASCII, a tab or a line break, or part of valid
+/// UTF-8 outside ASCII, the whole decode is the text. Otherwise the text is its runs of at least [`MIN_RUN`] bytes of valid UTF-8 with
+/// no control byte (below 0x20 other than tab and line breaks), joined by one ASCII space, and `None` when it has no such run. The
+/// text is never longer than the decode, a long harmless token's garbage decode makes nothing, and neither control bytes nor bytes
+/// that are not UTF-8 can hide the text next to them.
+fn decoded_text(b: &[u8]) -> Option<String> {
     if b.is_empty() {
-        return false;
+        return None;
     }
-    let ok = b
-        .iter()
-        .filter(|c| matches!(**c, 0x20..=0x7e | b'\n' | b'\t' | b'\r') || **c >= 0x80)
-        .count();
-    ok * 10 >= b.len() * 9
+    let control = |c: u8| c < 0x20 && !matches!(c, b'\n' | b'\t' | b'\r');
+    let mut text_bytes = 0usize;
+    for chunk in b.utf8_chunks() {
+        text_bytes += chunk
+            .valid()
+            .bytes()
+            .filter(|c| !control(*c) && *c != 0x7f)
+            .count();
+    }
+    if text_bytes * 10 >= b.len() * 9 {
+        return Some(String::from_utf8_lossy(b).into_owned());
+    }
+    let mut runs: Vec<&str> = Vec::new();
+    for chunk in b.utf8_chunks() {
+        runs.extend(
+            chunk
+                .valid()
+                .split(|c: char| (c as u32) < 0x80 && control(c as u8)),
+        );
+    }
+    runs.retain(|r| r.len() >= MIN_RUN);
+    (!runs.is_empty()).then(|| runs.join(" "))
 }
 
 fn b64_decode(t: &str) -> Option<Vec<u8>> {
@@ -285,7 +326,9 @@ const LEAF_MAX: usize = 4096;
 /// EG1c: candidates made from a whole LEAF rather than one token: the whole text (when it has more than one word) and each line of at least 12
 /// characters, rot13'd and reversed (a keyword and its value disguised together land in one decoded text), and each line with a regular
 /// hyphen grouping (a hyphen at every g+1-th position, g from 3 to 8, at least two of them) removed. Same expansion budget as the token-wise views.
-fn leaf_candidates(raw: &str, budget: &mut usize, out: &mut Vec<Decoded>) {
+/// The leaves of a text that get their own candidates and allowance: the whole text when it holds a space, each line of 12 characters
+/// or more (a single-line text without a space is its own leaf), leaving out a line longer than the leaf limit.
+fn leaf_ranges(raw: &str) -> Vec<(usize, usize)> {
     let mut leaves: Vec<(usize, usize)> = Vec::new();
     if raw.chars().any(char::is_whitespace) {
         leaves.push((0, raw.len()));
@@ -300,29 +343,74 @@ fn leaf_candidates(raw: &str, budget: &mut usize, out: &mut Vec<Decoded>) {
         }
         at = end + 1;
     }
-    for (a, b) in leaves {
+    leaves.retain(|&(a, b)| b - a <= LEAF_MAX || (a, b) == (0, raw.len()));
+    leaves
+}
+
+/// The most bytes the decoded view of `raw` may make: the token pool plus the allowance of each leaf. It is at most 52 times the
+/// text's length plus 1,024 (a pool of four times plus 1,024; the leaves are the whole text and its lines, at most twice the text,
+/// each allowed 24 times its length). The request's own cap is built from this, so it can never be lower than what the view may spend.
+pub fn view_bound(raw: &str) -> usize {
+    leaf_ranges(raw)
+        .iter()
+        .fold(pool_for(raw.len()), |acc, &(a, b)| {
+            acc.saturating_add(allowance_for(b - a))
+        })
+}
+
+fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
+    let mut skipped = false;
+    for (a, b) in leaf_ranges(raw) {
         let leaf = &raw[a..b];
-        if leaf.len() > LEAF_MAX && (a, b) != (0, raw.len()) {
-            continue;
-        }
         // a multi-line whole text gets rot13 and reverse only: its lines are leaves of their own and carry the hyphen candidates
-        let cands = leaf_expansions(leaf, !((a, b) == (0, raw.len()) && leaf.contains('\n')));
-        for (chain, bytes) in cands {
-            if !printable(&bytes) {
+        let cands =
+            leaf_expansions_flagged(leaf, !((a, b) == (0, raw.len()) && leaf.contains('\n')));
+        // each leaf has its own allowance, so no leaf (and no token decoder) can use up another's
+        let mut allowance = allowance_for(leaf.len());
+        for (chain, bytes, obfuscated) in cands {
+            let Some(text) = decoded_text(&bytes) else {
+                continue;
+            };
+            if text.len() > allowance {
+                skipped = true;
                 continue;
             }
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            if text.len() > *budget {
-                continue;
-            }
-            *budget -= text.len();
+            allowance -= text.len();
             out.push(Decoded {
                 text,
                 src: (a, b),
                 chain,
+                obfuscated,
             });
         }
     }
+    skipped
+}
+
+/// The bytes of candidates one leaf of `len` bytes may make: 24 times its length (a leaf makes at most 24 candidates, none longer than it).
+pub const fn leaf_allowance(len: usize) -> usize {
+    len.saturating_mul(24)
+}
+
+/// The pool of the token-wise decoders for a text of `len` bytes: four times its length plus 1,024.
+const fn token_pool(len: usize) -> usize {
+    len.saturating_mul(4).saturating_add(1024)
+}
+
+fn pool_for(len: usize) -> usize {
+    #[cfg(test)]
+    if let Some(v) = budget_seam::TOKEN_POOL.with(std::cell::Cell::get) {
+        return v;
+    }
+    token_pool(len)
+}
+
+fn allowance_for(len: usize) -> usize {
+    #[cfg(test)]
+    if let Some(v) = budget_seam::LEAF_ALLOWANCE.with(std::cell::Cell::get) {
+        return v;
+    }
+    leaf_allowance(len)
 }
 
 /// Longest leaf on which compounds of two operators are tried.
@@ -334,15 +422,23 @@ const LEAF_CANDIDATES_MAX: usize = 24;
 /// EG1d: the candidates of one leaf: depth 1 is one operator (rot13, reverse, remove regular hyphens, remove all hyphens), depth 2 is a second operator on a depth-1 result (the compounds of two
 /// disguises). A depth-1 candidate carries the chain `[operator]` (as in EG1c); a depth-2 candidate `["compound", last operator]`, so the view kind follows the LAST operator.
 pub fn leaf_expansions(leaf: &str, hyphens: bool) -> Vec<(Vec<&'static str>, Vec<u8>)> {
+    leaf_expansions_flagged(leaf, hyphens)
+        .into_iter()
+        .map(|(chain, bytes, _)| (chain, bytes))
+        .collect()
+}
+
+/// As [`leaf_expansions`], with whether rot13 or reversal was used at any step.
+fn leaf_expansions_flagged(leaf: &str, hyphens: bool) -> Vec<(Vec<&'static str>, Vec<u8>, bool)> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen.insert(leaf.to_string());
-    let mut out: Vec<(Vec<&'static str>, Vec<u8>)> = Vec::new();
-    let mut level: Vec<String> = vec![leaf.to_string()];
+    let mut out: Vec<(Vec<&'static str>, Vec<u8>, bool)> = Vec::new();
+    let mut level: Vec<(String, bool)> = vec![(leaf.to_string(), false)];
     // the second operator (compounds of two disguises) is tried on leaves up to 1 KiB only: a long leaf costs a full scan per candidate (a documented limit, EG1d)
     let max_depth = if leaf.len() <= COMPOUND_MAX { 2 } else { 1 };
     for depth in 0..max_depth {
-        let mut next: Vec<String> = Vec::new();
-        for t in &level {
+        let mut next: Vec<(String, bool)> = Vec::new();
+        for (t, obf_before) in &level {
             for (name, nt) in leaf_ops(t, depth == 0, hyphens) {
                 if out.len() >= LEAF_CANDIDATES_MAX {
                     return out;
@@ -355,8 +451,9 @@ pub fn leaf_expansions(leaf: &str, hyphens: bool) -> Vec<(Vec<&'static str>, Vec
                 } else {
                     vec!["compound", name]
                 };
-                out.push((chain, nt.clone().into_bytes()));
-                next.push(nt);
+                let obf = *obf_before || obfuscating(name);
+                out.push((chain, nt.clone().into_bytes(), obf));
+                next.push((nt, obf));
             }
         }
         level = next;
@@ -545,10 +642,17 @@ fn remove_regular_hyphens(s: &str, g: usize) -> Option<String> {
 
 /// The decoded view: every token decoded by every recognised decoder, repeated to depth 3, within an expansion budget of four times the
 /// input (plus 1,024 bytes). rot13 and reverse apply at the first level only. A decoded text must be at least 90 percent printable.
-/// The token-wise decoders run first, in a fixed order, and the whole-text candidates get only what they leave: however many whole-text
-/// candidates a text gives (hyphen groups, many lines), they can no longer use up the budget before a token is decoded.
+/// The token-wise decoders run first, in a fixed order, within that budget. The whole-text and per-line candidates do not share it: each
+/// leaf (each line of 12 characters or more, and the whole text) has its own allowance (`leaf_allowance`).
 pub fn decoded(raw: &str) -> Vec<Decoded> {
-    let mut budget = raw.len().saturating_mul(4).saturating_add(1024);
+    decoded_within(raw).0
+}
+
+/// As [`decoded`], and whether any candidate was left out because the token budget or a leaf's allowance was used up (the caller
+/// blocks on it: a candidate that is not made must not let a text through unseen).
+pub fn decoded_within(raw: &str) -> (Vec<Decoded>, bool) {
+    let mut skipped = false;
+    let mut budget = pool_for(raw.len());
     let mut out: Vec<Decoded> = Vec::new();
     let mut level: Vec<Decoded> = tokens(raw)
         .into_iter()
@@ -556,6 +660,7 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
             text: raw[a..b].to_string(),
             src: (a, b),
             chain: vec![],
+            obfuscated: false,
         })
         .collect();
     for depth in 0..MAX_DEPTH {
@@ -571,11 +676,11 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
                 let simple: &[Dec] = if depth == 0 { SIMPLE } else { &[] };
                 for (name, f) in STRUCTURAL.iter().chain(simple.iter()) {
                     if let Some(bytes) = f(tok) {
-                        if !printable(&bytes) {
+                        let Some(text) = decoded_text(&bytes) else {
                             continue;
-                        }
-                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        };
                         if text.len() > budget {
+                            skipped = true;
                             continue;
                         }
                         budget -= text.len();
@@ -585,6 +690,7 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
                             text,
                             src: item.src,
                             chain,
+                            obfuscated: item.obfuscated || obfuscating(name),
                         };
                         next.push(d.clone());
                         out.push(d);
@@ -597,6 +703,20 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
             break;
         }
     }
-    leaf_candidates(raw, &mut budget, &mut out);
-    out
+    if leaf_candidates(raw, &mut out) {
+        skipped = true;
+    }
+    (out, skipped)
+}
+
+/// Test build only: a tiny token pool or leaf allowance can be forced, so the fail-closed path (which no known input reaches) is tested.
+#[cfg(test)]
+pub(crate) mod budget_seam {
+    use std::cell::Cell;
+    thread_local! {
+        /// Forces the token pool when set.
+        pub(crate) static TOKEN_POOL: Cell<Option<usize>> = const { Cell::new(None) };
+        /// Forces every leaf allowance when set.
+        pub(crate) static LEAF_ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
+    }
 }

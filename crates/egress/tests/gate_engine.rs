@@ -205,7 +205,7 @@ fn w1_default_engine_decisions_unchanged_on_the_dev_sets() {
     );
 }
 const PIN_DECISIONS_N: usize = 18_220;
-const PIN_DECISIONS: &str = "7f2d5eaecdc9344e14c1c13ee68874f76cf377692fe57c0df9b71cf2b79ff5ca";
+const PIN_DECISIONS: &str = "a35cf702a1b321a77c7cdeea7f1ee509549a577990fff4072488e80e1eb7f856";
 
 // ---------- the gate tier ----------
 

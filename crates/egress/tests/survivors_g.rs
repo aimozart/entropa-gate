@@ -24,6 +24,7 @@ const ROT13_12: &str = "nopqrstuvwxy";
 const B64_HIGH: &str = "YWJjZGVmZ2hpasOp";
 const B64_1BAD: &str = "YWJjZGVmZ2hpagFr";
 const B64_2BAD: &str = "YWJjZGVmZ2hpAQJr";
+const B64_NORUN: &str = "YWJjAWRlZmcCaGlqA2ts";
 const B64_NESTED2: &str = "YUdWc2JHOGdkMjl5YkdRZ2NHRjViRzloWkE9PQ==";
 const B64_NESTED3: &str = "WVVkV2MySkhPR2RrTWpsNVlrZFJaMk5IUmpWaVJ6bG9Xa0U5UFE9PQ==";
 const B64_NESTED4: &str =
@@ -135,8 +136,12 @@ fn g4_a_decoded_text_must_be_at_least_ninety_percent_printable() {
         "11 of 12 bytes printable is above 90 percent"
     );
     assert!(
-        !any_chain(B64_2BAD, "base64"),
-        "10 of 12 is below 90 percent"
+        has(B64_2BAD, &["base64"], "abcdefghi"),
+        "10 of 12 is below 90 percent: only the run of text of 8 bytes or more is scanned"
+    );
+    assert!(
+        !any_chain(B64_NORUN, "base64"),
+        "12 of 15 is below 90 percent and no run of text is 8 bytes long: nothing is made"
     );
 }
 

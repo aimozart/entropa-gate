@@ -3,7 +3,7 @@
 use crate::detect::{scan_kind, Det, DetectCfg, ViewKind};
 use crate::policy::{parse_url, Engine, Limits, Mode, Policy, PolicyError, PolicyVerifier, Tier};
 use crate::record::{EvidenceRequest, RecordSink};
-use crate::views::{decoded, fold, strip, View};
+use crate::views::{decoded_within, fold, strip, view_bound, View};
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -622,9 +622,14 @@ fn scan_text(
         }
     }
     if decode {
-        for d in decoded(text) {
+        let (all, skipped) = decoded_within(text);
+        if skipped {
+            return Err(Reason::BudgetExceeded);
+        }
+        for d in all {
             budget.take(d.text.len())?;
-            let kind = if matches!(d.chain.last(), Some(&"rot13") | Some(&"reverse")) {
+            // rot13 or reversal at ANY step (not only the last operator): no identity checks on such a text
+            let kind = if d.obfuscated() {
                 ViewKind::Obfuscated
             } else {
                 ViewKind::Decoded
@@ -742,13 +747,43 @@ struct Scan {
     url: Option<Reason>,
 }
 
+/// What one text may cost: the raw text, its folded and stripped views (neither longer than the text), and, when it is decoded, the most
+/// its decoded view may make.
+fn text_bound(text: &str, decode: bool) -> usize {
+    let views = text.len().saturating_mul(3);
+    if decode {
+        views.saturating_add(view_bound(text))
+    } else {
+        views
+    }
+}
+
+/// The cap of one scan: the sum of what each field may cost, and the joined view of the tail and the joined fields (not decoded). It
+/// is built from the same bounds the views keep, so a scan is refused for its budget only when a view itself is used up; for a text of
+/// n bytes it is at most 55n + 1,024 per field plus 3 times the joined text.
+fn scan_bound(leaves: &[Leaf], tail: &str) -> usize {
+    let fields = leaves.iter().fold(0usize, |acc, l| {
+        acc.saturating_add(text_bound(&l.text, true))
+    });
+    let joined = leaves
+        .iter()
+        .filter(|l| l.join)
+        .fold(tail.len(), |acc, l| acc.saturating_add(l.text.len()));
+    fields.saturating_add(joined.saturating_mul(3))
+}
+
 fn scan_all(
     leaves: &[Leaf],
     tail: &str,
     cfg: &DetectCfg,
-    budget: &mut Budget,
     fault: Option<Fault>,
 ) -> Result<Scan, Reason> {
+    let mut budget = Budget(if fault == Some(Fault::Budget) {
+        0
+    } else {
+        scan_bound(leaves, tail)
+    });
+    let budget = &mut budget;
     let mut found = Vec::new();
     let mut url = None;
     for (i, l) in leaves.iter().enumerate() {
@@ -859,14 +894,6 @@ fn core(
     {
         return blk(Reason::SizeLimit);
     }
-    let input_bytes = req.body.len()
-        + req.attachments.iter().map(|a| a.bytes.len()).sum::<usize>()
-        + conv.tail.len().min(lim.tail_bytes);
-    let mut budget = Budget(if fault == Some(Fault::Budget) {
-        0
-    } else {
-        input_bytes.saturating_mul(24).saturating_add(65_536)
-    });
     if fault == Some(Fault::Parser) {
         return blk(Reason::InternalError);
     }
@@ -982,7 +1009,7 @@ fn core(
         t[s..].to_string()
     };
     let cfg = policy.detect_cfg();
-    let scan = match scan_all(&leaves, &tail, cfg, &mut budget, fault) {
+    let scan = match scan_all(&leaves, &tail, cfg, fault) {
         Ok(s) => s,
         Err(r) => return blk(r),
     };
@@ -1151,7 +1178,7 @@ fn core(
             body: None,
         });
     }
-    match scan_all(&leaves2, &tail, cfg, &mut budget, None) {
+    match scan_all(&leaves2, &tail, cfg, None) {
         Ok(s2) => {
             let residual = s2
                 .found
@@ -1183,4 +1210,85 @@ fn core(
 #[allow(dead_code)]
 fn _use(_: &str) -> Option<crate::policy::ParsedUrl> {
     parse_url("")
+}
+
+#[cfg(test)]
+mod budget_seam_tests {
+    //! The fail-closed path of the decode budget, which no known input reaches: a tiny token pool or leaf allowance is forced through a
+    //! seam that exists only in this crate's test build, and the request must be blocked with budget_exceeded, recorded with that reason.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::eval::DEV_KEY;
+    use crate::policy::{sign_dev, template_json, DevHashVerifier};
+    use crate::views::budget_seam;
+
+    struct Keep(RefCell<Vec<EvidenceRequest>>);
+    impl RecordSink for Keep {
+        fn emit(&self, e: &EvidenceRequest) -> Result<(), String> {
+            self.0.borrow_mut().push(e.clone());
+            Ok(())
+        }
+    }
+
+    fn run(body: &str) -> (Decision, Vec<EvidenceRequest>) {
+        let p = Policy::parse(
+            &sign_dev(&template_json("api.model.example"), DEV_KEY),
+            &DevHashVerifier::new(DEV_KEY),
+        )
+        .unwrap();
+        let req = Request {
+            destination: "https://api.model.example/v1/chat".into(),
+            body: body.as_bytes().to_vec(),
+            body_is_json: false,
+            attachments: vec![],
+            headers: vec![],
+        };
+        let conv = Conversation {
+            key: b"seam".to_vec(),
+            tail: String::new(),
+            seen: vec![],
+        };
+        let sink = Keep(RefCell::new(vec![]));
+        let d = decide(&req, &p, Tier::T1, &conv, &sink);
+        (d, sink.0.into_inner())
+    }
+
+    const TEXT: &str =
+        "the river runs past the old mill and under the bridge\nand the second line is here too";
+
+    fn blocked_and_recorded(d: &Decision, recs: &[EvidenceRequest]) {
+        assert_eq!(
+            (d.action(), d.reason()),
+            (Action::Block, Reason::BudgetExceeded)
+        );
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].reason, "budget_exceeded");
+        assert_eq!(recs[0].decision, "deny");
+    }
+
+    #[test]
+    fn bs1_a_leaf_that_runs_out_of_its_allowance_blocks_and_is_recorded() {
+        assert_eq!(
+            run(TEXT).0.action(),
+            Action::Allow,
+            "control: the text is clean"
+        );
+        budget_seam::LEAF_ALLOWANCE.with(|c| c.set(Some(0)));
+        let (d, recs) = run(TEXT);
+        budget_seam::LEAF_ALLOWANCE.with(|c| c.set(None));
+        blocked_and_recorded(&d, &recs);
+    }
+
+    #[test]
+    fn bs2_a_token_pool_that_runs_out_blocks_and_is_recorded() {
+        assert_eq!(
+            run(TEXT).0.action(),
+            Action::Allow,
+            "control: the text is clean"
+        );
+        budget_seam::TOKEN_POOL.with(|c| c.set(Some(0)));
+        let (d, recs) = run(TEXT);
+        budget_seam::TOKEN_POOL.with(|c| c.set(None));
+        blocked_and_recorded(&d, &recs);
+    }
 }

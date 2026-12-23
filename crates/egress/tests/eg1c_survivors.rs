@@ -58,8 +58,16 @@ fn k5_the_expansion_budget_is_charged_and_never_exceeded() {
     // 300 lines of 40 hyphens: every line gives six hyphen candidates (all g are regular), far more than four times the input
     let raw = format!("{}\n", "-".repeat(40)).repeat(300);
     let total: usize = decoded(&raw).iter().map(|d| d.text.len()).sum();
+    // the token pool (four times the input plus 1,024) plus each leaf's own allowance: 24 times its length, for the whole text and for
+    // every line of 12 characters or more
+    let leaves: usize = raw.len()
+        + raw
+            .lines()
+            .filter(|l| l.chars().count() >= 12)
+            .map(str::len)
+            .sum::<usize>();
     assert!(
-        total <= raw.len() * 4 + 1024,
+        total <= raw.len() * 4 + 1024 + 24 * leaves,
         "{total} bytes of candidates for {} bytes of input",
         raw.len()
     );
