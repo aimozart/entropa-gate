@@ -518,6 +518,9 @@ fn to_value(n: &Node, strings: &[String], keys: &[String]) -> Value {
 struct Leaf {
     /// Joined into the cross-field view (body fields and attachments; not headers or the destination).
     join: bool,
+    /// Joined into the DECODED cross-field view: body string values, a text body and attachments (not keys or scalars, which would sit
+    /// between two pieces of an encoded value and break it).
+    content: bool,
     text: String,
     /// Index into the body strings when this leaf is a redactable body string.
     body: Option<usize>,
@@ -769,7 +772,23 @@ fn scan_bound(leaves: &[Leaf], tail: &str) -> usize {
         .iter()
         .filter(|l| l.join)
         .fold(tail.len(), |acc, l| acc.saturating_add(l.text.len()));
-    fields.saturating_add(joined.saturating_mul(3))
+    let decoded = content_view(leaves, tail).map_or(0, |(c, _)| text_bound(&c, true));
+    fields
+        .saturating_add(joined.saturating_mul(3))
+        .saturating_add(decoded)
+}
+
+/// The decoded cross-field view: the tail and every content leaf (body string values, a text body, attachments) with no separators,
+/// and the byte range of each piece; `None` unless two pieces or more hold text (one piece alone is that piece, already decoded).
+fn content_view(leaves: &[Leaf], tail: &str) -> Option<(String, Vec<(usize, usize)>)> {
+    let mut c = String::from(tail);
+    let mut ranges = vec![(0usize, c.len())];
+    for l in leaves.iter().filter(|l| l.content) {
+        let s = c.len();
+        c.push_str(&l.text);
+        ranges.push((s, c.len()));
+    }
+    (ranges.iter().filter(|(a, b)| b > a).count() >= 2).then_some((c, ranges))
 }
 
 fn scan_all(
@@ -838,6 +857,36 @@ fn scan_all(
                 .any(|(d, a, b)| *d == det && raw.0 < *b && raw.1 > *a);
             if !inside && !overlaps {
                 cross.push((det, view));
+            }
+        }
+    }
+    // the decoded cross-field view: an encoded credential cut across fields, an attachment, or the tail and the body decodes only here.
+    // Only decoded hits whose source runs across two pieces are new: anything inside one piece was judged with that piece.
+    // Only real decodes count (a decoder chain, not the raw token itself: raw runs across pieces are the joined view's work above).
+    if let Some((c, ranges)) = content_view(leaves, tail) {
+        budget.take(c.len())?;
+        let (all, skipped) = decoded_within(&c);
+        if skipped {
+            return Err(Reason::BudgetExceeded);
+        }
+        for d in all.into_iter().filter(|d| !d.chain.is_empty()) {
+            if ranges.iter().any(|(a, b)| d.src.0 >= *a && d.src.1 <= *b) {
+                continue;
+            }
+            budget.take(d.text.len())?;
+            let kind = if d.obfuscated() {
+                ViewKind::Obfuscated
+            } else {
+                ViewKind::Decoded
+            };
+            // as for identity numbers on any rot13 or reversed text: digit groups of an encoded value make card and identity shapes by
+            // chance once rot13 or reversal is applied, so on such a decode only the credential detectors count
+            let shapes = kind == ViewKind::Obfuscated;
+            for h in scan_kind(&d.text, kind, cfg) {
+                let number = matches!(h.det, Det::D4 | Det::D5Id | Det::D5Dob);
+                if h.det != Det::D6 && !(number && shapes) {
+                    cross.push((h.det, ViewKind::Decoded));
+                }
             }
         }
     }
@@ -925,6 +974,7 @@ fn core(
                 for (i, s) in b.strings.iter().enumerate() {
                     leaves.push(Leaf {
                         join: true,
+                        content: true,
                         text: s.clone(),
                         body: Some(i),
                     });
@@ -932,6 +982,7 @@ fn core(
                 for s in b.keys.iter().chain(b.scalars.iter()) {
                     leaves.push(Leaf {
                         join: true,
+                        content: false,
                         text: s.clone(),
                         body: None,
                     });
@@ -950,6 +1001,7 @@ fn core(
     } else {
         leaves.push(Leaf {
             join: true,
+            content: true,
             text: body.to_string(),
             body: Some(0),
         });
@@ -957,6 +1009,7 @@ fn core(
     for (n, v) in &req.headers {
         leaves.push(Leaf {
             join: false,
+            content: false,
             text: format!("{n}: {v}"),
             body: None,
         });
@@ -970,12 +1023,14 @@ fn core(
         }
         leaves.push(Leaf {
             join: true,
+            content: true,
             text: t.to_string(),
             body: None,
         });
     }
     leaves.push(Leaf {
         join: false,
+        content: false,
         text: req.destination.clone(),
         body: None,
     });
@@ -1163,9 +1218,15 @@ fn core(
                 strings[bi] = s.clone();
             }
         }
-        for s in strings.iter().chain(b.keys.iter()).chain(b.scalars.iter()) {
+        for (k, s) in strings
+            .iter()
+            .chain(b.keys.iter())
+            .chain(b.scalars.iter())
+            .enumerate()
+        {
             leaves2.push(Leaf {
                 join: true,
+                content: k < strings.len(),
                 text: s.clone(),
                 body: None,
             });
@@ -1174,6 +1235,7 @@ fn core(
     } else {
         leaves2.push(Leaf {
             join: true,
+            content: true,
             text: redacted_body.clone(),
             body: None,
         });
