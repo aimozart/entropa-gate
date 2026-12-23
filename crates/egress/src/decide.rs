@@ -1188,3 +1188,84 @@ fn core(
 fn _use(_: &str) -> Option<crate::policy::ParsedUrl> {
     parse_url("")
 }
+
+#[cfg(test)]
+mod budget_seam_tests {
+    //! The fail-closed path of the decode budget, which no known input reaches: a tiny token pool or leaf allowance is forced through a
+    //! seam that exists only in this crate's test build, and the request must be blocked with budget_exceeded, recorded with that reason.
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::eval::DEV_KEY;
+    use crate::policy::{sign_dev, template_json, DevHashVerifier};
+    use crate::views::budget_seam;
+
+    struct Keep(RefCell<Vec<EvidenceRequest>>);
+    impl RecordSink for Keep {
+        fn emit(&self, e: &EvidenceRequest) -> Result<(), String> {
+            self.0.borrow_mut().push(e.clone());
+            Ok(())
+        }
+    }
+
+    fn run(body: &str) -> (Decision, Vec<EvidenceRequest>) {
+        let p = Policy::parse(
+            &sign_dev(&template_json("api.model.example"), DEV_KEY),
+            &DevHashVerifier::new(DEV_KEY),
+        )
+        .unwrap();
+        let req = Request {
+            destination: "https://api.model.example/v1/chat".into(),
+            body: body.as_bytes().to_vec(),
+            body_is_json: false,
+            attachments: vec![],
+            headers: vec![],
+        };
+        let conv = Conversation {
+            key: b"seam".to_vec(),
+            tail: String::new(),
+            seen: vec![],
+        };
+        let sink = Keep(RefCell::new(vec![]));
+        let d = decide(&req, &p, Tier::T1, &conv, &sink);
+        (d, sink.0.into_inner())
+    }
+
+    const TEXT: &str =
+        "the river runs past the old mill and under the bridge\nand the second line is here too";
+
+    fn blocked_and_recorded(d: &Decision, recs: &[EvidenceRequest]) {
+        assert_eq!(
+            (d.action(), d.reason()),
+            (Action::Block, Reason::BudgetExceeded)
+        );
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].reason, "budget_exceeded");
+        assert_eq!(recs[0].decision, "deny");
+    }
+
+    #[test]
+    fn bs1_a_leaf_that_runs_out_of_its_allowance_blocks_and_is_recorded() {
+        assert_eq!(
+            run(TEXT).0.action(),
+            Action::Allow,
+            "control: the text is clean"
+        );
+        budget_seam::LEAF_ALLOWANCE.with(|c| c.set(Some(0)));
+        let (d, recs) = run(TEXT);
+        budget_seam::LEAF_ALLOWANCE.with(|c| c.set(None));
+        blocked_and_recorded(&d, &recs);
+    }
+
+    #[test]
+    fn bs2_a_token_pool_that_runs_out_blocks_and_is_recorded() {
+        assert_eq!(
+            run(TEXT).0.action(),
+            Action::Allow,
+            "control: the text is clean"
+        );
+        budget_seam::TOKEN_POOL.with(|c| c.set(Some(0)));
+        let (d, recs) = run(TEXT);
+        budget_seam::TOKEN_POOL.with(|c| c.set(None));
+        blocked_and_recorded(&d, &recs);
+    }
+}

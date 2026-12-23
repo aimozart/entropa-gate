@@ -190,15 +190,12 @@ fn db6_a_disguised_secret_line_after_many_prose_lines_is_blocked() {
 }
 
 #[test]
-fn db7_running_out_of_the_decode_budget_blocks_the_request() {
-    // the input k4 used before: 100 hyphen groups and a second line. The token decoders and the whole-text candidates do not leave room
-    // for the line's hyphen candidates, and a candidate that is not made must not let the request through unseen.
+fn db7_the_old_k4_input_is_allowed_and_nothing_is_left_out() {
+    // the input k4 used before: 100 hyphen groups and a second line. It ran out of the shared budget once; with a pool for the token
+    // decoders and an allowance per leaf it fits, so every candidate is made and the request is allowed. The fail-closed path (a candidate
+    // that does not fit blocks) is tested with a forced tiny budget in the crate's own unit tests (decide.rs, budget_seam_tests).
     let body = format!("{}\nx", "abc-".repeat(100));
-    assert_eq!(
-        decision(&body),
-        (
-            Action::Block,
-            entropa_egress::decide::Reason::BudgetExceeded
-        )
-    );
+    let (_, left_out) = entropa_egress::views::decoded_within(&body);
+    assert!(!left_out, "a candidate was left out");
+    assert_eq!(decision(&body).0, Action::Allow);
 }
