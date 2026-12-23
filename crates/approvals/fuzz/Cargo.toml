@@ -10,11 +10,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 entropa-approvals = { path = ".." }
+entropa-core = { path = "../../core" }
 
 [workspace]
 
 [[bin]]
 name = "event_decode"
 path = "fuzz_targets/event_decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "replay_events"
+path = "fuzz_targets/replay_events.rs"
 test = false
 doc = false

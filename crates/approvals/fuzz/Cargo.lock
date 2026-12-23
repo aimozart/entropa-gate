@@ -146,6 +146,7 @@ name = "entropa-approvals-fuzz"
 version = "0.0.0"
 dependencies = [
  "entropa-approvals",
+ "entropa-core",
  "libfuzzer-sys",
 ]
 

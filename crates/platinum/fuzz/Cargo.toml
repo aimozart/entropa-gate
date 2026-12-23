@@ -1,0 +1,20 @@
+[package]
+name = "entropa-platinum-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+entropa-platinum = { path = ".." }
+
+[workspace]
+
+[[bin]]
+name = "lease_ops"
+path = "fuzz_targets/lease_ops.rs"
+test = false
+doc = false

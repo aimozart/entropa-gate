@@ -1,0 +1,21 @@
+[package]
+name = "entropa-try-http-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+entropa-try-http = { path = ".." }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+
+[workspace]
+
+[[bin]]
+name = "try_request"
+path = "fuzz_targets/try_request.rs"
+test = false
+doc = false
