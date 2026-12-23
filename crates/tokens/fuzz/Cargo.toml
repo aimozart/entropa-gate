@@ -25,3 +25,9 @@ name = "token_verify"
 path = "fuzz_targets/token_verify.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "c_chain"
+path = "fuzz_targets/c_chain.rs"
+test = false
+doc = false
