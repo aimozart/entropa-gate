@@ -8,11 +8,53 @@
 //! server isn't reachable (anywhere off Cloud Run/GCE), every call fails soft.
 
 pub(crate) fn project() -> Option<String> {
+    #[cfg(test)]
+    if let Some(p) = test_firestore::get(|f| f.project.clone()) {
+        return Some(p);
+    }
     std::env::var("GCP_PROJECT").ok()
 }
 
+/// The root of the Firestore REST API (`.../v1`).
+pub(crate) fn api_root() -> String {
+    #[cfg(test)]
+    if let Some(b) = test_firestore::get(|f| f.base.clone()) {
+        return format!("{b}/v1");
+    }
+    "https://firestore.googleapis.com/v1".to_string()
+}
+
 pub(crate) fn base_url(project: &str) -> String {
-    format!("https://firestore.googleapis.com/v1/projects/{project}/databases/(default)/documents")
+    format!(
+        "{}/projects/{project}/databases/(default)/documents",
+        api_root()
+    )
+}
+
+/// Test builds only: route this thread's Firestore calls to a loopback fake, with a fixed fake token (never a real one).
+/// Not compiled outside `cargo test`, so no shipped build can be pointed elsewhere.
+#[cfg(test)]
+pub(crate) mod test_firestore {
+    use std::cell::RefCell;
+
+    pub(crate) struct Fake {
+        pub(crate) base: String,
+        pub(crate) project: String,
+        /// Whether a token can be had (false: every token request fails).
+        pub(crate) token: bool,
+    }
+
+    thread_local! {
+        static FAKE: RefCell<Option<Fake>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set(f: Option<Fake>) {
+        FAKE.with(|c| *c.borrow_mut() = f);
+    }
+
+    pub(crate) fn get<T>(g: impl FnOnce(&Fake) -> T) -> Option<T> {
+        FAKE.with(|c| c.borrow().as_ref().map(g))
+    }
 }
 
 /// Whether a cached token is still safe to reuse. `margin_secs` gives up a token
@@ -59,6 +101,10 @@ const METADATA_TOKEN_URL: &str =
 /// test, alongside the fresh-client issue above). ADC tokens are valid for a full
 /// hour; caching with a safety margin removes almost all of that cost for free.
 pub(crate) async fn access_token(client: &reqwest::Client) -> Option<String> {
+    #[cfg(test)]
+    if let Some(ok) = test_firestore::get(|f| f.token) {
+        return ok.then(|| "test-token".to_string());
+    }
     let cache = TOKEN_CACHE.get_or_init(|| std::sync::Mutex::new(None));
     {
         let guard = cache.lock().unwrap();

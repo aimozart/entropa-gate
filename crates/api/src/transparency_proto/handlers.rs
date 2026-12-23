@@ -56,13 +56,34 @@ async fn submit_tx(
             .into_response();
     }
 
+    // an optional Idempotency-Key: a repeat with the same key is not recorded again and is answered with the first index
+    let id = match headers.get("idempotency-key") {
+        None => None,
+        Some(v) => match v.to_str() {
+            Ok(k)
+                if (1..=200).contains(&k.len()) && k.bytes().all(|b| (0x20..0x7f).contains(&b)) =>
+            {
+                Some(format!("h:{k}"))
+            }
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "Idempotency-Key must be 1 to 200 printable ASCII characters",
+                )
+                    .into_response()
+            }
+        },
+    };
     let record = match encode_record(&req.payload, req.label.as_deref()) {
         Ok(record) => record,
         Err(e) => return (StatusCode::PAYLOAD_TOO_LARGE, e.to_string()).into_response(),
     };
-    match state.ingest(&partner, &record).await {
+    match state.ingest_once(&partner, &record, id.as_deref()).await {
         Ok(index) => Json(serde_json::json!({ "index": index })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(r @ super::state::Refused::Busy) => {
+            (StatusCode::SERVICE_UNAVAILABLE, r.text()).into_response()
+        }
+        Err(r) => (StatusCode::INTERNAL_SERVER_ERROR, r.text()).into_response(),
     }
 }
 
@@ -334,6 +355,7 @@ fn not_found(index: usize) -> axum::response::Response {
 /// Build the router — genuinely new endpoints for the new architecture, not a shim
 /// preserving old `proposer_id`/`beacon` fields that don't mean anything here.
 pub fn router(state: ProtoState) -> Router {
+    // these reads need no key or session: anyone who names a partner's slug reads its records, times and count
     let public_read = Router::new()
         .route("/api/tx", post(submit_tx))
         .route("/api/receipt/{partner}/{index}", get(get_receipt))
@@ -397,8 +419,6 @@ pub fn router(state: ProtoState) -> Router {
         // The private customer dashboard: passwordless email-code login and
         // authenticated self-service (account status, key regeneration, contact).
         .merge(crate::dashboard::router())
-        // The public contact form (entropa.space/contact) -- real server-side send
-        // via the same gmail.rs domain-wide-delegation path, not a client-side
-        // mailto: link. No auth: prospects haven't signed up yet.
-        .merge(crate::contact::router())
+    // No public contact form here: it lives only in its own service, which limits what each client and all clients
+    // together can send.
 }
