@@ -49,7 +49,7 @@ fn k3_the_line_cap_is_4096_characters_and_does_not_apply_to_the_whole_text_for_r
 fn k4_no_hyphen_candidate_is_made_from_a_leaf_longer_than_the_cap() {
     let long = format!("{}\nx", "abc-".repeat(1100)); // 4,400 characters, regular hyphens at g=3
     assert_eq!(chain_count(&long, "hyphen"), 0);
-    let short = format!("{}\nx", "abc-".repeat(100));
+    let short = format!("{}\nx", "abc-".repeat(50));
     assert!(chain_count(&short, "hyphen") >= 1);
 }
 
