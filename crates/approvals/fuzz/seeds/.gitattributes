@@ -1,0 +1,2 @@
+# fuzz seeds are raw inputs: keep their exact bytes (HTTP seeds need CR LF)
+* -text
