@@ -906,7 +906,10 @@ mod dir_sync_tests {
     static SEQ: AtomicU32 = AtomicU32::new(0);
     fn dir(tag: &str) -> PathBuf {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        std::env::temp_dir().join(format!("dir-sync-{tag}-{}-{n}", std::process::id()))
+        // under the build's target directory: the ledger sources never read the environment (static check n1)
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ledger-unit-tmp")
+            .join(format!("dir-sync-{tag}-{}-{n}", std::process::id()))
     }
     fn key() -> Probe {
         Probe::from_signing_key_hex(&hex::encode([4u8; 32])).unwrap()
