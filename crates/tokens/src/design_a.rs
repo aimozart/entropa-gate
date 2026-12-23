@@ -103,8 +103,13 @@ fn signature_ok(t: &ParsedA, trust: &Trust) -> Result<(), Deny> {
 }
 
 /// The issuer re-issues a narrower token: `child` must not exceed the parent on any field; its `parent` is set to the parent's id.
+/// The parent must be a root: a token that is itself narrowed is not narrowed again (one level only).
 pub fn narrow_a(issuer: &Probe, parent: &[u8], child: &Claims) -> Result<Vec<u8>, IssueError> {
     let p = parse_a(parent).map_err(|_| IssueError::Parse)?;
+    // one level only: the verifier checks a child against its parent and never further, so a narrowed token is not narrowed again
+    if p.claims.parent.is_some() {
+        return Err(IssueError::Widened("parent"));
+    }
     let mut c = child.clone();
     c.parent = Some(p.claims.token_id.clone());
     check_narrower(&p.claims, &c).map_err(IssueError::Widened)?;
@@ -158,6 +163,10 @@ fn verify_a_with(
                 return Err(Deny::ParentMismatch);
             }
             signature_ok(&parsed_parent, trust)?;
+            // one level only: a parent that names a parent of its own cannot have that ancestor (or its revocation) checked here
+            if parsed_parent.claims.parent.is_some() {
+                return Err(Deny::ParentMissing);
+            }
             check_narrower(&parsed_parent.claims, &t.claims).map_err(|_| Deny::Widened)?;
         }
         (None, Some(_)) => return Err(Deny::ParentMismatch),
