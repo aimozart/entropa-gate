@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use crate::persistence::{access_token, base_url, project};
+use crate::persistence::{access_token, api_root, base_url, project};
 
 /// Each customer gets their own private Merkle tree -- one customer's usage is never
 /// intermingled with another's, in storage or in the tree math itself. The owner's
@@ -55,38 +55,79 @@ pub async fn save_record(
     record: &[u8],
     submitted_at: u64,
 ) -> bool {
+    save_record_at(epoch, partner, index, record, submitted_at).await == Saved::Yes
+}
+
+/// What became of a record save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    /// Stored at its index (or already stored there by an earlier attempt of this same save).
+    Yes,
+    /// A submission with the same id was already stored, at this index: nothing was written.
+    Seen(usize),
+    /// A different record is already stored at that index: nothing was written.
+    Taken,
+    /// It could not be stored.
+    Failed,
+}
+
+/// [`save_record`], telling a taken index apart from a failure.
+pub async fn save_record_at(
+    epoch: &str,
+    partner: &str,
+    index: usize,
+    record: &[u8],
+    submitted_at: u64,
+) -> Saved {
     let Some(project) = project() else {
-        return false;
+        return Saved::Failed;
     };
     let Some(path) = partner_records_path(&project, epoch, partner) else {
-        return false;
+        return Saved::Failed;
     };
     let client = reqwest::Client::new();
 
     const MAX_ATTEMPTS: u32 = 3;
+    let record_hex = hex::encode(record);
     for attempt in 1..=MAX_ATTEMPTS {
         let Some(token) = access_token(&client).await else {
             continue;
         };
-        let url = format!("{path}/{index}");
+        let doc_url = format!("{path}/{index}");
         let body = serde_json::json!({
             "fields": {
                 "index": { "integerValue": index.to_string() },
-                "record_hex": { "stringValue": hex::encode(record) },
+                "record_hex": { "stringValue": record_hex },
                 "submitted_at": { "integerValue": submitted_at.to_string() },
             }
         });
+        // create only: a record already stored at this index is never replaced
         match client
-            .patch(&url)
-            .bearer_auth(token)
+            .patch(format!("{doc_url}?currentDocument.exists=false"))
+            .bearer_auth(&token)
             .header("Content-Type", "application/json")
             .json(&body)
             .timeout(std::time::Duration::from_secs(10))
             .send()
             .await
         {
-            Ok(resp) if resp.status().is_success() => return true,
+            Ok(resp) if resp.status().is_success() => return Saved::Yes,
             Ok(resp) => {
+                // the write was refused: when the index already holds a record, it is ours (an earlier attempt landed and
+                // its answer was lost) or another one, which this append must never replace
+                match stored_at(&client, &token, &doc_url).await {
+                    Some(Some((hex, ts))) if hex == record_hex && ts == submitted_at => {
+                        return Saved::Yes
+                    }
+                    Some(Some(_)) => {
+                        eprintln!(
+                            "transparency_persistence: a different record is already stored at index {index}; \
+                             this append is refused and nothing is overwritten"
+                        );
+                        return Saved::Taken;
+                    }
+                    _ => {}
+                }
                 if attempt == MAX_ATTEMPTS {
                     eprintln!(
                         "transparency_persistence: save failed for record {index}: HTTP {} \
@@ -105,7 +146,188 @@ pub async fn save_record(
             }
         }
     }
-    false
+    Saved::Failed
+}
+
+/// How long a submission id is kept to recognise a repeat: seven days, the longest Pub/Sub keeps an unacknowledged
+/// message. Each id's document carries `expire_at` for a Firestore time-to-live policy on the `ids` collection group.
+pub const ID_RETENTION_SECS: u64 = 7 * 86_400;
+
+/// The document name of a submission id within its partner's `ids` collection: the SHA-256 of the id in hex, so any id
+/// makes a plain path segment.
+pub fn id_doc_name(id: &str) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(id.as_bytes()))
+}
+
+/// `secs` since the Unix epoch as an RFC 3339 UTC time (`YYYY-MM-DDTHH:MM:SSZ`), for a Firestore timestamp value.
+pub fn rfc3339_utc(secs: u64) -> String {
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    // civil date from days since 1970-01-01 (Howard Hinnant's algorithm)
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
+}
+
+/// Save a record that carries a submission id: the record and the id's document are created in one atomic commit, each only
+/// if absent, so a repeat of the submission (a redelivery, a retried post, another instance) is never stored twice.
+/// `Seen(i)` when the id was already stored (at index `i`); otherwise as [`save_record_at`].
+pub async fn save_record_once(
+    epoch: &str,
+    partner: &str,
+    index: usize,
+    record: &[u8],
+    submitted_at: u64,
+    id: &str,
+) -> Saved {
+    let Some(project) = project() else {
+        return Saved::Failed;
+    };
+    let Some(records) = partner_records_path(&project, epoch, partner) else {
+        return Saved::Failed;
+    };
+    let ids = format!("{}/ids", records.trim_end_matches("/records"));
+    let id_url = format!("{ids}/{}", id_doc_name(id));
+    let record_url = format!("{records}/{index}");
+    let name = |url: &str| {
+        url.trim_start_matches(&format!("{}/", api_root()))
+            .to_string()
+    };
+    let body = serde_json::json!({
+        "writes": [
+            {
+                "update": {
+                    "name": name(&record_url),
+                    "fields": {
+                        "index": { "integerValue": index.to_string() },
+                        "record_hex": { "stringValue": hex::encode(record) },
+                        "submitted_at": { "integerValue": submitted_at.to_string() },
+                    }
+                },
+                "currentDocument": { "exists": false }
+            },
+            {
+                "update": {
+                    "name": name(&id_url),
+                    "fields": {
+                        "index": { "integerValue": index.to_string() },
+                        "expire_at": {
+                            "timestampValue": rfc3339_utc(submitted_at.saturating_add(ID_RETENTION_SECS))
+                        },
+                    }
+                },
+                "currentDocument": { "exists": false }
+            }
+        ]
+    });
+    let commit_url = format!(
+        "{}/projects/{project}/databases/(default)/documents:commit",
+        api_root()
+    );
+    let client = reqwest::Client::new();
+    const MAX_ATTEMPTS: u32 = 3;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let Some(token) = access_token(&client).await else {
+            continue;
+        };
+        let answer = client
+            .post(&commit_url)
+            .bearer_auth(&token)
+            .json(&body)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await;
+        if answer.as_ref().is_ok_and(|r| r.status().is_success()) {
+            return Saved::Yes;
+        }
+        // refused or unanswered: the id may be stored already (by an earlier attempt whose answer was lost, or by another
+        // writer), or the index taken by a different record
+        if let Some(Some(i)) = id_index_at(&client, &token, &id_url).await {
+            return Saved::Seen(i);
+        }
+        if let Some(Some(_)) = stored_at(&client, &token, &record_url).await {
+            return Saved::Taken;
+        }
+        if attempt == MAX_ATTEMPTS {
+            eprintln!(
+                "transparency_persistence: save failed for record {index} after {MAX_ATTEMPTS} attempts"
+            );
+        }
+    }
+    Saved::Failed
+}
+
+/// The index stored in the submission id document at `url`: `Some(None)` when there is none, `None` when it cannot be read.
+async fn id_index_at(client: &reqwest::Client, token: &str, url: &str) -> Option<Option<usize>> {
+    let resp = client
+        .get(url)
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Some(None);
+    }
+    if !resp.status().is_success() {
+        return None;
+    }
+    let doc: Value = resp.json().await.ok()?;
+    doc.get("fields")?
+        .get("index")?
+        .get("integerValue")?
+        .as_str()?
+        .parse()
+        .ok()
+        .map(Some)
+}
+
+/// The record stored at `doc_url` as (hex, time): `Some(None)` when there is none, `None` when it cannot be read.
+async fn stored_at(
+    client: &reqwest::Client,
+    token: &str,
+    doc_url: &str,
+) -> Option<Option<(String, u64)>> {
+    let resp = client
+        .get(doc_url)
+        .bearer_auth(token)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Some(None);
+    }
+    if !resp.status().is_success() {
+        return None;
+    }
+    let doc: Value = resp.json().await.ok()?;
+    let f = doc.get("fields")?;
+    let hex = f
+        .get("record_hex")?
+        .get("stringValue")?
+        .as_str()?
+        .to_string();
+    let ts = f
+        .get("submitted_at")
+        .and_then(|v| v.get("integerValue"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some(Some((hex, ts)))
 }
 
 /// A visible marker for a position whose real content was permanently lost
@@ -155,17 +377,18 @@ fn pad_gaps_with_tombstones(mut records: Vec<(usize, Vec<u8>, u64)>) -> Vec<(Vec
 /// sequence (a record that failed to persist and was never retried) is padded
 /// with a visible tombstone rather than silently shifting every later record's
 /// position -- see `pad_gaps_with_tombstones`. See this module's own doc
-/// comment for the honest O(n) limitation.
-pub async fn load_all_records(epoch: &str, partner: &str) -> Vec<(Vec<u8>, u64)> {
+/// comment for the honest O(n) limitation. Err when anything cannot be read (no token, a failed or non-success page, an
+/// answer that is not a document list, a stored record that does not read): a partial tree is never returned.
+pub async fn load_all_records(epoch: &str, partner: &str) -> Result<Vec<(Vec<u8>, u64)>, String> {
     let Some(project) = project() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(path) = partner_records_path(&project, epoch, partner) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let client = reqwest::Client::new();
     let Some(token) = access_token(&client).await else {
-        return Vec::new();
+        return Err("no token to read the stored records".to_string());
     };
 
     let mut records = Vec::new();
@@ -190,33 +413,30 @@ pub async fn load_all_records(epoch: &str, partner: &str) -> Vec<(Vec<u8>, u64)>
             .await
         {
             Ok(resp) => resp,
-            Err(e) => {
-                eprintln!("transparency_persistence: load_all_records request failed: {e}");
-                break;
-            }
+            // a partial read is never taken as the whole tree: the next record would be saved over a stored one
+            Err(e) => return Err(format!("a page of stored records could not be read: {e}")),
         };
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            eprintln!(
-                "transparency_persistence: load_all_records got HTTP {status}: {body} -- \
-                 resuming with whatever was successfully loaded before this page, not silently \
-                 as a clean empty log"
-            );
-            break;
+            return Err(format!(
+                "a page of stored records could not be read: HTTP {}",
+                resp.status()
+            ));
         }
-        let value = match resp.json::<Value>().await {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("transparency_persistence: load_all_records bad JSON: {e}");
-                break;
-            }
-        };
-        if let Some(docs) = value.get("documents").and_then(|d| d.as_array()) {
+        let value = resp
+            .json::<Value>()
+            .await
+            .map_err(|e| format!("a page of stored records is not JSON: {e}"))?;
+        if value.get("error").is_some() {
+            return Err("a page of stored records is an error answer".to_string());
+        }
+        if let Some(docs) = value.get("documents") {
+            let docs = docs
+                .as_array()
+                .ok_or("a page of stored records is not a document list")?;
             for doc in docs {
-                if let Some(triple) = record_from_fields(doc) {
-                    records.push(triple);
-                }
+                let triple = record_from_fields(doc)
+                    .ok_or("a stored record does not read (index, content)")?;
+                records.push(triple);
             }
         }
         page_token = value
@@ -227,7 +447,7 @@ pub async fn load_all_records(epoch: &str, partner: &str) -> Vec<(Vec<u8>, u64)>
             break;
         }
     }
-    pad_gaps_with_tombstones(records)
+    Ok(pad_gaps_with_tombstones(records))
 }
 
 /// Deletes every persisted record in one partner's private tree -- the real,
@@ -243,9 +463,17 @@ pub async fn delete_all_records(epoch: &str, partner: &str) -> bool {
     let Some(project) = project() else {
         return false;
     };
-    let Some(path) = partner_records_path(&project, epoch, partner) else {
+    let Some(records) = partner_records_path(&project, epoch, partner) else {
         return false;
     };
+    // the partner's submission ids go with its records
+    let ids = format!("{}/ids", records.trim_end_matches("/records"));
+    let records_ok = delete_collection(&records).await;
+    records_ok && delete_collection(&ids).await
+}
+
+/// Delete every document (that has an `index`) in the collection at `path`; false if any could not be listed or deleted.
+async fn delete_collection(path: &str) -> bool {
     let client = reqwest::Client::new();
     let mut all_ok = true;
     let mut page_token: Option<String> = None;
@@ -277,7 +505,7 @@ pub async fn delete_all_records(epoch: &str, partner: &str) -> bool {
                 let Some(name) = doc.get("name").and_then(|n| n.as_str()) else {
                     continue;
                 };
-                let delete_url = format!("https://firestore.googleapis.com/v1/{name}");
+                let delete_url = format!("{}/{name}", api_root());
                 let deleted = client
                     .delete(&delete_url)
                     .bearer_auth(&token)
@@ -484,5 +712,25 @@ mod tests {
             }
         });
         assert_eq!(record_from_fields(&doc), None);
+    }
+}
+
+#[cfg(test)]
+mod id_doc_tests {
+    use super::{id_doc_name, rfc3339_utc};
+
+    #[test]
+    fn times_are_written_as_rfc3339_utc() {
+        assert_eq!(rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339_utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339_utc(1_798_761_599), "2026-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn an_id_becomes_a_plain_path_segment() {
+        let n = id_doc_name("h:../../partners/x?y#z");
+        assert_eq!(n.len(), 64);
+        assert!(n.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(id_doc_name("q:1"), id_doc_name("h:1"));
     }
 }
