@@ -38,6 +38,7 @@ aws = ["dep:entropa-kms", "dep:aws-sdk-s3", "dep:aws-config"]
 
 [dev-dependencies]
 entropa-core = { path = "../core", version = "0.2.0" }
+proptest = "1"
 
 [lints]
 workspace = true

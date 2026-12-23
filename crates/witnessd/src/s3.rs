@@ -72,24 +72,47 @@ fn is_precondition<E: ProvideErrorMetadata, R>(e: &SdkError<E, R>) -> bool {
     )
 }
 
-fn parse(text: &str) -> Result<State, StoreError> {
-    let mut it = text.split_whitespace();
-    let size: usize = it
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| fail("corrupt state"))?;
-    let raw = hex::decode(it.next().ok_or_else(|| fail("corrupt state"))?)
-        .map_err(|_| fail("corrupt state"))?;
-    if raw.len() != 32 {
-        return Err(fail("corrupt state"));
+impl S3StateStore {
+    fn put(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+        log_timestamp: Option<u64>,
+    ) -> Result<(), StoreError> {
+        check_id(log_id)?;
+        let mut req = self
+            .client
+            .put_object()
+            .bucket(&self.cfg.bucket)
+            .key(self.key(log_id))
+            .body(ByteStream::from(
+                crate::state_text(new, log_timestamp).into_bytes(),
+            ));
+        req = match expected {
+            Some(tag) => req.if_match(tag),
+            None => req.if_none_match("*"),
+        };
+        match self.rt.block_on(req.send()) {
+            Ok(_) => Ok(()),
+            Err(e) if is_precondition(&e) => Err(StoreError::Conflict),
+            Err(_) => Err(fail("cannot write the state")),
+        }
     }
-    let mut root = [0u8; 32];
-    root.copy_from_slice(&raw);
-    Ok(State { size, root })
 }
 
 impl StateStore for S3StateStore {
+    fn stores_time(&self) -> bool {
+        true
+    }
     fn get(&self, log_id: &str) -> Result<Option<(State, String)>, StoreError> {
+        Ok(self.get_with_time(log_id)?.map(|(s, _, v)| (s, v)))
+    }
+
+    fn get_with_time(
+        &self,
+        log_id: &str,
+    ) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
         check_id(log_id)?;
         let out = self.rt.block_on(
             self.client
@@ -110,7 +133,8 @@ impl StateStore for S3StateStore {
                     .map_err(|_| fail("cannot read the state"))?
                     .into_bytes();
                 let text = String::from_utf8(bytes.to_vec()).map_err(|_| fail("corrupt state"))?;
-                Ok(Some((parse(&text)?, etag)))
+                let (state, ts) = crate::parse_state(&text)?;
+                Ok(Some((state, ts, etag)))
             }
             Err(e) if matches!(e.code(), Some("NoSuchKey" | "NotFound")) => Ok(None),
             Err(_) => Err(fail("cannot read the state")),
@@ -123,24 +147,17 @@ impl StateStore for S3StateStore {
         expected: Option<&str>,
         new: &State,
     ) -> Result<(), StoreError> {
-        check_id(log_id)?;
-        let mut req = self
-            .client
-            .put_object()
-            .bucket(&self.cfg.bucket)
-            .key(self.key(log_id))
-            .body(ByteStream::from(
-                format!("{} {}\n", new.size, hex::encode(new.root)).into_bytes(),
-            ));
-        req = match expected {
-            Some(tag) => req.if_match(tag),
-            None => req.if_none_match("*"),
-        };
-        match self.rt.block_on(req.send()) {
-            Ok(_) => Ok(()),
-            Err(e) if is_precondition(&e) => Err(StoreError::Conflict),
-            Err(_) => Err(fail("cannot write the state")),
-        }
+        self.put(log_id, expected, new, None)
+    }
+
+    fn compare_and_swap_with_time(
+        &self,
+        log_id: &str,
+        expected: Option<&str>,
+        new: &State,
+        log_timestamp: u64,
+    ) -> Result<(), StoreError> {
+        self.put(log_id, expected, new, Some(log_timestamp))
     }
 
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
