@@ -151,22 +151,40 @@ fn tokens(s: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// At least 90 percent of the bytes are printable ASCII, a tab or line break, or part of a valid UTF-8 character outside ASCII. A byte of
-/// 0x80 or more that is not part of valid UTF-8 is not printable: such a decode is garbage, and it would cost three bytes of the budget
-/// per byte once it is turned into text.
-fn printable(b: &[u8]) -> bool {
+/// A decode of valid UTF-8 text keeps every character; in a decode with high bytes that are not UTF-8, only the runs of valid text of
+/// this many bytes or more are kept (a credential split off by such bytes is kept, the scattered characters of a garbage decode are not).
+const MIN_RUN: usize = 8;
+
+/// The text of a decode, or `None`. At least 90 percent of the bytes must be printable ASCII, a tab or a line break, or 0x80 and above.
+/// When those high bytes are also valid UTF-8 at the same 90 percent, the whole decode is the text. Otherwise the text is its runs of
+/// valid UTF-8 of at least [`MIN_RUN`] bytes joined by one ASCII space, and `None` when it has no such run: the text is never longer
+/// than the decode, a long harmless token's garbage decode makes nothing, and bytes that are not UTF-8 cannot hide the text near them.
+fn decoded_text(b: &[u8]) -> Option<String> {
     if b.is_empty() {
-        return false;
+        return None;
     }
-    let mut ok = 0usize;
+    let printable = |c: u8| matches!(c, 0x20..=0x7e | b'\n' | b'\t' | b'\r');
+    let any_high = b.iter().filter(|c| printable(**c) || **c >= 0x80).count();
+    if any_high * 10 < b.len() * 9 {
+        return None;
+    }
+    let mut utf8 = 0usize;
     for chunk in b.utf8_chunks() {
-        ok += chunk
+        utf8 += chunk
             .valid()
             .bytes()
-            .filter(|c| matches!(*c, 0x20..=0x7e | b'\n' | b'\t' | b'\r') || *c >= 0x80)
+            .filter(|c| printable(*c) || *c >= 0x80)
             .count();
     }
-    ok * 10 >= b.len() * 9
+    if utf8 * 10 >= b.len() * 9 {
+        return Some(String::from_utf8_lossy(b).into_owned());
+    }
+    let runs: Vec<&str> = b
+        .utf8_chunks()
+        .map(|c| c.valid())
+        .filter(|v| v.len() >= MIN_RUN)
+        .collect();
+    (!runs.is_empty()).then(|| runs.join(" "))
 }
 
 fn b64_decode(t: &str) -> Option<Vec<u8>> {
@@ -349,10 +367,9 @@ fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
         // each leaf has its own allowance, so no leaf (and no token decoder) can use up another's
         let mut allowance = allowance_for(leaf.len());
         for (chain, bytes, obfuscated) in cands {
-            if !printable(&bytes) {
+            let Some(text) = decoded_text(&bytes) else {
                 continue;
-            }
-            let text = String::from_utf8_lossy(&bytes).into_owned();
+            };
             if text.len() > allowance {
                 skipped = true;
                 continue;
@@ -658,10 +675,9 @@ pub fn decoded_within(raw: &str) -> (Vec<Decoded>, bool) {
                 let simple: &[Dec] = if depth == 0 { SIMPLE } else { &[] };
                 for (name, f) in STRUCTURAL.iter().chain(simple.iter()) {
                     if let Some(bytes) = f(tok) {
-                        if !printable(&bytes) {
+                        let Some(text) = decoded_text(&bytes) else {
                             continue;
-                        }
-                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        };
                         if text.len() > budget {
                             skipped = true;
                             continue;
