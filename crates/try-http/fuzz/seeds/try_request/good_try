@@ -1,0 +1,8 @@
+POST /try HTTP/1.1
+Host: t
+Content-Type: application/json
+Origin: https://try.example.test
+Content-Length: 61
+Connection: close
+
+{"text":"Please summarise the retention clause.","tier":"T1"}
