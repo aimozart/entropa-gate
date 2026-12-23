@@ -136,14 +136,21 @@ fn tokens(s: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// At least 90 percent of the bytes are printable ASCII, a tab or line break, or part of a valid UTF-8 character outside ASCII. A byte of
+/// 0x80 or more that is not part of valid UTF-8 is not printable: such a decode is garbage, and it would cost three bytes of the budget
+/// per byte once it is turned into text.
 fn printable(b: &[u8]) -> bool {
     if b.is_empty() {
         return false;
     }
-    let ok = b
-        .iter()
-        .filter(|c| matches!(**c, 0x20..=0x7e | b'\n' | b'\t' | b'\r') || **c >= 0x80)
-        .count();
+    let mut ok = 0usize;
+    for chunk in b.utf8_chunks() {
+        ok += chunk
+            .valid()
+            .bytes()
+            .filter(|c| matches!(*c, 0x20..=0x7e | b'\n' | b'\t' | b'\r') || *c >= 0x80)
+            .count();
+    }
     ok * 10 >= b.len() * 9
 }
 
@@ -309,7 +316,7 @@ fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
         // a multi-line whole text gets rot13 and reverse only: its lines are leaves of their own and carry the hyphen candidates
         let cands = leaf_expansions(leaf, !((a, b) == (0, raw.len()) && leaf.contains('\n')));
         // each leaf has its own allowance, so no leaf (and no token decoder) can use up another's
-        let mut allowance = leaf_allowance(leaf.len());
+        let mut allowance = allowance_for(leaf.len());
         for (chain, bytes) in cands {
             if !printable(&bytes) {
                 continue;
@@ -333,6 +340,27 @@ fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
 /// The bytes of candidates one leaf of `len` bytes may make: 24 times its length (a leaf makes at most 24 candidates, none longer than it).
 pub const fn leaf_allowance(len: usize) -> usize {
     len.saturating_mul(24)
+}
+
+/// The pool of the token-wise decoders for a text of `len` bytes: four times its length plus 1,024.
+const fn token_pool(len: usize) -> usize {
+    len.saturating_mul(4).saturating_add(1024)
+}
+
+fn pool_for(len: usize) -> usize {
+    #[cfg(test)]
+    if let Some(v) = budget_seam::TOKEN_POOL.with(std::cell::Cell::get) {
+        return v;
+    }
+    token_pool(len)
+}
+
+fn allowance_for(len: usize) -> usize {
+    #[cfg(test)]
+    if let Some(v) = budget_seam::LEAF_ALLOWANCE.with(std::cell::Cell::get) {
+        return v;
+    }
+    leaf_allowance(len)
 }
 
 /// Longest leaf on which compounds of two operators are tried.
@@ -565,7 +593,7 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
 /// blocks on it: a candidate that is not made must not let a text through unseen).
 pub fn decoded_within(raw: &str) -> (Vec<Decoded>, bool) {
     let mut skipped = false;
-    let mut budget = raw.len().saturating_mul(4).saturating_add(1024);
+    let mut budget = pool_for(raw.len());
     let mut out: Vec<Decoded> = Vec::new();
     let mut level: Vec<Decoded> = tokens(raw)
         .into_iter()
@@ -619,4 +647,16 @@ pub fn decoded_within(raw: &str) -> (Vec<Decoded>, bool) {
         skipped = true;
     }
     (out, skipped)
+}
+
+/// Test build only: a tiny token pool or leaf allowance can be forced, so the fail-closed path (which no known input reaches) is tested.
+#[cfg(test)]
+pub(crate) mod budget_seam {
+    use std::cell::Cell;
+    thread_local! {
+        /// Forces the token pool when set.
+        pub(crate) static TOKEN_POOL: Cell<Option<usize>> = const { Cell::new(None) };
+        /// Forces every leaf allowance when set.
+        pub(crate) static LEAF_ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
+    }
 }
