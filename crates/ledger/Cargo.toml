@@ -26,6 +26,9 @@ signing = ["entropa-core/signing", "entropa-approvals/signing", "entropa-policy/
 engine = ["entropa-policy/engine"]
 # crash tests only: abort at named points of the write path; never on by default or through another crate, refused in release builds
 faults = []
+# tests only: records directory and data syncs (and can fail the next directory sync) so tests can check durability without a
+# power-loss rig; enabled only from the [dev-dependencies] of tiers, platinum and gate, refused in release builds
+sync-seam = []
 
 [lints]
 workspace = true

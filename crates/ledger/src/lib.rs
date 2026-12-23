@@ -15,6 +15,10 @@ mod evidence;
 compile_error!(
     "the faults feature is for crash tests only and cannot be built without debug assertions"
 );
+#[cfg(all(feature = "sync-seam", not(debug_assertions)))]
+compile_error!(
+    "the sync-seam feature is for tests only and cannot be built without debug assertions"
+);
 /// Test-only fault points (the `faults` feature).
 #[cfg(feature = "faults")]
 pub mod faults;
