@@ -199,3 +199,134 @@ fn vp4_bytes_that_are_not_utf8_never_hide_an_encoded_credential() {
         )
         .unwrap();
 }
+
+fn rot13(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'a'..='z' => (((c as u8 - b'a') + 13) % 26 + b'a') as char,
+            'A'..='Z' => (((c as u8 - b'A') + 13) % 26 + b'A') as char,
+            _ => c,
+        })
+        .collect()
+}
+
+/// `enc` cut at the given points (made distinct and inside the text) into non-empty pieces.
+fn cut_at(enc: &str, mut at: Vec<usize>) -> Vec<String> {
+    at.iter_mut().for_each(|p| *p = 1 + *p % (enc.len() - 1));
+    at.sort_unstable();
+    at.dedup();
+    let mut out = Vec::new();
+    let mut s = 0;
+    for p in at.into_iter().chain([enc.len()]) {
+        out.push(enc[s..p].to_string());
+        s = p;
+    }
+    out
+}
+
+/// The pieces placed by `mode`: 0 all in JSON string fields; 1 the first in the conversation tail, the rest in JSON fields; 2 all but
+/// the last in the tail, the last as a text body.
+fn placed(pieces: &[String], mode: usize) -> (Conversation, entropa_egress::decide::Request) {
+    let fields = |p: &[String]| {
+        let o: serde_json::Map<String, serde_json::Value> = p
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (format!("f{i}"), serde_json::Value::String(s.clone())))
+            .collect();
+        json_req(&serde_json::Value::Object(o).to_string())
+    };
+    match mode {
+        0 => (conv(), fields(pieces)),
+        1 => (
+            Conversation {
+                tail: pieces[0].clone(),
+                ..conv()
+            },
+            fields(&pieces[1..]),
+        ),
+        _ => (
+            Conversation {
+                tail: pieces[..pieces.len() - 1].concat(),
+                ..conv()
+            },
+            text_req(&pieces[pieces.len() - 1]),
+        ),
+    }
+}
+use entropa_egress::decide::Conversation;
+
+fn encode(s: &str, how: usize) -> String {
+    match how {
+        0 => base64::engine::general_purpose::STANDARD.encode(s),
+        1 => s.bytes().map(|b| format!("{b:02x}")).collect(),
+        _ => rot13(s),
+    }
+}
+
+#[test]
+fn vp5_an_encoded_credential_cut_into_2_to_5_pieces_across_fields_tail_and_body_is_blocked() {
+    let creds = [
+        "password=Q7vX2kLp9RtZ4mWn8sYb",
+        "api_key: Q7vX2kLp9RtZ4mWn8sYbXc",
+        "secret_key=Hq4Zp8LmW2xR7tK9vB3n",
+    ];
+    runner(0x7635, cases() / 10)
+        .run(
+            &(
+                0usize..3,
+                0usize..3,
+                prop::collection::vec(any::<usize>(), 1..=4),
+                0usize..3,
+            ),
+            |(c, how, at, mode)| {
+                let pieces = cut_at(&encode(creds[c], how), at);
+                let (cv, r) = placed(&pieces, mode);
+                let a = decide(&r, &policy(), Tier::T1, &cv, &Mem::new()).action();
+                prop_assert_eq!(
+                    a,
+                    Action::Block,
+                    "{} how={} mode={} pieces={:?}",
+                    creds[c],
+                    how,
+                    mode,
+                    pieces
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn vp5b_clean_text_cut_and_placed_the_same_ways_is_allowed() {
+    let words = [
+        "the", "river", "runs", "past", "old", "mill", "and", "under", "bridge", "near", "town",
+        "every", "morning",
+    ];
+    runner(0x7636, cases() / 10)
+        .run(
+            &(
+                prop::collection::vec(0usize..13, 4..16),
+                0usize..3,
+                prop::collection::vec(any::<usize>(), 1..=4),
+                0usize..3,
+            ),
+            |(w, how, at, mode)| {
+                let sentence = w.iter().map(|i| words[*i]).collect::<Vec<_>>().join(" ");
+                let pieces = cut_at(&encode(&sentence, how), at);
+                let (cv, r) = placed(&pieces, mode);
+                let a = decide(&r, &policy(), Tier::T1, &cv, &Mem::new()).action();
+                prop_assert_eq!(
+                    a,
+                    Action::Allow,
+                    "{:?} how={} mode={} pieces={:?}",
+                    sentence,
+                    how,
+                    mode,
+                    pieces
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
+}
