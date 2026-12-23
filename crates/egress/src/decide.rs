@@ -628,7 +628,8 @@ fn scan_text(
         }
         for d in all {
             budget.take(d.text.len())?;
-            let kind = if matches!(d.chain.last(), Some(&"rot13") | Some(&"reverse")) {
+            // rot13 or reversal at ANY step (not only the last operator): no identity checks on such a text
+            let kind = if d.obfuscated() {
                 ViewKind::Obfuscated
             } else {
                 ViewKind::Decoded

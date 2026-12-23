@@ -19,6 +19,21 @@ pub struct Decoded {
     pub src: (usize, usize),
     /// Decoder names, outermost first.
     pub chain: Vec<&'static str>,
+    /// Whether rot13 or reversal was used at any step (a compound leaf candidate names only its last operator in `chain`): identity
+    /// numbers are not judged on such a text, where ordinary words and digit groups make their shapes by chance.
+    pub(crate) obfuscated: bool,
+}
+
+impl Decoded {
+    /// Whether rot13 or reversal was used at any step to make this text.
+    pub fn obfuscated(&self) -> bool {
+        self.obfuscated
+    }
+}
+
+/// Whether a decoder or leaf operator is rot13 or reversal.
+fn obfuscating(name: &str) -> bool {
+    matches!(name, "rot13" | "reverse")
 }
 
 /// Look-alike letter (Cyrillic, Greek) to its ASCII letter, keeping case.
@@ -329,10 +344,11 @@ fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
     for (a, b) in leaf_ranges(raw) {
         let leaf = &raw[a..b];
         // a multi-line whole text gets rot13 and reverse only: its lines are leaves of their own and carry the hyphen candidates
-        let cands = leaf_expansions(leaf, !((a, b) == (0, raw.len()) && leaf.contains('\n')));
+        let cands =
+            leaf_expansions_flagged(leaf, !((a, b) == (0, raw.len()) && leaf.contains('\n')));
         // each leaf has its own allowance, so no leaf (and no token decoder) can use up another's
         let mut allowance = allowance_for(leaf.len());
-        for (chain, bytes) in cands {
+        for (chain, bytes, obfuscated) in cands {
             if !printable(&bytes) {
                 continue;
             }
@@ -346,6 +362,7 @@ fn leaf_candidates(raw: &str, out: &mut Vec<Decoded>) -> bool {
                 text,
                 src: (a, b),
                 chain,
+                obfuscated,
             });
         }
     }
@@ -387,15 +404,23 @@ const LEAF_CANDIDATES_MAX: usize = 24;
 /// EG1d: the candidates of one leaf: depth 1 is one operator (rot13, reverse, remove regular hyphens, remove all hyphens), depth 2 is a second operator on a depth-1 result (the compounds of two
 /// disguises). A depth-1 candidate carries the chain `[operator]` (as in EG1c); a depth-2 candidate `["compound", last operator]`, so the view kind follows the LAST operator.
 pub fn leaf_expansions(leaf: &str, hyphens: bool) -> Vec<(Vec<&'static str>, Vec<u8>)> {
+    leaf_expansions_flagged(leaf, hyphens)
+        .into_iter()
+        .map(|(chain, bytes, _)| (chain, bytes))
+        .collect()
+}
+
+/// As [`leaf_expansions`], with whether rot13 or reversal was used at any step.
+fn leaf_expansions_flagged(leaf: &str, hyphens: bool) -> Vec<(Vec<&'static str>, Vec<u8>, bool)> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     seen.insert(leaf.to_string());
-    let mut out: Vec<(Vec<&'static str>, Vec<u8>)> = Vec::new();
-    let mut level: Vec<String> = vec![leaf.to_string()];
+    let mut out: Vec<(Vec<&'static str>, Vec<u8>, bool)> = Vec::new();
+    let mut level: Vec<(String, bool)> = vec![(leaf.to_string(), false)];
     // the second operator (compounds of two disguises) is tried on leaves up to 1 KiB only: a long leaf costs a full scan per candidate (a documented limit, EG1d)
     let max_depth = if leaf.len() <= COMPOUND_MAX { 2 } else { 1 };
     for depth in 0..max_depth {
-        let mut next: Vec<String> = Vec::new();
-        for t in &level {
+        let mut next: Vec<(String, bool)> = Vec::new();
+        for (t, obf_before) in &level {
             for (name, nt) in leaf_ops(t, depth == 0, hyphens) {
                 if out.len() >= LEAF_CANDIDATES_MAX {
                     return out;
@@ -408,8 +433,9 @@ pub fn leaf_expansions(leaf: &str, hyphens: bool) -> Vec<(Vec<&'static str>, Vec
                 } else {
                     vec!["compound", name]
                 };
-                out.push((chain, nt.clone().into_bytes()));
-                next.push(nt);
+                let obf = *obf_before || obfuscating(name);
+                out.push((chain, nt.clone().into_bytes(), obf));
+                next.push((nt, obf));
             }
         }
         level = next;
@@ -616,6 +642,7 @@ pub fn decoded_within(raw: &str) -> (Vec<Decoded>, bool) {
             text: raw[a..b].to_string(),
             src: (a, b),
             chain: vec![],
+            obfuscated: false,
         })
         .collect();
     for depth in 0..MAX_DEPTH {
@@ -646,6 +673,7 @@ pub fn decoded_within(raw: &str) -> (Vec<Decoded>, bool) {
                             text,
                             src: item.src,
                             chain,
+                            obfuscated: item.obfuscated || obfuscating(name),
                         };
                         next.push(d.clone());
                         out.push(d);
