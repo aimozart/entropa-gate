@@ -335,7 +335,7 @@ pub enum RejectReason {
     SelfApproval,
     /// No earlier request with this id.
     NoSuchRequest,
-    /// Decision after the request's expiry.
+    /// Decision or consume after the request's expiry.
     Expired,
     /// A decision for this request already exists.
     Superseded,
@@ -343,7 +343,7 @@ pub enum RejectReason {
     FutureTimestamp,
     /// Attestation not permitted for this actor or class.
     AttestationNotPermitted,
-    /// Consume without a valid approval, or twice.
+    /// Consume without a valid approval, twice, or by an actor other than the requester.
     BadConsume,
 }
 
