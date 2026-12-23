@@ -49,7 +49,11 @@ fn plain_line(s: &str, max: usize) -> bool {
 }
 
 fn email_shape(s: &str) -> bool {
-    if s.len() > 254 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    // a comma separates the addresses of a list; the email becomes Reply-To, which must hold one address
+    if s.len() > 254
+        || s.chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == ',')
+    {
         return false;
     }
     let mut parts = s.split('@');
