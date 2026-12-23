@@ -896,6 +896,129 @@ impl WarmWriter {
 }
 
 #[cfg(test)]
+mod dir_sync_tests {
+    use super::*;
+    use crate::durable::seam::{count, fail_next};
+    use entropa_core::transparency_log::TransparencyLog;
+    use entropa_core::Probe;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    fn dir(tag: &str) -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        std::env::temp_dir().join(format!("dir-sync-{tag}-{}-{n}", std::process::id()))
+    }
+    fn key() -> Probe {
+        Probe::from_signing_key_hex(&hex::encode([4u8; 32])).unwrap()
+    }
+
+    #[test]
+    fn ds1_creating_each_ledger_file_syncs_the_directory_once() {
+        let d = dir("ds1");
+        let mut s = FileStore::open(&d).unwrap();
+        let mut log = TransparencyLog::new();
+        let c0 = count();
+        s.append(b"record-0").unwrap();
+        assert_eq!(
+            count() - c0,
+            1,
+            "first record: the new records.log name is not made durable"
+        );
+        log.append(b"record-0");
+        s.put_checkpoint(&log.checkpoint(&key(), 100)).unwrap();
+        assert_eq!(
+            count() - c0,
+            2,
+            "first checkpoint: the new checkpoints.log name is not made durable"
+        );
+    }
+
+    #[test]
+    fn ds2_a_new_store_directory_syncs_its_parent() {
+        let d = dir("ds2");
+        let c0 = count();
+        let _s = FileStore::open(&d).unwrap();
+        assert!(
+            count() - c0 >= 1,
+            "the new store directory's name is not made durable"
+        );
+    }
+
+    #[test]
+    fn ds3_a_side_file_is_made_durable_before_the_cut_bytes_are_dropped() {
+        let d = dir("ds3");
+        let mut s = FileStore::open(&d).unwrap();
+        s.append(b"record-0").unwrap();
+        drop(s);
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(d.join("records.log"))
+            .unwrap();
+        f.write_all(b"7265").unwrap();
+        drop(f);
+        let c0 = count();
+        let s = FileStore::open(&d).unwrap();
+        assert_eq!(s.repairs.len(), 1);
+        assert_eq!(count() - c0, 1, "the side file's name is not made durable");
+        // an uncovered record set aside: its side file too
+        let mut s = s;
+        s.append(b"record-1").unwrap();
+        let c1 = count();
+        s.set_aside_records_after(0).unwrap();
+        assert_eq!(
+            count() - c1,
+            1,
+            "the set-aside file's name is not made durable"
+        );
+    }
+
+    #[test]
+    fn ds4_later_appends_do_not_sync_the_directory() {
+        let d = dir("ds4");
+        let mut s = FileStore::open(&d).unwrap();
+        let mut log = TransparencyLog::new();
+        s.append(b"record-0").unwrap();
+        log.append(b"record-0");
+        s.put_checkpoint(&log.checkpoint(&key(), 100)).unwrap();
+        let c0 = count();
+        for i in 1..100u64 {
+            let r = format!("record-{i}");
+            s.append(r.as_bytes()).unwrap();
+            log.append(r.as_bytes());
+            s.put_checkpoint(&log.checkpoint(&key(), 100 + i)).unwrap();
+        }
+        assert_eq!(
+            count() - c0,
+            0,
+            "a directory sync on an append to an existing file"
+        );
+        drop(s);
+        let c1 = count();
+        let _s = FileStore::open(&d).unwrap();
+        let _r = FileStore::open_read_only(&d).unwrap();
+        assert_eq!(
+            count() - c1,
+            0,
+            "a directory sync when opening an existing sound store"
+        );
+    }
+
+    #[test]
+    fn ds5_a_failed_directory_sync_refuses_the_append() {
+        let d = dir("ds5");
+        let mut s = FileStore::open(&d).unwrap();
+        fail_next();
+        let e = s.append(b"record-0").expect_err(
+            "the first record was acknowledged though its file name may not be durable",
+        );
+        assert_eq!(
+            format!("{e:?}"),
+            "Io(\"cannot make the store directory durable (a new file's name may be lost on power loss)\")"
+        );
+    }
+}
+
+#[cfg(test)]
 mod warm_tests {
     use super::*;
     use entropa_core::merkle::root as merkle_root;

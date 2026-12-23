@@ -8,6 +8,7 @@
 
 mod bundle;
 mod council;
+pub mod durable;
 mod event;
 mod evidence;
 // the crash-test fault points must never reach a shipped build: a release build (no debug assertions) refuses to compile with them
