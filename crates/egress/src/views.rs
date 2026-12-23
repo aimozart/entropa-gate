@@ -545,6 +545,8 @@ fn remove_regular_hyphens(s: &str, g: usize) -> Option<String> {
 
 /// The decoded view: every token decoded by every recognised decoder, repeated to depth 3, within an expansion budget of four times the
 /// input (plus 1,024 bytes). rot13 and reverse apply at the first level only. A decoded text must be at least 90 percent printable.
+/// The token-wise decoders run first, in a fixed order, and the whole-text candidates get only what they leave: however many whole-text
+/// candidates a text gives (hyphen groups, many lines), they can no longer use up the budget before a token is decoded.
 pub fn decoded(raw: &str) -> Vec<Decoded> {
     let mut budget = raw.len().saturating_mul(4).saturating_add(1024);
     let mut out: Vec<Decoded> = Vec::new();
@@ -556,7 +558,6 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
             chain: vec![],
         })
         .collect();
-    leaf_candidates(raw, &mut budget, &mut out);
     for depth in 0..MAX_DEPTH {
         let mut next: Vec<Decoded> = Vec::new();
         for item in &level {
@@ -596,5 +597,6 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
             break;
         }
     }
+    leaf_candidates(raw, &mut budget, &mut out);
     out
 }

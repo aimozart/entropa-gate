@@ -8,11 +8,12 @@
 use axum::{extract::State, Json};
 use serde::Deserialize;
 
-use entropa_core::transparency_log::{decode_record_or_marker, Receipt};
+use entropa_core::transparency_log::decode_record_or_marker;
 
 use super::state::ProtoState;
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Default))]
 pub(super) struct ExportQuery {
     /// Real unix-second bounds on each record's own submission timestamp, both
     /// inclusive. `None` means unbounded on that side -- omitting both keeps the
@@ -36,11 +37,20 @@ fn in_range(submitted_at: u64, from: Option<u64>, to: Option<u64>) -> bool {
 /// signature, duplicated across ~6,366 records, is what actually tripped Cloud
 /// Run's response-size limit once the O(n^2) receipt-lookup bug was fixed and the
 /// request became fast enough to reach serialization at all.
-pub(super) fn export_record_json(receipt: &Receipt, submitted_at: u64) -> serde_json::Value {
-    let (payload, label) = decode_record_or_marker(&receipt.record);
+#[cfg(test)]
+pub(super) fn export_record_json(
+    receipt: &entropa_core::transparency_log::Receipt,
+    submitted_at: u64,
+) -> serde_json::Value {
+    record_json(receipt.index, &receipt.record, submitted_at)
+}
+
+/// One exported record's JSON from its index, bytes and submission time; no checkpoint fields (see above).
+fn record_json(index: usize, record: &[u8], submitted_at: u64) -> serde_json::Value {
+    let (payload, label) = decode_record_or_marker(record);
     serde_json::json!({
-        "index": receipt.index,
-        "hash": hex::encode(entropa_core::merkle::leaf_hash(&receipt.record)),
+        "index": index,
+        "hash": hex::encode(entropa_core::merkle::leaf_hash(record)),
         "payload": payload,
         "label": label,
         "timestamp": submitted_at,
@@ -56,35 +66,33 @@ pub(super) async fn full_export(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    let partners = state.partners.lock().unwrap();
-    let Some(entry) = partners.get(&partner) else {
-        return Json(serde_json::json!({ "partner": partner, "records": [] })).into_response();
-    };
-    let Some(checkpoint) = entry.latest_checkpoint.clone() else {
-        return Json(serde_json::json!({ "partner": partner, "records": [] })).into_response();
-    };
-    // Same batched fix as `get_chain` -- this is the exact endpoint whose
-    // per-index `receipt()` loop caused the real 2026-08-27 incident (17+ second,
-    // then-failing 500s on the dashboard's "download my full history" button at
-    // Pinnacle Financial's live record count).
-    let in_range_indices: Vec<usize> = (0..checkpoint.size)
-        .filter(|&i| {
-            entry
-                .submitted_at
-                .get(i)
-                .copied()
-                .is_some_and(|t| in_range(t, range.from, range.to))
+    // Copy what the export needs under the lock (the in-range records' bytes and times, and the checkpoint), then build it
+    // with the lock free: the lock covers every partner's tree, so one large export must not stall them all.
+    let snapshot = {
+        let partners = state.partners.lock().unwrap();
+        partners.get(&partner).and_then(|entry| {
+            let checkpoint = entry.latest_checkpoint.clone()?;
+            let rows: Vec<(usize, Vec<u8>, u64)> = (0..checkpoint.size)
+                .filter_map(|i| {
+                    let t = entry.submitted_at.get(i).copied()?;
+                    if !in_range(t, range.from, range.to) {
+                        return None;
+                    }
+                    Some((i, entry.log.record(i)?.to_vec(), t))
+                })
+                .collect();
+            Some((checkpoint, rows))
         })
-        .collect();
-    let records: Vec<serde_json::Value> = entry
-        .log
-        .receipts_for(&in_range_indices, &checkpoint)
+    };
+    let Some((checkpoint, rows)) = snapshot else {
+        return Json(serde_json::json!({ "partner": partner, "records": [] })).into_response();
+    };
+    let records: Vec<serde_json::Value> = rows
         .into_iter()
-        .zip(&in_range_indices)
-        .filter_map(|(receipt, &i)| {
-            let receipt = receipt?;
-            let submitted_at = entry.submitted_at.get(i).copied()?;
-            Some(export_record_json(&receipt, submitted_at))
+        .map(|(index, record, submitted_at)| {
+            #[cfg(test)]
+            export_hook::building();
+            record_json(index, &record, submitted_at)
         })
         .collect();
     // Checkpoint fields (including the ~6.6KB hex ML-DSA signature) live once
@@ -100,6 +108,28 @@ pub(super) async fn full_export(
         "records": records,
     }))
     .into_response()
+}
+
+/// A test-only point where each exported record's JSON is built.
+#[cfg(test)]
+pub(super) mod export_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BUILDING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::transparency_proto) fn set(f: Option<Box<dyn FnMut()>>) {
+        BUILDING.with(|h| *h.borrow_mut() = f);
+    }
+
+    pub(super) fn building() {
+        BUILDING.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
+    }
 }
 
 #[cfg(test)]

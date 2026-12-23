@@ -12,11 +12,9 @@ use serde_json::json;
 use super::auth::{generate_login_code, new_session_for, verify_session, LOGIN_CODE_TTL_SECS};
 use super::store::{save_login_code, verify_and_consume_login_code};
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+/// Unix seconds now; `None` when the clock does not read, and then logins and sessions are refused.
+fn now_secs() -> Option<u64> {
+    crate::clock::wall_secs()
 }
 
 fn session_secret() -> Option<String> {
@@ -94,7 +92,10 @@ async fn limited(
     next: Next,
 ) -> axum::response::Response {
     let key = crate::admin::limit::client_of(headers, conn.map(|c| c.0 .0));
-    let now = now_secs();
+    // a clock that does not read refuses: the window cannot be judged
+    let Some(now) = now_secs() else {
+        return slow_down();
+    };
     if !limiter.allowed(&key, now) {
         return slow_down();
     }
@@ -145,9 +146,12 @@ pub(crate) async fn login_request(Json(body): Json<LoginRequestBody>) -> impl In
         let Some(partner) = crate::admin::store::find_partner_by_email(&email).await else {
             return;
         };
+        let Some(now) = now_secs() else {
+            return;
+        };
         let code = generate_login_code();
         let code_hash = crate::admin::crypto::hash_key(&code);
-        if save_login_code(&email, &code_hash, &partner.slug, now_secs()).await {
+        if save_login_code(&email, &code_hash, &partner.slug, now).await {
             crate::gmail::send_email(
                 &email,
                 "Your Entropa login code",
@@ -179,9 +183,17 @@ pub(crate) async fn login_verify(Json(body): Json<LoginVerifyBody>) -> axum::res
         )
             .into_response();
     };
-    match verify_and_consume_login_code(&body.email, &body.code, now_secs()).await {
+    // a clock that does not read refuses: at time 0 no code looks expired
+    let Some(now) = now_secs() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "the server clock does not read"})),
+        )
+            .into_response();
+    };
+    match verify_and_consume_login_code(&body.email, &body.code, now).await {
         Some(slug) => {
-            let token = new_session_for(&slug, now_secs(), &secret);
+            let token = new_session_for(&slug, now, &secret);
             Json(json!({"session_token": token})).into_response()
         }
         None => (
@@ -190,6 +202,15 @@ pub(crate) async fn login_verify(Json(body): Json<LoginVerifyBody>) -> axum::res
         )
             .into_response(),
     }
+}
+
+/// The customer a request's bearer session belongs to, if it carries a valid, unexpired one signed with `secret`.
+pub(crate) fn session_slug(headers: &HeaderMap, secret: &str) -> Option<String> {
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))?;
+    verify_session(token, secret, now_secs()?)
 }
 
 /// Gates every `/api/dashboard/{me,regenerate-key,contact}` route behind a
@@ -204,11 +225,7 @@ pub(crate) async fn require_customer_session(
     let Some(secret) = session_secret() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
     };
-    let token = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    let Some(slug) = token.and_then(|t| verify_session(t, &secret, now_secs())) else {
+    let Some(slug) = session_slug(&headers, &secret) else {
         return (StatusCode::UNAUTHORIZED, "").into_response();
     };
     request.extensions_mut().insert(CustomerSlug(slug));
@@ -320,6 +337,47 @@ mod login_timing_tests {
         assert!(
             body.contains("If that email has an Entropa account"),
             "{body}"
+        );
+    }
+}
+
+/// A customer session is refused while the wall clock does not read (before 1970 or failing): read as time 0, every
+/// session would look unexpired.
+#[cfg(test)]
+mod clock_fail_closed_tests {
+    use super::*;
+    use crate::clock::test_clock;
+
+    const SECRET: &str = "a-customer-session-secret-long-enough-0123456789";
+
+    fn bearer(token: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        h
+    }
+
+    #[test]
+    fn tm2_a_customer_session_is_refused_while_the_wall_clock_does_not_read() {
+        test_clock::reset();
+        let real = crate::clock::now_secs();
+        let expired = bearer(&new_session_for("acme", real - 3 * 86_400, SECRET));
+        let fresh = bearer(&new_session_for("acme", real, SECRET));
+        assert_eq!(session_slug(&expired, SECRET), None);
+        assert_eq!(session_slug(&fresh, SECRET).as_deref(), Some("acme"));
+        test_clock::set_wall(Some(None));
+        let (old_taken, fresh_taken) =
+            (session_slug(&expired, SECRET), session_slug(&fresh, SECRET));
+        test_clock::reset();
+        assert_eq!(
+            old_taken, None,
+            "an expired session was taken while the clock does not read"
+        );
+        assert_eq!(
+            fresh_taken, None,
+            "a session was taken while the clock does not read"
         );
     }
 }

@@ -13,6 +13,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use entropa_core::{CheckpointSigner, SignError};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use std::path::PathBuf;
@@ -95,15 +96,27 @@ async fn write_one(
     let lease = s.lease.clone();
     let done = tokio::task::spawn_blocking(move || {
         let _writer = guard;
-        if let Some(l) = lease {
+        if let Some(l) = &lease {
             if !l.may_write() {
                 return Err(Refused::NoLease);
             }
         }
         let signer = signer.map_err(Refused::Internal)?;
-        write_checked(&dir, ledger, &*signer, &body).map_err(|e| match e {
-            WriteError::Request(m) => Refused::Request(m),
-            WriteError::Node(m) => Refused::Internal(m),
+        // signing can take long (a remote key): the lease is checked again after each signature, so after the checkpoint's,
+        // which is the last step before the record line is written
+        let checked = LeaseChecked {
+            inner: &*signer,
+            lease: lease.as_deref(),
+            lost: std::sync::atomic::AtomicBool::new(false),
+        };
+        write_checked(&dir, ledger, &checked, &body).map_err(|e| {
+            if checked.lost.load(std::sync::atomic::Ordering::SeqCst) {
+                return Refused::NoLease;
+            }
+            match e {
+                WriteError::Request(m) => Refused::Request(m),
+                WriteError::Node(m) => Refused::Internal(m),
+            }
         })
     })
     .await;
@@ -122,6 +135,30 @@ async fn write_one(
             internal()
         }
         Err(_) => internal(),
+    }
+}
+
+/// A signer that refuses to hand out a signature once the writer lease no longer allows a write (checked after each
+/// signature), so a write whose lease ran out or was taken while it was being signed stops before anything is written.
+struct LeaseChecked<'a> {
+    inner: &'a dyn CheckpointSigner,
+    lease: Option<&'a Lease>,
+    lost: std::sync::atomic::AtomicBool,
+}
+impl CheckpointSigner for LeaseChecked<'_> {
+    fn algorithm(&self) -> &'static str {
+        self.inner.algorithm()
+    }
+    fn pubkey_hex(&self) -> String {
+        self.inner.pubkey_hex()
+    }
+    fn try_sign_hex(&self, msg: &[u8]) -> Result<String, SignError> {
+        let sig = self.inner.try_sign_hex(msg)?;
+        if self.lease.is_some_and(|l| !l.may_write()) {
+            self.lost.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(SignError::Backend("the writer lease was lost".into()));
+        }
+        Ok(sig)
     }
 }
 
