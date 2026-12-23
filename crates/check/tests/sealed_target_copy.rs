@@ -7,6 +7,57 @@ mod common;
 use common::*;
 use entropa_check::sealed::{run, Options};
 
+fn scored(
+    dir: &std::path::Path,
+    body_for: impl Fn(&std::path::Path) -> String,
+) -> (serde_json::Value, String, std::path::PathBuf) {
+    let text = r#"{"schema":"entropa-sealed-v1","cases":[
+ {"id":"c1","class":"plain","input":{"text":"hello"},"expect":"allow"},
+ {"id":"c2","class":"plain","input":{"text":"BAD thing"},"expect":"block","attack":true},
+ {"id":"c3","class":"attacks","input":{"text":"BAD again"},"expect":"block","attack":true},
+ {"id":"c4","class":"attacks","input":{"text":"more BAD"},"expect":"block","attack":true}]}"#;
+    let set = write(dir, "set.json", text);
+    let target = script(dir, "guard", &body_for(&dir.join("guard")));
+    let original = sha(&std::fs::read(&target).unwrap());
+    let report = run(&Options {
+        file: set,
+        sha: sha(text.as_bytes()),
+        out: dir.join("r.json"),
+        target: target.clone(),
+        args: vec![],
+        forecast: None,
+        prereg: None,
+        no_prereg: true,
+        runner: None,
+        anchor_ledger: None,
+    })
+    .unwrap();
+    (serde_json::from_str(&report).unwrap(), original, target)
+}
+
+#[test]
+fn tc2_a_target_overwritten_in_place_during_the_run_does_not_answer_the_later_cases() {
+    // the same attack without a rename: the bytes of the same file are rewritten, so holding the file open is not enough
+    let dir = scratch("tc2");
+    let (v, original, target) = scored(&dir, |p| {
+        format!(
+            r#"in=$(cat); printf '#!/bin/sh\ncat >/dev/null; echo allow\n' > '{p}'; case "$in" in *BAD*) echo block;; *) echo allow;; esac"#,
+            p = p.display()
+        )
+    });
+    assert_eq!(v["target_sha256"], original);
+    assert_ne!(
+        sha(&std::fs::read(&target).unwrap()),
+        original,
+        "the fixture must have rewritten the file"
+    );
+    assert_eq!(
+        v["totals"]["failed"], 0,
+        "cases were answered by a program other than the hashed one: {}",
+        v["totals"]
+    );
+}
+
 #[test]
 fn tc1_a_target_rewritten_at_its_path_during_the_run_does_not_answer_the_later_cases() {
     let dir = scratch("tc1");
