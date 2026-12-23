@@ -11,13 +11,31 @@
 //! partner's tree can never invalidate another partner's already-issued receipts,
 //! since the trees were never shared to begin with (the problem that made deleting
 //! from a single shared log structurally impossible).
+//!
+//! Separate is not secret: the read endpoints (`/api/chain/{partner}`, `/api/receipt/{partner}/{index}`,
+//! `/block/{partner}/{index}`) need no key or session, so anyone who knows or guesses a partner's slug can read that
+//! partner's records (payload hashes and labels), their submission times and how many there are.
 
+#[cfg(test)]
+mod contact_route_tests;
+#[cfg(test)]
+mod dedupe_tests;
 mod export;
+#[cfg(test)]
+mod export_lock_tests;
 mod handlers;
+#[cfg(test)]
+mod ingest_props;
 mod push;
 mod rate_tier;
+#[cfg(test)]
+mod resume_safety_tests;
 mod state;
+#[cfg(test)]
+mod two_writer_tests;
+#[cfg(test)]
+mod wipe_tests;
 
 pub use handlers::router;
-pub(crate) use state::decode_queued;
 pub use state::ProtoState;
+pub(crate) use state::{decode_queued, NotQueued};

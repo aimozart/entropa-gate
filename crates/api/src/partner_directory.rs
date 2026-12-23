@@ -57,13 +57,14 @@ fn next_cache(
     fetched: Result<Vec<PartnerRecord>, ()>,
     now_secs: u64,
 ) -> Cached {
-    let partners = match fetched {
-        Ok(partners) => partners,
-        Err(()) => previous.map(|c| c.partners).unwrap_or_default(),
+    let (partners, read) = match fetched {
+        Ok(partners) => (partners, true),
+        Err(()) => previous.map_or((Vec::new(), false), |c| (c.partners, c.read)),
     };
     Cached {
         partners,
         refreshed_at_secs: now_secs,
+        read,
     }
 }
 
@@ -77,15 +78,15 @@ pub trait PartnerDirectory: Send + Sync {
 struct Cached {
     partners: Vec<PartnerRecord>,
     refreshed_at_secs: u64,
+    /// Whether the list came from a successful read (false: every read so far failed, so it says nothing).
+    read: bool,
 }
 
 const CACHE_TTL_SECS: u64 = 30;
 
+/// The cache's own clock: monotonic seconds, so a wall clock that jumps or does not read never keeps a list for ever.
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    crate::clock::mono_secs()
 }
 
 /// The real directory: Firestore-backed via the existing Admin CRM partner
@@ -93,33 +94,63 @@ fn now_secs() -> u64 {
 /// doesn't turn into a burst of Firestore reads.
 pub struct CachedPartnerDirectory {
     cache: Mutex<Option<Cached>>,
+    /// Held by the one registry read in flight.
+    reading: tokio::sync::Mutex<()>,
 }
 
 impl Default for CachedPartnerDirectory {
     fn default() -> Self {
         Self {
             cache: Mutex::new(None),
+            reading: tokio::sync::Mutex::new(()),
         }
+    }
+}
+
+impl CachedPartnerDirectory {
+    /// Whether the cached list is missing (`None`) or older than its TTL (`Some(true)`).
+    fn stale(&self) -> Option<bool> {
+        let guard = self.cache.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|cached| !cache_is_fresh(cached.refreshed_at_secs, now_secs(), CACHE_TTL_SECS))
+    }
+
+    /// Refresh the cached list when it is older than its TTL, one registry read at a time: while a read is in flight, a
+    /// request with a list in the cache is answered from it, and one with none waits for that read instead of starting
+    /// its own.
+    async fn refresh(&self) {
+        let reading = match self.stale() {
+            Some(false) => return,
+            Some(true) => match self.reading.try_lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            },
+            None => self.reading.lock().await,
+        };
+        // another read may have ended while this one waited
+        if self.stale() == Some(false) {
+            return;
+        }
+        let fetched = try_list_partners().await;
+        let mut guard = self.cache.lock().unwrap();
+        let previous = guard.take();
+        *guard = Some(next_cache(previous, fetched, now_secs()));
+        drop(reading);
+    }
+
+    /// Whether the registry lists `slug`; `None` when the registry has never been read (unknown, not "no").
+    pub(crate) async fn has_slug(&self, slug: &str) -> Option<bool> {
+        self.refresh().await;
+        let guard = self.cache.lock().unwrap();
+        let cached = guard.as_ref().filter(|c| c.read)?;
+        Some(cached.partners.iter().any(|p| p.slug == slug))
     }
 }
 
 impl PartnerDirectory for CachedPartnerDirectory {
     async fn authenticate(&self, raw_key: &str) -> Option<PartnerRecord> {
-        let needs_refresh = {
-            let guard = self.cache.lock().unwrap();
-            match guard.as_ref() {
-                Some(cached) => {
-                    !cache_is_fresh(cached.refreshed_at_secs, now_secs(), CACHE_TTL_SECS)
-                }
-                None => true,
-            }
-        };
-        if needs_refresh {
-            let fetched = try_list_partners().await;
-            let mut guard = self.cache.lock().unwrap();
-            let previous = guard.take();
-            *guard = Some(next_cache(previous, fetched, now_secs()));
-        }
+        self.refresh().await;
         let guard = self.cache.lock().unwrap();
         let partners = &guard.as_ref()?.partners;
         find_by_raw_key(partners, raw_key).cloned()
@@ -251,6 +282,126 @@ mod refresh_tests {
         assert_eq!(
             parse_partner_list(&serde_json::json!({}), true).map(|v| v.len()),
             Ok(0)
+        );
+    }
+}
+
+/// The partner cache ages by the monotonic clock: with a wall clock that does not read (time 0 for ever) a cached list
+/// would never be refreshed, and a deleted partner's key would keep working until a restart.
+#[cfg(test)]
+mod clock_fail_closed_tests {
+    use super::*;
+    use crate::clock::test_clock;
+    use crate::fake_firestore::FakeFirestore;
+
+    #[tokio::test]
+    async fn pd2_the_partner_cache_still_ages_while_the_wall_clock_does_not_read() {
+        let f = FakeFirestore::start().await;
+        f.db.lock().unwrap().docs.insert(
+            "partners/acme".to_string(),
+            serde_json::json!({
+                "email": {"stringValue": "acme@example.test"},
+                "api_key_hash": {"stringValue": hash_key("k-acme")},
+            }),
+        );
+        test_clock::reset();
+        test_clock::set_wall(Some(None));
+        let d = CachedPartnerDirectory::default();
+        let first = d.authenticate("k-acme").await.is_some();
+        f.db.lock().unwrap().docs.remove("partners/acme");
+        test_clock::advance(std::time::Duration::from_secs(CACHE_TTL_SECS + 1));
+        let after = d.authenticate("k-acme").await.is_some();
+        test_clock::reset();
+        assert!(first, "the partner was not found at first");
+        assert!(
+            !after,
+            "a deleted partner's key still works: the cache never aged"
+        );
+    }
+}
+
+/// One registry read at a time: requests that find the cache stale while a read is in flight do not start reads of their
+/// own (an unauthenticated flood would otherwise turn every stale moment, and every slow registry answer, into one
+/// registry read per request).
+#[cfg(test)]
+mod single_flight_tests {
+    use super::*;
+    use crate::fake_firestore::FakeFirestore;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn pd1_concurrent_requests_on_a_cold_cache_make_one_registry_read() {
+        let f = FakeFirestore::start().await;
+        f.db.lock().unwrap().docs.insert(
+            "partners/acme".to_string(),
+            serde_json::json!({
+                "email": {"stringValue": "acme@example.test"},
+                "api_key_hash": {"stringValue": hash_key("k-acme")},
+            }),
+        );
+        let gate = f.hold_partner_lists();
+        let d = Arc::new(CachedPartnerDirectory::default());
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                let d = d.clone();
+                tokio::spawn(async move { d.authenticate("k-acme").await.is_some() })
+            })
+            .collect();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let reads_while_held = f.db.lock().unwrap().partner_list_reads;
+        gate.add_permits(1000);
+        let mut found = 0;
+        for t in tasks {
+            found += usize::from(t.await.unwrap());
+        }
+        assert_eq!(found, 20, "a request did not find the partner");
+        assert_eq!(
+            reads_while_held, 1,
+            "registry reads started while one was in flight"
+        );
+    }
+
+    #[tokio::test]
+    async fn pd1b_while_a_refresh_is_in_flight_requests_are_answered_from_the_previous_list() {
+        let f = FakeFirestore::start().await;
+        f.db.lock().unwrap().docs.insert(
+            "partners/acme".to_string(),
+            serde_json::json!({
+                "email": {"stringValue": "acme@example.test"},
+                "api_key_hash": {"stringValue": hash_key("k-acme")},
+            }),
+        );
+        let d = Arc::new(CachedPartnerDirectory::default());
+        assert!(d.authenticate("k-acme").await.is_some());
+        crate::clock::test_clock::advance(std::time::Duration::from_secs(CACHE_TTL_SECS + 1));
+        let gate = f.hold_partner_lists();
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                let d = d.clone();
+                tokio::spawn(async move { d.authenticate("k-acme").await.is_some() })
+            })
+            .collect();
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let reads_while_held = f.db.lock().unwrap().partner_list_reads;
+        let answered_while_held = tasks.iter().filter(|t| t.is_finished()).count();
+        gate.add_permits(1000);
+        for t in tasks {
+            let _ = t.await;
+        }
+        crate::clock::test_clock::reset();
+        assert_eq!(
+            reads_while_held, 2,
+            "registry reads started while one was in flight"
+        );
+        assert!(
+            answered_while_held >= 19,
+            "only {answered_while_held} of 20 requests were answered while the refresh was held"
         );
     }
 }

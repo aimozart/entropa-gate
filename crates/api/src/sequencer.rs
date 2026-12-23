@@ -7,7 +7,7 @@
 //! `a stage record (not published)`.
 
 use crate::pull_subscriber::Subscriber;
-use crate::transparency_proto::{decode_queued, ProtoState};
+use crate::transparency_proto::{decode_queued, NotQueued, ProtoState};
 
 /// Process one pulled batch. A message whose record is saved is acknowledged; a message that can never be recorded
 /// (malformed, a partner that is not a plain slug, a field over the record limit) is acknowledged too, counted and logged
@@ -21,6 +21,8 @@ pub async fn drain_and_process<S: Subscriber>(
     let messages = subscriber.pull(max_messages).await?;
     let mut ack_ids = Vec::new();
     let mut succeeded_count = 0;
+    // partners whose save failed in this batch: their later messages are left for redelivery unprocessed, in order
+    let mut waiting: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for message in messages {
         let (partner, record) = match decode_queued(&message.data) {
@@ -31,9 +33,22 @@ pub async fn drain_and_process<S: Subscriber>(
                 continue;
             }
         };
-        if state.ingest(&partner, &record).await.is_ok() {
-            ack_ids.push(message.ack_id);
-            succeeded_count += 1;
+        if waiting.contains(&partner) {
+            continue;
+        }
+        let id = message.message_id.as_ref().map(|m| format!("q:{m}"));
+        match state.ingest_queued(&partner, &record, id.as_deref()).await {
+            Ok(_) => {
+                ack_ids.push(message.ack_id);
+                succeeded_count += 1;
+            }
+            Err(NotQueued::Drop(class)) => {
+                state.record_drop(class);
+                ack_ids.push(message.ack_id);
+            }
+            Err(NotQueued::Retry) => {
+                waiting.insert(partner);
+            }
         }
     }
 

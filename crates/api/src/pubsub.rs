@@ -5,11 +5,11 @@
 use base64::Engine;
 
 pub trait Publisher: Send + Sync {
-    /// `ordering_key` is what makes horizontal scaling of the sequencer safe: Pub/Sub
-    /// guarantees messages sharing a key are delivered in order and never to more than
-    /// one outstanding request at a time, so using each customer's slug as the key
-    /// means multiple `entropa-transparency` instances can run concurrently without
-    /// ever racing on the same customer's in-memory Merkle tree.
+    /// `ordering_key` is the customer's slug, so Pub/Sub delivers one customer's messages in
+    /// the order they were published. It does not make several `entropa-transparency`
+    /// instances safe on its own: messages can be redelivered (each submission is recorded
+    /// once per message id instead), and direct posts to `/api/tx` do not go through the
+    /// queue at all. Run one instance (see KNOWN-LIMITS).
     fn publish(
         &self,
         data: &[u8],
