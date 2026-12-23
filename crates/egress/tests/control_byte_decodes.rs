@@ -18,7 +18,7 @@ const CREDENTIALS: [&str; 3] = [
 /// `n` control bytes of one kind: 0 = 0x00, 1 = 0x01, 2 = 0x1b, 3 = mixed bytes below 0x20 other than tab, line feed and carriage
 /// return (fixed generator, seeded by `n`).
 fn bad(kind: u8, n: usize) -> Vec<u8> {
-    let mut x = n as u32 * 2_654_435_761 + 1;
+    let mut x = (n as u32).wrapping_mul(2_654_435_761).wrapping_add(1);
     (0..n)
         .map(|_| match kind {
             0 => 0x00,
