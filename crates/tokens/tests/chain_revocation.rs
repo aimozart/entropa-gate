@@ -34,10 +34,19 @@ fn cr1_revoking_the_root_stops_a_grandchild() {
     };
     let root = issue_a(&p, &claims("a")).unwrap();
     let parent = narrow_a(&p, &root, &claims("b")).unwrap();
-    let child = narrow_a(&p, &parent, &claims("c")).unwrap();
+    // the issuer signs a grandchild directly (a narrowing of a narrowed token is refused by narrow_a, but a signed one may exist)
+    let child = issue_a(
+        &p,
+        &Claims {
+            parent: Some(claims("b").token_id),
+            ..claims("c")
+        },
+    )
+    .unwrap();
+    // control: before any revocation the root and its direct child verify
     let empty = entropa_tokens::empty_revocations(&p, NOW);
-    // control: before any revocation the grandchild verifies with its parent
-    assert!(verify_a(&child, &t, &policy, Some(&empty), Some(&parent)).is_ok());
+    assert!(verify_a(&root, &t, &policy, Some(&empty), None).is_ok());
+    assert!(verify_a(&parent, &t, &policy, Some(&empty), Some(&root)).is_ok());
     let revoked = entropa_tokens::issue_revocations(
         &p,
         NOW,
@@ -50,7 +59,7 @@ fn cr1_revoking_the_root_stops_a_grandchild() {
     // the root and its direct child are refused
     assert!(verify_a(&root, &t, &policy, Some(&revoked), None).is_err());
     assert!(verify_a(&parent, &t, &policy, Some(&revoked), Some(&root)).is_err());
-    // the grandchild must be refused too
+    // the grandchild must be refused too (it is refused for the one-level rule as well; cr2 holds that rule on its own)
     let got = verify_a(&child, &t, &policy, Some(&revoked), Some(&parent));
     assert!(
         got.is_err(),
