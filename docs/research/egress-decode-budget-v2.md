@@ -46,3 +46,14 @@ words 14.8x; a credential line cut by a hyphen every 4 characters 15.4x; one lin
   18.9 MB (17.5 before). All four are allowed: the outer budget bounds them, it does not refuse them.
 - Expected failures that were checked: k5's pinned total bound (changed in its own commit, needs approval). db7 and
   w1 pass.
+
+## Second finding after the change (a test outside egress caught it)
+- With a used-up budget blocking, one harmless token of 1 KiB or more (64 KiB of one letter, hex digits, the base64
+  alphabet) was refused: printable() counted bytes of 0x80 or more as printable outside valid UTF-8, and each such byte
+  became a three-byte replacement character in the decoded text, so garbage decodes ran the token pool out. The
+  dev sets hold no such token; the guard command's own test (64 KiB of harmless text is allowed) failed.
+- Fixed: high bytes count only inside valid UTF-8. Measured: no row of the 8 dev sets changed on either engine against
+  the 24x build; the pinned hash of the 18,220 default-engine dev decisions is unchanged; eval_dev_ml clean 0 of 600,
+  credentials 120 of 120; p99 on the clean_f rows 47 us (65 before this fix).
+- After it, no input tried (nested base64 three deep, hex of base64, 200 base64 tokens, the old k4 input) runs out of
+  a pool or allowance. The fail-closed path stays, tested by forcing a tiny pool and a tiny allowance in the test build.
