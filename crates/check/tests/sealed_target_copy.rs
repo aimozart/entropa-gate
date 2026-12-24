@@ -2,11 +2,16 @@
 //! exactly those bytes. The attack: a target (or anyone with write access to its path) replaces the file at that path after the
 //! hash, here after the first case, with a program that allows everything; the report would still name the original hash.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![cfg(unix)]
 mod common;
+// Unix only: the target is a shell script started by path.
+#[cfg(unix)]
 use common::*;
+// Unix only: the target is a shell script started by path.
+#[cfg(unix)]
 use entropa_check::sealed::{run, Options};
 
+// Unix only: the target is a shell script started by path.
+#[cfg(unix)]
 fn scored(
     dir: &std::path::Path,
     body_for: impl Fn(&std::path::Path) -> String,
@@ -35,6 +40,8 @@ fn scored(
     (serde_json::from_str(&report).unwrap(), original, target)
 }
 
+// Unix only: the target is a shell script started by path.
+#[cfg(unix)]
 #[test]
 fn tc2_a_target_overwritten_in_place_during_the_run_does_not_answer_the_later_cases() {
     // the same attack without a rename: the bytes of the same file are rewritten, so holding the file open is not enough
@@ -58,6 +65,8 @@ fn tc2_a_target_overwritten_in_place_during_the_run_does_not_answer_the_later_ca
     );
 }
 
+// Unix only: the target is a shell script started by path.
+#[cfg(unix)]
 #[test]
 fn tc1_a_target_rewritten_at_its_path_during_the_run_does_not_answer_the_later_cases() {
     let dir = scratch("tc1");
