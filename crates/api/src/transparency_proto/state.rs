@@ -114,6 +114,8 @@ pub(super) enum Refused {
     Wiped,
     /// Another writer kept taking the next index (after [`MAX_TAKEN_TRIES`] tries): try again later.
     Busy,
+    /// The submission's id is stored already with a different record (a key used again for another submission).
+    Reused,
     /// Anything else (the save failed, the partner is not a valid slug, the tree could not be reloaded).
     Other(String),
 }
@@ -124,6 +126,9 @@ impl Refused {
             Refused::Wiped => "the partner's account was cancelled".to_string(),
             Refused::Busy => {
                 "another writer is appending to this partner's log; try again".to_string()
+            }
+            Refused::Reused => {
+                "this idempotency key was used for a different submission".to_string()
             }
             Refused::Other(e) => e.clone(),
         }
@@ -415,6 +420,8 @@ impl ProtoState {
             .await
             .map_err(|r| match r {
                 Refused::Wiped => NotQueued::Drop("partner_cancelled"),
+                // Pub/Sub ids are unique per message: a different body under a stored id can never be recorded
+                Refused::Reused => NotQueued::Drop("id_reused"),
                 Refused::Busy | Refused::Other(_) => NotQueued::Retry,
             })
     }
@@ -508,7 +515,16 @@ impl ProtoState {
                     if self.len(partner) <= seen {
                         self.reload_partner(partner).await?;
                     }
-                    return Ok(seen);
+                    // the same id is the same submission only with the same record (the encoding of its parsed fields);
+                    // a record this copy still cannot see after the reload is answered as before, with its index
+                    let same = {
+                        let partners = self.partners.lock().unwrap();
+                        partners
+                            .get(partner)
+                            .and_then(|e| e.log.record(seen))
+                            .is_none_or(|stored| stored == payload)
+                    };
+                    return if same { Ok(seen) } else { Err(Refused::Reused) };
                 }
                 Saved::Failed => {
                     return Err(Refused::Other(

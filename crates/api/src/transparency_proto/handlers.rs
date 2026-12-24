@@ -83,6 +83,7 @@ async fn submit_tx(
         Err(r @ super::state::Refused::Busy) => {
             (StatusCode::SERVICE_UNAVAILABLE, r.text()).into_response()
         }
+        Err(r @ super::state::Refused::Reused) => (StatusCode::CONFLICT, r.text()).into_response(),
         Err(r) => (StatusCode::INTERNAL_SERVER_ERROR, r.text()).into_response(),
     }
 }

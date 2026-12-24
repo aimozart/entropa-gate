@@ -202,3 +202,106 @@ async fn d7_after_a_failed_save_the_partners_later_messages_wait_unprocessed() {
         "a message was acknowledged"
     );
 }
+
+/// A direct post with the given body (and Idempotency-Key), answered as (status, body text).
+async fn post_body(s: &ProtoState, idempotency_key: &str, body: &'static str) -> (u16, String) {
+    let req = axum::http::Request::post("/api/tx")
+        .header("authorization", "Bearer k-acme")
+        .header("content-type", "application/json")
+        .header("idempotency-key", idempotency_key);
+    let resp = super::router(s.clone())
+        .oneshot(req.body(axum::body::Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let text = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&text).into_owned())
+}
+
+const REUSED: &str = "this idempotency key was used for a different submission";
+
+#[tokio::test]
+async fn d8_the_same_idempotency_key_with_a_different_body_is_refused_and_records_nothing() {
+    let f = FakeFirestore::start().await;
+    seeded(&f);
+    let s = ProtoState::resume(E, key()).await.unwrap();
+    assert_eq!(post_body(&s, "order-7", r#"{"payload":"x"}"#).await.0, 200);
+    let (status, text) = post_body(&s, "order-7", r#"{"payload":"y"}"#).await;
+    assert_eq!(status, 409, "{text}");
+    assert_eq!(text, REUSED);
+    assert_eq!(f.record_count(E, "acme"), 1, "the second body was stored");
+    assert_eq!(s.len("acme"), 1, "the second body joined the tree");
+}
+
+/// The service records an encoding of the parsed fields (payload, label), not the request's bytes: the same fields in another
+/// order are the same submission. The payload is an opaque string, so a payload whose own JSON is reordered is another one.
+#[tokio::test]
+async fn d9_the_same_fields_in_another_order_are_the_same_submission() {
+    let f = FakeFirestore::start().await;
+    seeded(&f);
+    let s = ProtoState::resume(E, key()).await.unwrap();
+    let (s1, b1) = post_body(&s, "order-8", r#"{"payload":"x","label":"l"}"#).await;
+    let (s2, b2) = post_body(&s, "order-8", r#"{"label":"l","payload":"x"}"#).await;
+    assert_eq!((s1, s2), (200, 200), "{b2}");
+    let index =
+        |b: &str| serde_json::from_str::<serde_json::Value>(b).unwrap_or_default()["index"].clone();
+    assert_eq!(index(&b1), index(&b2), "the repeat was given another index");
+    assert_eq!(f.record_count(E, "acme"), 1);
+    let (s3, b3) = post_body(&s, "order-9", r#"{"payload":"{\"a\":1,\"b\":2}"}"#).await;
+    let (s4, b4) = post_body(&s, "order-9", r#"{"payload":"{\"b\":2,\"a\":1}"}"#).await;
+    assert_eq!((s3, s4), (200, 409), "{b3} {b4}");
+    assert_eq!(f.record_count(E, "acme"), 2);
+}
+
+#[tokio::test]
+async fn d10_after_a_restart_the_same_key_with_a_different_body_is_refused() {
+    let f = FakeFirestore::start().await;
+    seeded(&f);
+    let s = ProtoState::resume(E, key()).await.unwrap();
+    assert_eq!(post_body(&s, "order-10", r#"{"payload":"x"}"#).await.0, 200);
+    let again = ProtoState::resume(E, key()).await.unwrap();
+    let (status, text) = post_body(&again, "order-10", r#"{"payload":"y"}"#).await;
+    assert_eq!((status, text.as_str()), (409, REUSED));
+    assert_eq!(f.record_count(E, "acme"), 1);
+}
+
+#[tokio::test]
+async fn d11_a_second_instance_given_the_same_key_with_a_different_body_refuses_it() {
+    let f = FakeFirestore::start().await;
+    seeded(&f);
+    let a = ProtoState::resume(E, key()).await.unwrap();
+    let b = ProtoState::resume(E, key()).await.unwrap();
+    assert_eq!(post_body(&a, "order-11", r#"{"payload":"x"}"#).await.0, 200);
+    let (status, text) = post_body(&b, "order-11", r#"{"payload":"y"}"#).await;
+    assert_eq!((status, text.as_str()), (409, REUSED));
+    assert_eq!(f.record_count(E, "acme"), 1);
+}
+
+/// A queued message is answered 200 whatever happens to it, or Pub/Sub would redeliver it forever: one whose id was stored
+/// with another body is dropped (counted by class), never recorded.
+#[tokio::test]
+async fn d12_a_queued_message_whose_id_was_stored_with_another_body_is_dropped() {
+    let f = FakeFirestore::start().await;
+    seeded(&f);
+    let s = ProtoState::resume(E, key()).await.unwrap();
+    assert_eq!(
+        handle_push(&s, &pushed("m-12", "a")).await,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        handle_push(&s, &pushed("m-12", "b")).await,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        handle_push(&s, &pushed("m-12", "a")).await,
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(f.record_count(E, "acme"), 1);
+    assert_eq!(
+        s.dropped_messages("id_reused"),
+        1,
+        "the reused id was not counted as a drop"
+    );
+}
