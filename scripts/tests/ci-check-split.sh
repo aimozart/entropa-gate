@@ -4,7 +4,8 @@
 #  2. its stages together run every command of the gate: fmt --check, clippy (default and --all-features, -D warnings),
 #     test --workspace (default and --all-features), doc (-D warnings), deny, audit; the lint stage runs every guard script;
 #  3. .github/workflows/ci.yml has jobs check-lint, check-test and check-test-all running check.sh with those stages, each
-#     with the free-disk step and timeout-minutes, and a job `check` that needs all three (the name a watcher looks for);
+#     with the free-disk step and timeout-minutes, and a job `check` that needs all three (the name a watcher looks for),
+#     always runs, and fails unless each of the three succeeded (a skipped required check would count as passed);
 #  4. the scheduled full-tests job still runs check.sh with no stage (the full proof);
 #  5. the top-level case caps and IN_DEV_PASS_ENV are exactly the values pinned below (a change to them is a bar change).
 set -uo pipefail
@@ -76,6 +77,11 @@ need = re.search(r"needs:\s*\[([^\]]*)\]", agg)
 names = {n.strip() for n in need.group(1).split(",")} if need else set()
 print(f"aggregate check {'ok' if {'check-lint', 'check-test', 'check-test-all'} <= names else 'bad:' + str(sorted(names))}")
 print(f"aggregate-runs-nothing check {'ok' if 'check.sh' not in agg else 'bad'}")
+# a job whose needs failed is skipped, and a skipped required check counts as passed: the aggregate must always run and fail
+# unless every part succeeded
+print(f"aggregate-always check {'ok' if re.search(r'^    if:\s*always\(\)', agg, re.M) else 'bad'}")
+for j in ("check-lint", "check-test", "check-test-all"):
+    print(f"aggregate-result {j} {'ok' if re.search(r'needs\.' + re.escape(j) + r'\.result', agg) else 'bad'}")
 full = "\n".join(jobs.get("full-tests", []))
 print(f"full-tests nostage {'ok' if re.search(r'scripts/check\.sh\s*$', full, re.M) else 'bad'}")
 PY
