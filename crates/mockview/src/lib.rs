@@ -36,6 +36,8 @@ pub enum ViewError {
     Empty,
     /// A file operation failed.
     Io(String),
+    /// A file is too large for the archive format (a ustar entry holds at most 8 GiB - 1 bytes).
+    TooLarge(String),
 }
 impl std::fmt::Display for ViewError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -215,6 +217,42 @@ fn summarise(rows: &[Value], head: (usize, String)) -> Value {
     v["by_day"] = json!(days);
     v["earlier_days"] = json!({"days": earlier.0, "records": earlier.1});
     v
+}
+
+/// The bytes of a mock ledger directory, each file read once: the marker, the records, the checkpoints and the witnesses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LedgerBytes {
+    /// `MOCK-DATA.txt`.
+    pub marker: Vec<u8>,
+    /// `evidence-ledger/records.log`.
+    pub records: Vec<u8>,
+    /// `evidence-ledger/checkpoints.log`.
+    pub checkpoints: Vec<u8>,
+    /// `evidence-ledger/witnesses.log` (empty when missing).
+    pub witnesses: Vec<u8>,
+}
+
+/// The files of a bundle: each name (relative to the output directory) with its bytes.
+pub type Files = Vec<(String, Vec<u8>)>;
+
+/// Read the files of `ledger_dir` that `render` needs, each once. (Stub: not implemented.)
+pub fn read_ledger(_ledger_dir: &Path) -> Result<LedgerBytes, ViewError> {
+    Err(io("not implemented"))
+}
+
+/// Verify `bytes` under `pubkey_hex`, check the mock marker in them, and return every file of the bundle with its name, built
+/// from those bytes only. (Stub: not implemented.)
+pub fn render(
+    _bytes: &LedgerBytes,
+    _pubkey_hex: &str,
+    _cfg: &Config,
+) -> Result<(Files, Report), ViewError> {
+    Err(io("not implemented"))
+}
+
+/// The 512-byte ustar header of an entry of `size` bytes named `name`. (Stub: not implemented.)
+pub fn ustar_header(_name: &str, _size: u64) -> Result<[u8; 512], ViewError> {
+    Err(io("not implemented"))
 }
 
 /// Verify the evidence ledger of `ledger_dir` under `pubkey_hex`, check the mock marker, and write the static bundle into `out_dir`.
