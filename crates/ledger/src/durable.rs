@@ -194,3 +194,58 @@ pub mod seam {
         RENAMES.with(|c| c.set(c.get() + 1));
     }
 }
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+    use crate::durable::seam::{count, fail_next};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    fn base(tag: &str) -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        // under the build's target directory: the ledger sources never read the environment (static check n1)
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ledger-unit-tmp")
+            .join(format!("dir-levels-{tag}-{}-{n}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn dl1_each_new_level_has_its_parent_synced() {
+        let b = base("dl1");
+        let d = b.join("a").join("b").join("c");
+        let c0 = count();
+        create_dir_durably(&d).unwrap();
+        assert_eq!(
+            count() - c0,
+            3,
+            "three new levels: the parent of each must be synced"
+        );
+        assert!(d.is_dir());
+    }
+
+    #[test]
+    fn dl2_a_failed_sync_removes_only_what_this_call_created() {
+        let b = base("dl2");
+        fs::create_dir(b.join("a")).unwrap();
+        let d = b.join("a").join("b").join("c");
+        fail_next();
+        assert!(create_dir_durably(&d).is_err());
+        assert!(
+            !b.join("a").join("b").exists(),
+            "a level this call created is removed again"
+        );
+        assert!(b.join("a").is_dir(), "a level that was there stays");
+    }
+
+    #[test]
+    fn dl3_an_existing_directory_syncs_nothing() {
+        let b = base("dl3");
+        let c0 = count();
+        create_dir_durably(&b).unwrap();
+        assert_eq!(count() - c0, 0);
+    }
+}
