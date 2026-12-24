@@ -23,27 +23,34 @@ fn client() -> reqwest::blocking::Client {
 /// What one witness accepted last: its key, the size, and the root (absent in state kept by older versions).
 type Kept = (String, usize, Option<String>);
 
-fn load_state(p: &Path) -> BTreeMap<String, Kept> {
-    let v: Value = std::fs::read_to_string(p)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
-    v.as_object()
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, e)| {
-                    Some((
-                        k.clone(),
-                        (
-                            e["pubkey"].as_str()?.to_string(),
-                            e["size"].as_u64()? as usize,
-                            e["root"].as_str().map(str::to_string),
-                        ),
-                    ))
-                })
-                .collect()
+/// The closed text when the kept witness state exists but cannot be read.
+const STATE_UNREADABLE: &str = "the kept witness state cannot be read";
+
+/// Read the kept witness state. A missing file is an empty state (a new ledger); a file that exists but cannot be read, is not a
+/// JSON object of entries, or has an entry that is not an object with a text `pubkey`, a non-negative whole `size` and, when
+/// present, a text `root` is refused: the state is the witnesses' memory against rollback, so it is never taken as empty.
+/// Fields this version does not know are ignored.
+fn load_state(p: &Path) -> Res<BTreeMap<String, Kept>> {
+    let text = match std::fs::read_to_string(p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(_) => return Err(STATE_UNREADABLE.to_string()),
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|_| STATE_UNREADABLE.to_string())?;
+    let m = v.as_object().ok_or_else(|| STATE_UNREADABLE.to_string())?;
+    m.iter()
+        .map(|(k, e)| {
+            let e = e.as_object()?;
+            let pubkey = e.get("pubkey")?.as_str()?.to_string();
+            let size = usize::try_from(e.get("size")?.as_u64()?).ok()?;
+            let root = match e.get("root") {
+                None => None,
+                Some(r) => Some(r.as_str()?.to_string()),
+            };
+            Some((k.clone(), (pubkey, size, root)))
         })
-        .unwrap_or_default()
+        .collect::<Option<BTreeMap<_, _>>>()
+        .ok_or_else(|| STATE_UNREADABLE.to_string())
 }
 
 fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
@@ -55,7 +62,12 @@ fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
         })
         .collect::<serde_json::Map<_, _>>()
         .into();
-    std::fs::write(p, v.to_string()).map_err(|_| "cannot save the witness state".to_string())
+    // replaced whole (temporary name, synced, renamed, directory synced): a crash never leaves a cut state
+    let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
+        return Err("cannot save the witness state".to_string());
+    };
+    entropa_ledger::durable::replace_durably(dir, name, v.to_string().as_bytes())
+        .map_err(|_| "cannot save the witness state".to_string())
 }
 
 /// Send the latest checkpoint of the ledger in `dir/sub` to every witness in `urls`. One result per URL.
@@ -125,7 +137,7 @@ pub fn plan_sync(ledger: &Path, urls: &[String]) -> Res<Option<SyncPlan>> {
         urls: urls.to_vec(),
         leaves,
         cp,
-        state: load_state(&ledger.join("witness-state.json")),
+        state: load_state(&ledger.join("witness-state.json"))?,
     }))
 }
 
@@ -186,7 +198,10 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
 pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
     let state_path = ledger.join("witness-state.json");
     let stmts_path = ledger.join("witness-statements.jsonl");
-    let mut state = load_state(&state_path);
+    let mut state = match load_state(&state_path) {
+        Ok(s) => s,
+        Err(e) => return replies.iter().map(|_| Err(e.clone())).collect(),
+    };
     replies
         .iter()
         .map(|r| -> Res<()> {
@@ -210,12 +225,12 @@ pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
                     return Ok(());
                 }
             }
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&stmts_path)
+            // the line is synced, and a new statements file has its name made durable, before the state moves on
+            let (mut f, was_empty) = entropa_ledger::durable::open_append(&stmts_path)
                 .map_err(|_| "cannot save the statement".to_string())?;
             writeln!(f, "{}", r.statement).map_err(|_| "cannot save the statement".to_string())?;
+            entropa_ledger::durable::finish_append(ledger, &f, was_empty)
+                .map_err(|_| "cannot save the statement".to_string())?;
             state.insert(
                 r.base.clone(),
                 (r.pubkey.clone(), r.size, Some(r.root.clone())),

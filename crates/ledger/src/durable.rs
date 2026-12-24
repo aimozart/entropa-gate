@@ -125,6 +125,34 @@ pub fn create_new_durably(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> st
     Ok(())
 }
 
+/// Replace the file `dir/name` with `bytes` so that after a crash it holds either the old bytes or the new ones, never a cut
+/// mix: the bytes are written under a temporary name in the same directory and synced, renamed over `name`, then the directory
+/// is synced. On an error before the rename the old file is untouched and the temporary name is removed.
+pub fn replace_durably(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp = dir.join(format!(".{name}.tmp-{}-{n}", std::process::id()));
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            #[cfg(any(test, feature = "sync-seam"))]
+            seam::note_data_sync();
+            f.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, dir.join(name)));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(any(test, feature = "sync-seam"))]
+    seam::note_rename();
+    sync_dir(dir)
+}
+
 /// Tests only (the ledger's unit tests, or the `sync-seam` feature, which only the tests of tiers, platinum and gate turn on and
 /// which a release build refuses): counts this thread's directory syncs, data syncs and renames, and can make the next directory
 /// sync fail (a link into place counts as a rename). It only records; with no failure asked for, nothing behaves differently.
