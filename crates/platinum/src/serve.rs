@@ -248,8 +248,8 @@ async fn snapshot_read(
 /// writer again (briefly), in the live ledger and then in the copy, so the export carries them. Keeping never moves a
 /// witness's state backwards (see [`write_back`]). One export asks at a time: another export meanwhile skips the asking and
 /// carries the statements already kept (never a wrong one; at worst fewer than possible). With a writer lease, the live
-/// ledger is written only while this server holds it (checked under the writer); without it the statements are kept in the
-/// export's copy only, since another server may be writing the live ledger.
+/// ledger is written only while this server holds it (checked under the writer); while it does not hold the lease, the
+/// statements are kept in the export's copy only, since another server may be writing the live ledger.
 fn ask_witnesses_outside_writer(
     dir: &std::path::Path,
     copy: &std::path::Path,
