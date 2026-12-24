@@ -15,7 +15,7 @@ mod replay;
 pub use codec::{
     append_event, canonical_bytes, decode, encode, key_id, node_id, sign, signing_digest,
 };
-pub use replay::{check, replay};
+pub use replay::{check, replay, MAX_SKEW_SECS};
 
 /// The marker the S3b stubs answered with. Kept so the S3b test helpers still compile; the
 /// finished crate never produces it.
