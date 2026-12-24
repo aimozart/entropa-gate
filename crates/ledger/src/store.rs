@@ -299,16 +299,53 @@ fn corrupt(what: &str) -> LedgerError {
     LedgerError::Corrupt(what.to_string())
 }
 
-fn lines(path: &Path) -> Result<Vec<String>, LedgerError> {
+/// The lines of a ledger file; `read` gets the number of bytes read (0 for a missing file), also when the file is refused. A file
+/// that does not end with a newline is refused as `Partial`, which a read-only open may see while a writer appends.
+fn lines(path: &Path, read: &mut Option<u64>) -> Result<Vec<String>, LoadError> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(io(e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            *read = Some(0);
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(LoadError::Fixed(io(e))),
     };
+    *read = Some(text.len() as u64);
     if !text.is_empty() && !text.ends_with('\n') {
-        return Err(corrupt("file ends with a partial line"));
+        return Err(LoadError::Partial(corrupt("file ends with a partial line")));
     }
     Ok(text.lines().map(str::to_string).collect())
+}
+
+/// Why a load failed: `Partial` (a cut last line) and `Ahead` (a checkpoint counting more records than were read) are what a reader
+/// sees when it reads while a writer appends; anything else (a bad line, a root or chain that does not match, an I/O error) is `Fixed`.
+enum LoadError {
+    Partial(LedgerError),
+    Ahead(LedgerError),
+    Fixed(LedgerError),
+}
+impl LoadError {
+    fn into_inner(self) -> LedgerError {
+        match self {
+            LoadError::Partial(e) | LoadError::Ahead(e) | LoadError::Fixed(e) => e,
+        }
+    }
+}
+
+/// The ledger files a load reads, in the order it reads them.
+const LEDGER_FILES: [&str; 3] = ["records.log", "checkpoints.log", "witnesses.log"];
+/// A read-only open that meets a cut line or a checkpoint ahead of its records reads again at most this many times in all...
+const READ_ATTEMPTS: u32 = 3;
+/// ...this long apart, and only when a file has changed since it was read (a writer is appending): a ledger whose files stay as
+/// they were read is refused at once, with the same error.
+const REREAD_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// Whether every ledger file a load read still has the length it had when read (0 when missing); files it did not reach are not looked at.
+fn unchanged_since(dir: &Path, read: &[Option<u64>; 3]) -> bool {
+    LEDGER_FILES
+        .iter()
+        .zip(read)
+        .all(|(f, r)| r.is_none_or(|n| fs::metadata(dir.join(f)).map_or(0, |m| m.len()) == n))
 }
 
 impl FileStore {
@@ -337,16 +374,30 @@ impl FileStore {
         if !dir.is_dir() {
             return Err(LedgerError::Io("the store directory does not exist".into()));
         }
-        let mut store = FileStore {
-            dir: dir.to_path_buf(),
-            _lock: None, // a read-only store never creates, locks or removes the lock file (test ro3 pins that)
-            core: Core::default(),
-            read_only: true,
-            repairs: Vec::new(),
-            poisoned: false,
-        };
-        store.load()?;
-        Ok(store)
+        let mut attempt = 1;
+        loop {
+            let mut store = FileStore {
+                dir: dir.to_path_buf(),
+                _lock: None, // a read-only store never creates, locks or removes the lock file (test ro3 pins that)
+                core: Core::default(),
+                read_only: true,
+                repairs: Vec::new(),
+                poisoned: false,
+            };
+            let mut read = [None; 3];
+            let e = match store.load_into(&mut read) {
+                Ok(()) => return Ok(store),
+                // a cut line or a checkpoint ahead of the records: what a read during an append sees; read again only while a file
+                // is still changing, at most READ_ATTEMPTS reads in all. Never for anything else, and never a repair or a write.
+                Err(LoadError::Partial(e) | LoadError::Ahead(e)) if attempt < READ_ATTEMPTS => e,
+                Err(e) => return Err(e.into_inner()),
+            };
+            std::thread::sleep(REREAD_WAIT);
+            if unchanged_since(dir, &read) {
+                return Err(e);
+            }
+            attempt += 1;
+        }
     }
 
     /// What the writer open repaired, one line each (empty when nothing was cut off).
@@ -490,33 +541,48 @@ impl FileStore {
     }
 
     fn load(&mut self) -> Result<(), LedgerError> {
-        for line in lines(&self.dir.join("records.log"))? {
+        self.load_into(&mut [None; 3])
+            .map_err(LoadError::into_inner)
+    }
+
+    /// Load the three files in order; `read` gets the byte length read from each (`None` for a file not reached).
+    fn load_into(&mut self, read: &mut [Option<u64>; 3]) -> Result<(), LoadError> {
+        let fixed = |m: &str| LoadError::Fixed(corrupt(m));
+        let recs = lines(&self.dir.join(LEDGER_FILES[0]), &mut read[0])?;
+        for line in recs {
             if line.bytes().any(|b| b.is_ascii_uppercase()) {
-                return Err(corrupt("a record line is not lower-case hex"));
+                return Err(fixed("a record line is not lower-case hex"));
             }
-            let bytes = hex::decode(&line).map_err(|_| corrupt("a record line is not hex"))?;
+            let bytes = hex::decode(&line).map_err(|_| fixed("a record line is not hex"))?;
             Core::check_record(&bytes)
-                .map_err(|_| corrupt("a stored record is empty or too large"))?;
+                .map_err(|_| fixed("a stored record is empty or too large"))?;
             self.core.push(&bytes);
         }
-        for line in lines(&self.dir.join("checkpoints.log"))? {
-            match crate::raw::parse_checkpoint_text(&line)? {
-                AnyCheckpoint::V2(cp) => {
-                    self.core
-                        .check_checkpoint_v2(&cp)
-                        .map_err(|_| corrupt("a checkpoint does not match the records"))?;
-                    self.core.checkpoints.push(AnyCheckpoint::V2(cp));
-                }
-                AnyCheckpoint::V1(cp) => {
-                    self.core
-                        .check_checkpoint(&cp)
-                        .map_err(|_| corrupt("a checkpoint does not match the records"))?;
-                    self.core.checkpoints.push(AnyCheckpoint::V1(cp));
-                }
+        let cps = lines(&self.dir.join(LEDGER_FILES[1]), &mut read[1])?;
+        for line in cps {
+            let cp = crate::raw::parse_checkpoint_text(&line).map_err(LoadError::Fixed)?;
+            let size = match &cp {
+                AnyCheckpoint::V1(c) => c.size,
+                AnyCheckpoint::V2(c) => c.size,
+            };
+            let r = match &cp {
+                AnyCheckpoint::V2(c) => self.core.check_checkpoint_v2(c),
+                AnyCheckpoint::V1(c) => self.core.check_checkpoint(c),
+            };
+            if r.is_err() {
+                let e = corrupt("a checkpoint does not match the records");
+                // counting records beyond those read: what a read sees when records were appended after it read them
+                return Err(if size > self.core.records.len() {
+                    LoadError::Ahead(e)
+                } else {
+                    LoadError::Fixed(e)
+                });
             }
+            self.core.checkpoints.push(cp);
         }
-        for line in lines(&self.dir.join("witnesses.log"))? {
-            Core::check_witness(&line).map_err(|_| corrupt("a witness line is not valid"))?;
+        let wits = lines(&self.dir.join(LEDGER_FILES[2]), &mut read[2])?;
+        for line in wits {
+            Core::check_witness(&line).map_err(|_| fixed("a witness line is not valid"))?;
             self.core.witnesses.push(line);
         }
         Ok(())

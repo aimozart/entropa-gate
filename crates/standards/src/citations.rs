@@ -121,6 +121,30 @@ impl Finding {
     }
 }
 
+/// A relative path of ordinary parts only: no root, no drive, no `..` or `.`, no backslash, so joining it to the repository root
+/// can never leave the root.
+fn inside_root(file: &str) -> bool {
+    !file.contains('\\')
+        && !file.contains(':')
+        && Path::new(file)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// Read `file` under `root` only when it resolves (links followed) to a place inside `root`: a path that climbs out, or a link
+/// inside the repository to a file outside it, reads as missing.
+fn read_inside(root: &Path, file: &str) -> std::io::Result<String> {
+    if !inside_root(file) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let real_root = root.canonicalize()?;
+    let real = root.join(file).canonicalize()?;
+    if !real.starts_with(&real_root) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    std::fs::read_to_string(real)
+}
+
 fn hex64(s: &str) -> bool {
     s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -146,6 +170,9 @@ pub fn parse(json: &str) -> Result<Citations, String> {
         .any(|g| g.cites.is_empty() || g.file.is_empty() || g.marker.is_empty())
     {
         return Err("every guardrail needs a file, a marker and at least one citation".into());
+    }
+    if c.guardrails.iter().any(|g| !inside_root(&g.file)) {
+        return Err("a guardrail's file must be a relative path inside the repository".into());
     }
     Ok(c)
 }
@@ -209,7 +236,7 @@ pub fn check(c: &Citations, lookup: &dyn Fn(&str, &str) -> Option<String>) -> Ve
 pub fn check_subjects(c: &Citations, root: &Path) -> Vec<Finding> {
     c.guardrails
         .iter()
-        .filter_map(|g| match std::fs::read_to_string(root.join(&g.file)) {
+        .filter_map(|g| match read_inside(root, &g.file) {
             Err(_) => Some(Finding::MissingSubject {
                 subject: g.id.clone(),
                 file: g.file.clone(),
