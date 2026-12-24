@@ -69,17 +69,42 @@ pub fn finish_append(dir: &Path, f: &File, was_empty: bool) -> Result<(), Append
     Ok(())
 }
 
-/// Create the directory `dir` if it is missing (its parents too) and, when it was created, sync its parent so its name survives a
-/// power loss. If that sync fails, the new (empty) directory is removed again and the error is returned.
+/// Create the directory `dir` if it is missing (its parents too), one level at a time from the first missing one, syncing the
+/// parent of each new level so every new name survives a power loss. If a level cannot be created or a sync fails, the levels
+/// this call created are removed again (deepest first) and the error is returned; levels that were there stay.
 pub fn create_dir_durably(dir: &Path) -> std::io::Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
-    fs::create_dir_all(dir)?;
-    let parent = dir.parent().unwrap_or(Path::new("."));
-    if let Err(e) = sync_dir(parent) {
-        let _ = fs::remove_dir(dir);
-        return Err(e);
+    // the missing levels, shallowest first
+    let mut missing = Vec::new();
+    let mut at = Some(dir);
+    while let Some(p) = at {
+        if p.as_os_str().is_empty() || p.exists() {
+            break;
+        }
+        missing.push(p.to_path_buf());
+        at = p.parent();
+    }
+    missing.reverse();
+    let mut created: Vec<&Path> = Vec::new();
+    for level in &missing {
+        let made = match fs::create_dir(level) {
+            Ok(()) => {
+                created.push(level);
+                Ok(())
+            }
+            // made at the same moment by someone else: not ours to remove, its name is theirs to sync
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && level.is_dir() => Ok(()),
+            Err(e) => Err(e),
+        };
+        let synced = made.and_then(|()| sync_dir(level.parent().unwrap_or(Path::new("."))));
+        if let Err(e) = synced {
+            for c in created.iter().rev() {
+                let _ = fs::remove_dir(c);
+            }
+            return Err(e);
+        }
     }
     Ok(())
 }
