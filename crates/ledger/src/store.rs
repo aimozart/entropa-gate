@@ -311,10 +311,93 @@ fn lines(path: &Path, read: &mut Option<u64>) -> Result<Vec<String>, LoadError> 
         Err(e) => return Err(LoadError::Fixed(io(e))),
     };
     *read = Some(text.len() as u64);
+    text_lines(&text)
+}
+
+/// The lines of a ledger file's text; a text that does not end with a newline is refused as `Partial`.
+fn text_lines(text: &str) -> Result<Vec<String>, LoadError> {
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(LoadError::Partial(corrupt("file ends with a partial line")));
     }
     Ok(text.lines().map(str::to_string).collect())
+}
+
+impl Core {
+    /// Load the record lines (lower-case hex, each a valid record).
+    fn load_records(&mut self, recs: Vec<String>) -> Result<(), LoadError> {
+        let fixed = |m: &str| LoadError::Fixed(corrupt(m));
+        for line in recs {
+            if line.bytes().any(|b| b.is_ascii_uppercase()) {
+                return Err(fixed("a record line is not lower-case hex"));
+            }
+            let bytes = hex::decode(&line).map_err(|_| fixed("a record line is not hex"))?;
+            Core::check_record(&bytes)
+                .map_err(|_| fixed("a stored record is empty or too large"))?;
+            self.push(&bytes);
+        }
+        Ok(())
+    }
+
+    /// Load the checkpoint lines; each must match the records loaded.
+    fn load_checkpoints(&mut self, cps: Vec<String>) -> Result<(), LoadError> {
+        for line in cps {
+            let cp = crate::raw::parse_checkpoint_text(&line).map_err(LoadError::Fixed)?;
+            let size = match &cp {
+                AnyCheckpoint::V1(c) => c.size,
+                AnyCheckpoint::V2(c) => c.size,
+            };
+            let r = match &cp {
+                AnyCheckpoint::V2(c) => self.check_checkpoint_v2(c),
+                AnyCheckpoint::V1(c) => self.check_checkpoint(c),
+            };
+            if r.is_err() {
+                let e = corrupt("a checkpoint does not match the records");
+                // counting records beyond those read: what a read sees when records were appended after it read them
+                return Err(if size > self.records.len() {
+                    LoadError::Ahead(e)
+                } else {
+                    LoadError::Fixed(e)
+                });
+            }
+            self.checkpoints.push(cp);
+        }
+        Ok(())
+    }
+
+    /// Load the witness lines.
+    fn load_witnesses(&mut self, wits: Vec<String>) -> Result<(), LoadError> {
+        for line in wits {
+            Core::check_witness(&line)
+                .map_err(|_| LoadError::Fixed(corrupt("a witness line is not valid")))?;
+            self.witnesses.push(line);
+        }
+        Ok(())
+    }
+}
+
+impl MemoryStore {
+    /// A store holding the given bytes of `records.log`, `checkpoints.log` and `witnesses.log` (empty for a missing file), checked
+    /// line by line as a file store's load checks them: a cut last line, a bad line, or a checkpoint that does not match the records is
+    /// refused. Nothing is read from or written to a file.
+    pub fn from_ledger_bytes(
+        records: &[u8],
+        checkpoints: &[u8],
+        witnesses: &[u8],
+    ) -> Result<MemoryStore, LedgerError> {
+        let text = |b: &[u8]| {
+            std::str::from_utf8(b)
+                .map(str::to_string)
+                .map_err(|_| corrupt("a ledger file is not text"))
+        };
+        let mut core = Core::default();
+        let load = |core: &mut Core| -> Result<(), LoadError> {
+            core.load_records(text_lines(&text(records).map_err(LoadError::Fixed)?)?)?;
+            core.load_checkpoints(text_lines(&text(checkpoints).map_err(LoadError::Fixed)?)?)?;
+            core.load_witnesses(text_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)
+        };
+        load(&mut core).map_err(LoadError::into_inner)?;
+        Ok(MemoryStore { core })
+    }
 }
 
 /// Why a load failed: `Partial` (a cut last line) and `Ahead` (a checkpoint counting more records than were read) are what a reader
@@ -552,45 +635,12 @@ impl FileStore {
 
     /// Load the three files in order; `read` gets the byte length read from each (`None` for a file not reached).
     fn load_into(&mut self, read: &mut [Option<u64>; 3]) -> Result<(), LoadError> {
-        let fixed = |m: &str| LoadError::Fixed(corrupt(m));
         let recs = lines(&self.dir.join(LEDGER_FILES[0]), &mut read[0])?;
-        for line in recs {
-            if line.bytes().any(|b| b.is_ascii_uppercase()) {
-                return Err(fixed("a record line is not lower-case hex"));
-            }
-            let bytes = hex::decode(&line).map_err(|_| fixed("a record line is not hex"))?;
-            Core::check_record(&bytes)
-                .map_err(|_| fixed("a stored record is empty or too large"))?;
-            self.core.push(&bytes);
-        }
+        self.core.load_records(recs)?;
         let cps = lines(&self.dir.join(LEDGER_FILES[1]), &mut read[1])?;
-        for line in cps {
-            let cp = crate::raw::parse_checkpoint_text(&line).map_err(LoadError::Fixed)?;
-            let size = match &cp {
-                AnyCheckpoint::V1(c) => c.size,
-                AnyCheckpoint::V2(c) => c.size,
-            };
-            let r = match &cp {
-                AnyCheckpoint::V2(c) => self.core.check_checkpoint_v2(c),
-                AnyCheckpoint::V1(c) => self.core.check_checkpoint(c),
-            };
-            if r.is_err() {
-                let e = corrupt("a checkpoint does not match the records");
-                // counting records beyond those read: what a read sees when records were appended after it read them
-                return Err(if size > self.core.records.len() {
-                    LoadError::Ahead(e)
-                } else {
-                    LoadError::Fixed(e)
-                });
-            }
-            self.core.checkpoints.push(cp);
-        }
+        self.core.load_checkpoints(cps)?;
         let wits = lines(&self.dir.join(LEDGER_FILES[2]), &mut read[2])?;
-        for line in wits {
-            Core::check_witness(&line).map_err(|_| fixed("a witness line is not valid"))?;
-            self.core.witnesses.push(line);
-        }
-        Ok(())
+        self.core.load_witnesses(wits)
     }
 
     fn write_line(&mut self, file: &str, line: &str) -> Result<(), LedgerError> {
