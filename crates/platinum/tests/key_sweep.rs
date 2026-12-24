@@ -3,26 +3,39 @@
 //! removes such a name when it is a regular file on the same device and inode as the key file it names, and reports every
 //! other name of that exact pattern without removing it (a different file may be the only copy of a key). Links are never
 //! followed, other names and other directories are never touched, and the reading commands never sweep. Synthetic keys only.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 use entropa_platinum::{init, sweep_key_copies};
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 use std::process::Command;
 
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("keysweep-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 fn node(tag: &str) -> PathBuf {
     let d = scratch(tag).join("node");
     init(&d).unwrap();
     d
 }
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 fn exists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 /// a same-inode copy, a different-inode lookalike, a link, an orphan, names that do not match, and a copy below the directory
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 fn plant(d: &Path) {
     std::fs::hard_link(d.join("decisions.key"), d.join(".decisions.key.tmp-4242-0")).unwrap();
     std::fs::write(
@@ -48,6 +61,8 @@ fn plant(d: &Path) {
     )
     .unwrap();
 }
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 const UNTOUCHED: [&str; 10] = [
     ".evidence.key.tmp-4242-1",
     ".decisions.key.tmp-4242-2",
@@ -60,10 +75,14 @@ const UNTOUCHED: [&str; 10] = [
     "sub/.decisions.key.tmp-1-1",
     "decisions.key",
 ];
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 fn exe() -> &'static str {
     env!("CARGO_BIN_EXE_entropa-platinum")
 }
 
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 #[test]
 fn k1_only_a_same_inode_copy_is_removed_and_every_name_of_the_pattern_gets_one_line() {
     let d = node("k1");
@@ -95,6 +114,8 @@ fn k1_only_a_same_inode_copy_is_removed_and_every_name_of_the_pattern_gets_one_l
     assert_eq!(sweep_key_copies(&d).len(), 3);
 }
 
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 #[test]
 fn k2_the_reading_commands_never_sweep_and_keys_add_does() {
     let d = node("k2");
@@ -130,6 +151,8 @@ fn k2_the_reading_commands_never_sweep_and_keys_add_does() {
     }
 }
 
+// Unix only: the sweep compares device and inode, and the tests plant hard links and symlinks.
+#[cfg(unix)]
 #[test]
 fn k3_init_sweeps_before_it_refuses_an_initialised_directory() {
     let d = node("k3");
