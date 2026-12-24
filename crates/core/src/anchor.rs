@@ -135,8 +135,7 @@ pub struct CheckpointV3 {
 
 /// A role name a v3 checkpoint may carry: 1 to 32 bytes of lower-case ASCII letters.
 pub fn role_ok(role: &str) -> bool {
-    let _ = role;
-    true
+    (1..=32).contains(&role.len()) && role.bytes().all(|b| b.is_ascii_lowercase())
 }
 
 /// The bytes a v3 checkpoint signs: domain tag, log id, role length (one byte) and role, counter, previous digest, root, size,
@@ -150,8 +149,21 @@ pub fn digest_v3(
     size: usize,
     timestamp: u64,
 ) -> Option<Vec<u8>> {
-    let _ = (log_id, role, counter, prev, root, size, timestamp);
-    Some(Vec::new())
+    if !role_ok(role) {
+        return None;
+    }
+    let mut d = Vec::with_capacity(V3_DOMAIN.len() + 32 + 1 + role.len() + 8 + 32 + 32 + 8 + 8);
+    d.extend_from_slice(V3_DOMAIN);
+    d.extend_from_slice(log_id);
+    // role_ok bounds the length to 32, so it fits one byte
+    d.push(role.len() as u8);
+    d.extend_from_slice(role.as_bytes());
+    d.extend_from_slice(&counter.to_be_bytes());
+    d.extend_from_slice(prev);
+    d.extend_from_slice(root);
+    d.extend_from_slice(&(size as u64).to_be_bytes());
+    d.extend_from_slice(&timestamp.to_be_bytes());
+    Some(d)
 }
 
 impl CheckpointV3 {
@@ -169,12 +181,23 @@ impl CheckpointV3 {
     }
     /// The hash the NEXT checkpoint carries as `prev`: it covers the signed bytes and the signature.
     pub fn chain_digest(&self) -> Hash {
-        [0u8; 32]
+        let mut h = blake3::Hasher::new();
+        h.update(b"entropa-checkpoint-chain-v3\0");
+        // a refused role has no signed bytes; its chain digest still differs from any valid one (the role is hashed instead)
+        match self.digest() {
+            Some(d) => h.update(&d),
+            None => h.update(self.role.as_bytes()),
+        };
+        h.update(self.signature.as_bytes());
+        *h.finalize().as_bytes()
     }
     /// Does the signature verify under `expected_pubkey_hex`, is that the key the checkpoint claims, and is the role valid?
     pub fn verify_signature(&self, expected_pubkey_hex: &str) -> bool {
-        let _ = expected_pubkey_hex;
-        true
+        let Some(digest) = self.digest() else {
+            return false;
+        };
+        self.proposer_pubkey == expected_pubkey_hex
+            && crate::pqc::verify_hex(expected_pubkey_hex, &digest, &self.signature)
     }
 }
 
@@ -190,8 +213,26 @@ pub fn sign_v3<S: CheckpointSigner>(
     size: usize,
     timestamp: u64,
 ) -> Result<CheckpointV3, SignError> {
-    let _ = (signer, log_id, role, counter, prev, root, size, timestamp);
-    Err(SignError::Backend("not built yet".into()))
+    let digest = digest_v3(log_id, role, counter, prev, root, size, timestamp)
+        .ok_or_else(|| SignError::Backend("the checkpoint role is not valid".into()))?;
+    let signature = signer.try_sign_hex(&digest)?;
+    let pubkey = signer.pubkey_hex();
+    if !crate::pqc::verify_hex(&pubkey, &digest, &signature) {
+        return Err(SignError::Backend(
+            "signature does not verify under the signer's public key".into(),
+        ));
+    }
+    Ok(CheckpointV3 {
+        log_id: *log_id,
+        role: role.to_string(),
+        counter,
+        prev: *prev,
+        root: *root,
+        size,
+        timestamp,
+        proposer_pubkey: pubkey,
+        signature,
+    })
 }
 
 /// What an outside holder keeps: hash-only (size, root, optional counter) and, better, the signed checkpoint itself.
