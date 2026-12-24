@@ -1,0 +1,25 @@
+[package]
+name = "entropa-witnessd-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+entropa-witnessd = { path = ".." }
+entropa-core = { path = "../../core" }
+entropa-witness = { path = "../../witness" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+serde_json = "1"
+hex = "0.4"
+
+[workspace]
+
+[[bin]]
+name = "http_request"
+path = "fuzz_targets/http_request.rs"
+test = false
+doc = false
