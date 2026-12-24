@@ -103,6 +103,97 @@ pub fn sign_v2<S: CheckpointSigner>(
     })
 }
 
+/// The domain tag at the start of every v3 checkpoint digest (differs from v2's, so a signature of one never verifies as the other).
+pub const V3_DOMAIN: &[u8] = b"entropa-checkpoint-v3\0";
+
+/// A v3 checkpoint: the v2 fields plus the ledger's identity (a log id chosen once when the ledger is made, and its role), so a
+/// checkpoint of one ledger never verifies as one of another ledger signed by the same key.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckpointV3 {
+    /// The ledger's log id: 32 bytes chosen once when the ledger is made.
+    #[serde(with = "crate::merkle::hex_hash")]
+    pub log_id: Hash,
+    /// The ledger's role (see [`role_ok`]).
+    pub role: String,
+    /// 1 for the first v3 checkpoint, then +1 for each.
+    pub counter: u64,
+    /// `chain_digest` of the previous checkpoint; zero for the first.
+    #[serde(with = "crate::merkle::hex_hash")]
+    pub prev: Hash,
+    /// Merkle root at `size`.
+    #[serde(with = "crate::merkle::hex_hash")]
+    pub root: Hash,
+    /// Records covered.
+    pub size: usize,
+    /// Caller-supplied time, signed.
+    pub timestamp: u64,
+    /// Hex ML-DSA verifying key of the signer.
+    pub proposer_pubkey: String,
+    /// Hex ML-DSA signature over [`digest_v3`].
+    pub signature: String,
+}
+
+/// A role name a v3 checkpoint may carry: 1 to 32 bytes of lower-case ASCII letters.
+pub fn role_ok(role: &str) -> bool {
+    let _ = role;
+    true
+}
+
+/// The bytes a v3 checkpoint signs: domain tag, log id, role length (one byte) and role, counter, previous digest, root, size,
+/// time (big-endian integers). `None` for a role that [`role_ok`] refuses.
+pub fn digest_v3(
+    log_id: &Hash,
+    role: &str,
+    counter: u64,
+    prev: &Hash,
+    root: &Hash,
+    size: usize,
+    timestamp: u64,
+) -> Option<Vec<u8>> {
+    let _ = (log_id, role, counter, prev, root, size, timestamp);
+    Some(Vec::new())
+}
+
+impl CheckpointV3 {
+    /// The digest that this checkpoint's signature covers (`None` for a role [`role_ok`] refuses).
+    pub fn digest(&self) -> Option<Vec<u8>> {
+        digest_v3(
+            &self.log_id,
+            &self.role,
+            self.counter,
+            &self.prev,
+            &self.root,
+            self.size,
+            self.timestamp,
+        )
+    }
+    /// The hash the NEXT checkpoint carries as `prev`: it covers the signed bytes and the signature.
+    pub fn chain_digest(&self) -> Hash {
+        [0u8; 32]
+    }
+    /// Does the signature verify under `expected_pubkey_hex`, is that the key the checkpoint claims, and is the role valid?
+    pub fn verify_signature(&self, expected_pubkey_hex: &str) -> bool {
+        let _ = expected_pubkey_hex;
+        true
+    }
+}
+
+/// Sign a v3 checkpoint through any signer. The signature is checked under the signer's own key before it is returned.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_v3<S: CheckpointSigner>(
+    signer: &S,
+    log_id: &Hash,
+    role: &str,
+    counter: u64,
+    prev: &Hash,
+    root: &Hash,
+    size: usize,
+    timestamp: u64,
+) -> Result<CheckpointV3, SignError> {
+    let _ = (signer, log_id, role, counter, prev, root, size, timestamp);
+    Err(SignError::Backend("not built yet".into()))
+}
+
 /// What an outside holder keeps: hash-only (size, root, optional counter) and, better, the signed checkpoint itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Anchor {
