@@ -35,6 +35,8 @@ pub enum AnyCheckpoint {
     V1(Checkpoint),
     /// Signs a domain tag, a counter, the previous digest, root, size and time.
     V2(CheckpointV2),
+    /// The v2 fields plus the ledger's log id and role, under the v3 domain tag.
+    V3(CheckpointV3),
 }
 
 /// The bytes a v2 checkpoint signs: domain tag, counter, previous digest, root, size, time (big-endian integers).
@@ -299,18 +301,21 @@ impl AnyCheckpoint {
         match self {
             AnyCheckpoint::V1(c) => c.size,
             AnyCheckpoint::V2(c) => c.size,
+            AnyCheckpoint::V3(c) => c.size,
         }
     }
     fn root(&self) -> Hash {
         match self {
             AnyCheckpoint::V1(c) => c.root,
             AnyCheckpoint::V2(c) => c.root,
+            AnyCheckpoint::V3(c) => c.root,
         }
     }
     fn pubkey(&self) -> &str {
         match self {
             AnyCheckpoint::V1(c) => &c.proposer_pubkey,
             AnyCheckpoint::V2(c) => &c.proposer_pubkey,
+            AnyCheckpoint::V3(c) => &c.proposer_pubkey,
         }
     }
     /// The signature verifies under the key the checkpoint itself claims.
@@ -318,12 +323,14 @@ impl AnyCheckpoint {
         match self {
             AnyCheckpoint::V1(c) => c.verify_signature(&c.proposer_pubkey),
             AnyCheckpoint::V2(c) => c.verify_signature(&c.proposer_pubkey),
+            AnyCheckpoint::V3(c) => c.verify_signature(&c.proposer_pubkey),
         }
     }
     fn counter(&self) -> Option<u64> {
         match self {
             AnyCheckpoint::V1(_) => None,
             AnyCheckpoint::V2(c) => Some(c.counter),
+            AnyCheckpoint::V3(c) => Some(c.counter),
         }
     }
 }
@@ -336,28 +343,46 @@ fn root_at(leaves: &[Hash], size: usize) -> Option<Hash> {
     Some(crate::merkle::root(&leaves[..size]).unwrap_or_else(|| crate::merkle::leaf_hash(b"")))
 }
 
-/// The v2 checkpoints form one chain: counters 1, 2, 3.. with each `prev` equal to the chain digest of the one before (zero for the first).
+/// The v2 and v3 checkpoints form one chain: counters 1, 2, 3.. with each `prev` equal to the chain digest of the one before (zero
+/// for the first). A ledger may start v1, continue v2 and then v3; nothing older may follow a newer one (a downgrade), and every v3
+/// checkpoint names the same log id and role.
 fn chain_ok(cps: &[AnyCheckpoint]) -> bool {
-    // a ledger may start v1 and continue v2 (the v2 chain starts at the switch: counter 1, previous digest zero); once a v2 checkpoint exists a v1 one may not follow (a downgrade)
-    let mut last: Option<&CheckpointV2> = None;
+    // the chain position after the last v2 or v3 checkpoint: (counter, chain digest, it was v3)
+    let mut last: Option<(u64, Hash, bool)> = None;
+    let mut ledger: Option<(&Hash, &str)> = None;
     for c in cps {
-        match c {
+        let (counter, prev, v3) = match c {
             AnyCheckpoint::V1(_) => {
                 if last.is_some() {
                     return false;
                 }
+                continue;
             }
-            AnyCheckpoint::V2(c) => {
-                let (want_counter, want_prev) = match last {
-                    None => (1, [0u8; 32]),
-                    Some(p) => (p.counter + 1, p.chain_digest()),
-                };
-                if c.counter != want_counter || c.prev != want_prev {
+            AnyCheckpoint::V2(c) => (c.counter, c.prev, false),
+            AnyCheckpoint::V3(c) => {
+                if ledger.is_some_and(|(l, r)| *l != c.log_id || r != c.role) {
                     return false;
                 }
-                last = Some(c);
+                ledger = Some((&c.log_id, &c.role));
+                (c.counter, c.prev, true)
             }
+        };
+        if !v3 && last.is_some_and(|(_, _, was_v3)| was_v3) {
+            return false;
         }
+        let (want_counter, want_prev) = match last {
+            None => (1, [0u8; 32]),
+            Some((n, d, _)) => (n + 1, d),
+        };
+        if counter != want_counter || prev != want_prev {
+            return false;
+        }
+        let digest = match c {
+            AnyCheckpoint::V2(c) => c.chain_digest(),
+            AnyCheckpoint::V3(c) => c.chain_digest(),
+            AnyCheckpoint::V1(_) => return false,
+        };
+        last = Some((counter, digest, v3));
     }
     true
 }
@@ -365,12 +390,15 @@ fn chain_ok(cps: &[AnyCheckpoint]) -> bool {
 fn clock_ok(cps: &[AnyCheckpoint]) -> bool {
     let mut last = 0u64;
     for c in cps {
-        if let AnyCheckpoint::V2(c) = c {
-            if c.timestamp < last {
-                return false;
-            }
-            last = c.timestamp;
+        let ts = match c {
+            AnyCheckpoint::V1(_) => continue,
+            AnyCheckpoint::V2(c) => c.timestamp,
+            AnyCheckpoint::V3(c) => c.timestamp,
+        };
+        if ts < last {
+            return false;
         }
+        last = ts;
     }
     true
 }

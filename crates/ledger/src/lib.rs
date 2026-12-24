@@ -25,6 +25,7 @@ compile_error!(
 pub mod faults;
 #[cfg(feature = "engine")]
 mod generator;
+pub mod header;
 mod keys;
 mod plain;
 mod platinum;

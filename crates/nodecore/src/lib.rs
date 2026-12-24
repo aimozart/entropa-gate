@@ -84,12 +84,21 @@ pub struct Receipt {
     pub set_aside: Vec<String>,
 }
 
+/// The refusal a v1 or v2 writer gives on a ledger whose last checkpoint is v3.
+fn after_v3() -> NodeError {
+    NodeError::Store(
+        StoreStage::Checkpoint,
+        "the ledger has v3 checkpoints; a v2 checkpoint cannot follow them".into(),
+    )
+}
+
 /// Set aside the records no checkpoint covers (a writer died between a record line and its checkpoint), so the store again
 /// holds only acknowledged, checkpointed records before this append is written.
 fn set_aside_uncovered(store: &mut FileStore) -> Result<Vec<String>, NodeError> {
     let covered = match store.any_checkpoints().last() {
         Some(AnyCheckpoint::V1(c)) => c.size,
         Some(AnyCheckpoint::V2(c)) => c.size,
+        Some(AnyCheckpoint::V3(c)) => c.size,
         None => 0,
     };
     store
@@ -353,6 +362,10 @@ fn append_record(
         match &cp {
             AnyCheckpoint::V1(c) => warm.w.put_checkpoint(c),
             AnyCheckpoint::V2(c) => warm.w.put_checkpoint_v2(c),
+            // no writer of this version makes a v3 checkpoint
+            AnyCheckpoint::V3(_) => Err(entropa_ledger::LedgerError::Invalid(
+                "a v3 checkpoint is not written by this version".into(),
+            )),
         }
         .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
         #[cfg(feature = "faults")]
@@ -362,6 +375,7 @@ fn append_record(
         let (size, root) = match &cp {
             AnyCheckpoint::V1(c) => (c.size, c.root),
             AnyCheckpoint::V2(c) => (c.size, c.root),
+            AnyCheckpoint::V3(c) => (c.size, c.root),
         };
         Ok(Receipt {
             index: index as u64,
@@ -401,10 +415,13 @@ pub fn append(
         &fields.subject_hash,
         |w, root, size| {
             // a v1 checkpoint may not follow a v2 one (a downgrade): refuse BEFORE the record is written, so no record is left without its checkpoint
-            if matches!(w.last_checkpoint(), Some(AnyCheckpoint::V2(_))) {
+            if matches!(
+                w.last_checkpoint(),
+                Some(AnyCheckpoint::V2(_) | AnyCheckpoint::V3(_))
+            ) {
                 return Err(NodeError::Store(
                     StoreStage::Checkpoint,
-                    "a v1 checkpoint cannot follow a v2 checkpoint".into(),
+                    "a v1 checkpoint cannot follow a v2 or v3 checkpoint".into(),
                 ));
             }
             sign_checkpoint(&Dyn(signer), &root, size, fields.ts)
@@ -466,6 +483,8 @@ pub fn append_record_v2(
 ) -> Result<Receipt, NodeError> {
     append_record(&dir.join(sub), record, "", |w, root, size| {
         let (counter, prev, last_time) = match w.last_checkpoint() {
+            // a ledger that has moved to v3 is not written by this version's v2 writer (it would be a downgrade)
+            Some(AnyCheckpoint::V3(_)) => return Err(after_v3()),
             Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
             Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
             None => (1, [0u8; 32], 0),
@@ -494,6 +513,7 @@ pub fn append_record_v2_to(
     leaves.push(leaf_hash(record));
     let root = merkle_root(&leaves).ok_or_else(|| NodeError::Io("empty tree".into()))?;
     let (counter, prev, last_time) = match store.any_checkpoints().last() {
+        Some(AnyCheckpoint::V3(_)) => return Err(after_v3()),
         Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
         Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
         None => (1, [0u8; 32], 0),
@@ -572,6 +592,7 @@ pub fn verify_store<S: LedgerStore>(
         let ok = match cp {
             AnyCheckpoint::V1(c) => c.verify_signature(pubkey_hex),
             AnyCheckpoint::V2(c) => c.verify_signature(pubkey_hex),
+            AnyCheckpoint::V3(c) => c.verify_signature(pubkey_hex),
         };
         if !ok {
             return v(format!("checkpoint {n}: signature does not verify"));

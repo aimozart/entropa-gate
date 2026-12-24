@@ -1188,6 +1188,7 @@ fn approvals_log(dir: &Path) -> Res<TransparencyLog> {
         let ok = match &cp {
             entropa_core::anchor::AnyCheckpoint::V1(c) => c.verify_signature(&pubkey),
             entropa_core::anchor::AnyCheckpoint::V2(c) => c.verify_signature(&pubkey),
+            entropa_core::anchor::AnyCheckpoint::V3(c) => c.verify_signature(&pubkey),
         };
         if !ok {
             return Err(GateError::Verify(

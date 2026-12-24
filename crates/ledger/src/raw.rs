@@ -1,6 +1,6 @@
 //! INS2 slice 2b: read the ledger files RAW (records.log, checkpoints.log), without the store's own refusals, so a verifier can say WHICH way a ledger is wrong.
 use crate::LedgerError;
-use entropa_core::anchor::{AnyCheckpoint, CheckpointV2};
+use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
 use entropa_core::merkle::{leaf_hash, Hash};
 use entropa_core::transparency_log::Checkpoint;
 use std::io::{BufRead, BufReader, Read};
@@ -17,7 +17,7 @@ const MAX_RECORD_BYTES: usize = 64 * 1024;
 pub struct RawLedger {
     /// Leaf hash of each record, in order.
     pub leaves: Vec<Hash>,
-    /// Every checkpoint line, v1 or v2.
+    /// Every checkpoint line, v1, v2 or v3.
     pub checkpoints: Vec<AnyCheckpoint>,
 }
 
@@ -65,7 +65,7 @@ fn bounded_lines(
 
 /// True when any hex field of a checkpoint line holds an upper-case digit (the documented layout is lower case).
 pub(crate) fn upper_case_hex_field(v: &serde_json::Value) -> bool {
-    ["root", "prev", "signature", "proposer_pubkey"]
+    ["root", "prev", "signature", "proposer_pubkey", "log_id"]
         .iter()
         .filter_map(|k| v.get(*k).and_then(serde_json::Value::as_str))
         .any(|t| t.bytes().any(|b| b.is_ascii_uppercase()))
@@ -81,10 +81,21 @@ const V2_KEYS: [&str; 7] = [
     "counter",
     "prev",
 ];
+const V3_KEYS: [&str; 9] = [
+    "root",
+    "size",
+    "timestamp",
+    "proposer_pubkey",
+    "signature",
+    "counter",
+    "prev",
+    "log_id",
+    "role",
+];
 /// Largest whole number that survives a round trip through JSON numbers everywhere (the bound the anchor decoder uses).
 const MAX_SAFE_INT: u64 = (1 << 53) - 1;
 
-/// One checkpoint line: strict JSON (a repeated key is refused), a CLOSED key set per version (a line with a `counter` is v2; v1: root, size, timestamp, proposer_pubkey, signature; v2 adds counter and prev),
+/// One checkpoint line: strict JSON (a repeated key is refused), a CLOSED key set per version (a line with a `log_id` is v3, one with a `counter` is v2; v1: root, size, timestamp, proposer_pubkey, signature; v2 adds counter and prev; v3 adds log_id and role, a role of the shape `role_ok` accepts),
 /// whole numbers not above 2^53 - 1, lower-case hex. Any other line is `Corrupt` with a fixed text that never echoes it.
 pub(crate) fn parse_checkpoint_text(text: &str) -> Result<AnyCheckpoint, LedgerError> {
     let v = entropa_witness::strict_json::from_str(text)
@@ -92,8 +103,16 @@ pub(crate) fn parse_checkpoint_text(text: &str) -> Result<AnyCheckpoint, LedgerE
     let Some(obj) = v.as_object() else {
         return Err(corrupt("a checkpoint line is not valid"));
     };
-    let v2 = obj.contains_key("counter");
-    let want: &[&str] = if v2 { &V2_KEYS } else { &V1_KEYS };
+    // the version is read from the closed key set: a line with a log id is v3, one with a counter is v2
+    let v3 = obj.contains_key("log_id");
+    let v2 = !v3 && obj.contains_key("counter");
+    let want: &[&str] = if v3 {
+        &V3_KEYS
+    } else if v2 {
+        &V2_KEYS
+    } else {
+        &V1_KEYS
+    };
     if obj.len() != want.len() || !want.iter().all(|k| obj.contains_key(*k)) {
         return Err(corrupt(
             "a checkpoint line has unexpected or missing fields",
@@ -111,7 +130,14 @@ pub(crate) fn parse_checkpoint_text(text: &str) -> Result<AnyCheckpoint, LedgerE
     if upper_case_hex_field(&v) {
         return Err(corrupt("a checkpoint hex field is not lower-case"));
     }
-    if v2 {
+    if v3 {
+        let cp = serde_json::from_value::<CheckpointV3>(v)
+            .map_err(|_| corrupt("a checkpoint line is not valid"))?;
+        if !entropa_core::anchor::role_ok(&cp.role) {
+            return Err(corrupt("a checkpoint line is not valid"));
+        }
+        Ok(AnyCheckpoint::V3(cp))
+    } else if v2 {
         serde_json::from_value::<CheckpointV2>(v)
             .map(AnyCheckpoint::V2)
             .map_err(|_| corrupt("a checkpoint line is not valid"))
@@ -190,6 +216,9 @@ pub fn read_raw_with(
         checkpoints.push(parse_checkpoint(l)?);
         Ok(())
     })?;
+    // every v3 line must name the ledger in the header (and a header that is present must be valid)
+    let header = crate::header::read_header(dir)?;
+    crate::header::check_header(header.as_ref(), &checkpoints)?;
     Ok(RawLedger {
         leaves,
         checkpoints,

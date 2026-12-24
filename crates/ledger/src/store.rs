@@ -1,7 +1,7 @@
 //! The append-only ledger store: a shared core with a file-backed and an in-memory front.
 
 use crate::LedgerError;
-use entropa_core::anchor::{AnyCheckpoint, CheckpointV2};
+use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
 use entropa_core::merkle::{leaf_hash, node_hash, Hash};
 use entropa_core::transparency_log::Checkpoint;
 use std::fs::{self, OpenOptions};
@@ -127,6 +127,7 @@ impl Core {
             let (last_size, last_root) = match last {
                 AnyCheckpoint::V1(c) => (c.size, c.root),
                 AnyCheckpoint::V2(c) => (c.size, c.root),
+                AnyCheckpoint::V3(c) => (c.size, c.root),
             };
             if size < last_size || (size == last_size && root != last_root) {
                 return Err(LedgerError::Invalid(
@@ -139,9 +140,41 @@ impl Core {
 
     fn check_checkpoint(&self, cp: &Checkpoint) -> Result<(), LedgerError> {
         self.check_parts(cp.size, cp.root)?;
-        if matches!(self.checkpoints.last(), Some(AnyCheckpoint::V2(_))) {
+        if matches!(
+            self.checkpoints.last(),
+            Some(AnyCheckpoint::V2(_) | AnyCheckpoint::V3(_))
+        ) {
             return Err(LedgerError::Invalid(
-                "a v1 checkpoint cannot follow a v2 checkpoint".into(),
+                "a v1 checkpoint cannot follow a v2 or v3 checkpoint".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The counter and chain digest the next v2 or v3 checkpoint must carry: one past the last v2 or v3 checkpoint (1 and zero when there is none).
+    fn next_in_chain(&self) -> (u64, Hash) {
+        match self.checkpoints.last() {
+            Some(AnyCheckpoint::V2(p)) => (p.counter + 1, p.chain_digest()),
+            Some(AnyCheckpoint::V3(p)) => (p.counter + 1, p.chain_digest()),
+            _ => (1, [0u8; 32]),
+        }
+    }
+
+    /// A v3 checkpoint: it continues the v2 or v3 chain (counter plus one, the previous chain digest; 1 and zero when it is the first)
+    /// and names the same log id and role as the v3 checkpoint before it. That it names the ledger in its header is checked on load.
+    fn check_checkpoint_v3(&self, cp: &CheckpointV3) -> Result<(), LedgerError> {
+        self.check_parts(cp.size, cp.root)?;
+        if let Some(AnyCheckpoint::V3(p)) = self.checkpoints.last() {
+            if p.log_id != cp.log_id || p.role != cp.role {
+                return Err(LedgerError::Invalid(
+                    "the v3 checkpoint names another ledger than the one before it".into(),
+                ));
+            }
+        }
+        let (want_counter, want_prev) = self.next_in_chain();
+        if cp.counter != want_counter || cp.prev != want_prev {
+            return Err(LedgerError::Invalid(
+                "the v3 checkpoint does not continue the chain".into(),
             ));
         }
         Ok(())
@@ -150,10 +183,12 @@ impl Core {
     /// A v2 checkpoint: the counter is the previous v2 counter plus one (1 for the first, which may follow v1 ones), `prev` is the chain digest of the previous v2 checkpoint (zero for the first).
     fn check_checkpoint_v2(&self, cp: &CheckpointV2) -> Result<(), LedgerError> {
         self.check_parts(cp.size, cp.root)?;
-        let (want_counter, want_prev) = match self.checkpoints.last() {
-            Some(AnyCheckpoint::V2(p)) => (p.counter + 1, p.chain_digest()),
-            _ => (1, [0u8; 32]),
-        };
+        if matches!(self.checkpoints.last(), Some(AnyCheckpoint::V3(_))) {
+            return Err(LedgerError::Invalid(
+                "a v2 checkpoint cannot follow a v3 checkpoint".into(),
+            ));
+        }
+        let (want_counter, want_prev) = self.next_in_chain();
         if cp.counter != want_counter || cp.prev != want_prev {
             return Err(LedgerError::Invalid(
                 "the v2 checkpoint does not continue the chain".into(),
@@ -169,6 +204,13 @@ impl Core {
             .map(|c| match c {
                 AnyCheckpoint::V1(c) => c.clone(),
                 AnyCheckpoint::V2(c) => Checkpoint {
+                    root: c.root,
+                    size: c.size,
+                    timestamp: c.timestamp,
+                    proposer_pubkey: c.proposer_pubkey.clone(),
+                    signature: c.signature.clone(),
+                },
+                AnyCheckpoint::V3(c) => Checkpoint {
                     root: c.root,
                     size: c.size,
                     timestamp: c.timestamp,
@@ -352,8 +394,10 @@ impl Core {
             let size = match &cp {
                 AnyCheckpoint::V1(c) => c.size,
                 AnyCheckpoint::V2(c) => c.size,
+                AnyCheckpoint::V3(c) => c.size,
             };
             let r = match &cp {
+                AnyCheckpoint::V3(c) => self.check_checkpoint_v3(c),
                 AnyCheckpoint::V2(c) => self.check_checkpoint_v2(c),
                 AnyCheckpoint::V1(c) => self.check_checkpoint(c),
             };
@@ -385,7 +429,8 @@ impl Core {
 impl MemoryStore {
     /// A store holding the given bytes of `records.log`, `checkpoints.log` and `witnesses.log` (empty for a missing file), checked
     /// line by line as a file store's load checks them: a cut last line, a bad line, or a checkpoint that does not match the records is
-    /// refused. Nothing is read from or written to a file.
+    /// refused. No ledger header is given, so a v3 checkpoint is refused (as a file store refuses one with no header). Nothing is read
+    /// from or written to a file.
     pub fn from_ledger_bytes(
         records: &[u8],
         checkpoints: &[u8],
@@ -400,7 +445,9 @@ impl MemoryStore {
         let load = |core: &mut Core| -> Result<(), LoadError> {
             core.load_records(text_lines(&text(records).map_err(LoadError::Fixed)?)?)?;
             core.load_checkpoints(text_lines(&text(checkpoints).map_err(LoadError::Fixed)?)?)?;
-            core.load_witnesses(text_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)
+            core.load_witnesses(text_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)?;
+            // no ledger header is given here, so a v3 checkpoint is refused, as a file store refuses one with no header
+            crate::header::check_header(None, &core.checkpoints).map_err(LoadError::Fixed)
         };
         load(&mut core).map_err(LoadError::into_inner)?;
         Ok(MemoryStore { core })
@@ -518,6 +565,7 @@ impl FileStore {
                 let size = match crate::raw::parse_checkpoint_text(line)? {
                     AnyCheckpoint::V1(c) => c.size,
                     AnyCheckpoint::V2(c) => c.size,
+                    AnyCheckpoint::V3(c) => c.size,
                 };
                 if size > whole {
                     return Err(corrupt("a cut record line is counted by a checkpoint"));
@@ -573,6 +621,7 @@ impl FileStore {
         let covered = match self.core.checkpoints.last() {
             Some(AnyCheckpoint::V1(c)) => c.size,
             Some(AnyCheckpoint::V2(c)) => c.size,
+            Some(AnyCheckpoint::V3(c)) => c.size,
             None => 0,
         };
         if keep < covered {
@@ -646,6 +695,10 @@ impl FileStore {
         self.core.load_records(recs)?;
         let cps = lines(&self.dir.join(LEDGER_FILES[1]), &mut read[1])?;
         self.core.load_checkpoints(cps)?;
+        // the header is only a label: each v3 line signs its own log id and role, and must name the ledger the header names
+        let header = crate::header::read_header(&self.dir).map_err(LoadError::Fixed)?;
+        crate::header::check_header(header.as_ref(), &self.core.checkpoints)
+            .map_err(LoadError::Fixed)?;
         let wits = lines(&self.dir.join(LEDGER_FILES[2]), &mut read[2])?;
         self.core.load_witnesses(wits)
     }
@@ -832,6 +885,7 @@ impl FileStore {
         let covered = match &last {
             Some(AnyCheckpoint::V1(c)) => c.size,
             Some(AnyCheckpoint::V2(c)) => c.size,
+            Some(AnyCheckpoint::V3(c)) => c.size,
             None => 0,
         };
         if covered != size {
@@ -971,6 +1025,7 @@ impl WarmWriter {
             let (last_size, last_root) = match last {
                 AnyCheckpoint::V1(c) => (c.size, c.root),
                 AnyCheckpoint::V2(c) => (c.size, c.root),
+                AnyCheckpoint::V3(c) => (c.size, c.root),
             };
             if size < last_size || (size == last_size && root != last_root) {
                 return Err(LedgerError::Invalid(

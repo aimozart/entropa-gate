@@ -36,6 +36,11 @@ fn checkpoint_json(c: &AnyCheckpoint) -> Value {
         AnyCheckpoint::V2(c) => {
             json!({"v": 2, "counter": c.counter, "prev": hex::encode(c.prev), "root": hex::encode(c.root), "size": c.size, "timestamp": c.timestamp, "proposer_pubkey": c.proposer_pubkey, "signature": c.signature})
         }
+        // every field, so nothing is dropped; this anchor format has no place for the ledger id, and its decoder refuses a v3
+        // checkpoint, so a v3 ledger's anchor is refused at export (never written as a hash-only or v2 anchor)
+        AnyCheckpoint::V3(c) => {
+            json!({"v": 3, "log_id": hex::encode(c.log_id), "role": c.role, "counter": c.counter, "prev": hex::encode(c.prev), "root": hex::encode(c.root), "size": c.size, "timestamp": c.timestamp, "proposer_pubkey": c.proposer_pubkey, "signature": c.signature})
+        }
     }
 }
 
@@ -203,6 +208,11 @@ pub fn decode_anchor(text: &str) -> Result<(Anchor, String), AnchorFileError> {
         let (cp_size, cp_root, cp_counter, cp_key) = match cp {
             AnyCheckpoint::V1(c) => (c.size, c.root, None, c.proposer_pubkey.as_str()),
             AnyCheckpoint::V2(c) => (c.size, c.root, Some(c.counter), c.proposer_pubkey.as_str()),
+            AnyCheckpoint::V3(_) => {
+                return Err(invalid(
+                    "a v3 checkpoint has no place in this anchor format",
+                ))
+            }
         };
         if cp_size != size || cp_root != root || cp_counter != counter {
             return Err(invalid("the checkpoint disagrees with the anchor fields"));
