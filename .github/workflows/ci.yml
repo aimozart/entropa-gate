@@ -34,18 +34,56 @@ env:
   STATE_CASES: "16"
   IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES H1_CASES DLP_CASES WTP_CASES ENTROPA_REQUIRE_TOOLS AT_BATTERY_PER_CLASS INCREMENTAL_BIG_APPENDS HARDENING_CASES TRY_CONTRACT_CALLS CRASH_CASES STATE_CASES"
 jobs:
-  check:
+  # the pull request gate, as three parallel jobs (the same steps and case caps as the one job it replaced, nothing lowered or
+  # dropped), and the aggregate `check` that fails unless all three succeeded
+  check-lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: free disk (remove preinstalled toolchains no job uses)
         run: scripts/ci-free-disk.sh
-      - name: fmt, clippy, test, doc, deny, audit
-        run: scripts/check.sh
+      - name: guard scripts, fmt, clippy (default and all features), doc, deny, audit
+        run: scripts/check.sh lint
       - name: free disk and size of the build output
         if: always()
         run: df -h / && du -sh target 2>/dev/null || true
+  check-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: free disk (remove preinstalled toolchains no job uses)
+        run: scripts/ci-free-disk.sh
+      - name: test (default features)
+        run: scripts/check.sh test
+      - name: free disk and size of the build output
+        if: always()
+        run: df -h / && du -sh target 2>/dev/null || true
+  check-test-all:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: free disk (remove preinstalled toolchains no job uses)
+        run: scripts/ci-free-disk.sh
+      - name: test (all features)
+        run: scripts/check.sh test-all
+      - name: free disk and size of the build output
+        if: always()
+        run: df -h / && du -sh target 2>/dev/null || true
+  check:
+    # runs even when a part failed (a skipped required check would count as passed) and fails unless every part succeeded
+    if: always()
+    needs: [check-lint, check-test, check-test-all]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: every part of the gate succeeded
+        run: |
+          test "${{ needs.check-lint.result }}" = success
+          test "${{ needs.check-test.result }}" = success
+          test "${{ needs.check-test-all.result }}" = success
   browser-verifier:
     # the browser (wasm) verifier built with no randomness source, run over the whole bundle corpus (and pinned to a log
     # key) in node and in the real page under headless Chrome; any verdict that differs from the native one fails the job
