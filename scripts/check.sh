@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
 # The standard gate: fmt, clippy -D warnings, test --locked, doc, deny, audit, plus the public-readiness preflight (S0j). Needs docker only.
+# Optional stage, so CI can run the gate as parallel jobs: lint (the guard scripts, fmt, both clippy runs, doc, deny, audit),
+# test (test, default features) or test-all (test, all features). No stage runs every stage, in the order it always had.
 set -euo pipefail
+stage="${1:-all}"
+case "$stage" in
+  all) ;;
+  lint) ;;
+  test) ;;
+  test-all) ;;
+  *) echo "usage: scripts/check.sh [lint|test|test-all]" >&2; exit 2 ;;
+esac
+want() { [ "$stage" = all ] || [ "$stage" = "$1" ]; }
 source "$(dirname "$0")/lib-docker.sh"
 [ -d "$ROOT/admin-ui/dist" ] || "$ROOT/scripts/build-admin-ui.sh"
+if want lint; then
 scripts/check-site-links.sh
 scripts/tests/windows-names.sh
 scripts/tests/gitattributes-lf.sh
@@ -41,14 +53,12 @@ scripts/tests/ci-knobs.sh
 scripts/tests/ci-split.sh
 scripts/tests/ci-disk.sh
 scripts/tests/detector-pinned-only.sh
-in_dev bash -ec '
-set -x
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-cargo deny check
-cargo audit
-'
+scripts/tests/ci-check-split.sh
+fi
+cmds=("set -x")
+want lint && cmds+=('cargo fmt --all -- --check' 'cargo clippy --workspace --all-targets --locked -- -D warnings')
+want test && cmds+=('cargo test --workspace --locked')
+want lint && cmds+=('cargo clippy --workspace --all-targets --all-features --locked -- -D warnings')
+want test-all && cmds+=('cargo test --workspace --all-features --locked')
+want lint && cmds+=('RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked' 'cargo deny check' 'cargo audit')
+in_dev bash -ec "$(printf '%s\n' "${cmds[@]}")"
