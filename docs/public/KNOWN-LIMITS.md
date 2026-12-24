@@ -100,6 +100,8 @@ A plain list of what is not done, not tested, or not decided. It is part of the 
 - The two reproducible builds ran on one host; reproducibility on another machine is not shown. [evidence: docs/evidence/s2/]
 - The ledger copy for 10,000 records is 250 MB; a 1,000-record variant is 25 MB. [evidence: stage record, not published]
 - The explorer pages were tested with a simulated page model, not in a real browser, and nothing is deployed. [evidence: docs/evidence/ls2/]
+- The mock explorer bundle (`entropa-mockview`) reads the ledger's files once and builds every page and the optional `ledger.tar` from those bytes after they verify, so a change to the directory while it runs cannot put unverified bytes in the bundle. Two limits follow: a read that meets a line a writer is still appending is refused (the run is refused, not retried; run it again), and a ledger file of 8 GiB or more is refused as too large for a tar entry (ustar holds at most 8 GiB - 1 bytes) rather than written with a wrong size. [evidence: crates/mockview/tests/once.rs]
+- The browser verifier's `pin_reserve(n)` gives a buffer of at most 64 bytes whatever `n` is, so a caller that writes more than 64 bytes there writes past it inside the module's memory. The page refuses a pin over 64 bytes before calling it; the corpus runner in `tools/bv1/` does not check, and its pins come from the corpus manifest. [evidence: crates/bundle-verify/web/page.js, tools/bv1/run-corpus.mjs]
 - Verification inside the browser does not exist; the native corpus it would be held to does. [evidence: docs/evidence/browser-corpus/]
 
 ## About this build
