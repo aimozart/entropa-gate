@@ -20,6 +20,7 @@ scripts/tests/ci-platforms.sh
 scripts/tests/keys-unix-tests.sh
 scripts/tests/no-faults-in-release.sh
 scripts/tests/no-faults-in-release-cases.sh
+scripts/tests/store-file-writes-cases.sh
 scripts/tests/container-limits.sh
 scripts/tests/container-caps.sh
 scripts/tests/mutants-speed.sh
