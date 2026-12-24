@@ -1,6 +1,89 @@
 //! Making new and replaced files durable: a new name lives in its directory, so the directory is synced after a file is
 //! created or renamed into it (Unix). Windows cannot open a directory to sync it; there the name is left to the file system.
 
+use std::fs::{self, File, OpenOptions};
+use std::path::Path;
+
+/// The error text when a new name could not be made durable.
+pub const DIR_SYNC_FAILED: &str =
+    "cannot make the store directory durable (a new file's name may be lost on power loss)";
+
+/// Sync the directory `dir`, so that names created or renamed in it survive a power loss. Unix only: elsewhere this does
+/// nothing (a directory cannot be opened for a sync there).
+pub fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "sync-seam"))]
+    if seam::note_dir_sync() {
+        return Err(std::io::Error::other(
+            "a directory sync failure asked for by a test",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        let d = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        File::open(d)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Sync a file's data (and its length).
+pub fn sync_data(f: &File) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "sync-seam"))]
+    seam::note_data_sync();
+    f.sync_data()
+}
+
+/// Open the line file at `path` to append (created if missing), and say whether it was empty: its first line then needs the
+/// directory synced too, see [`finish_append`].
+pub fn open_append(path: &Path) -> std::io::Result<(File, bool)> {
+    let f = OpenOptions::new().create(true).append(true).open(path)?;
+    let empty = f.metadata()?.len() == 0;
+    Ok((f, empty))
+}
+
+/// Why an append was not made durable.
+#[derive(Debug)]
+pub enum AppendError {
+    /// Writing or syncing the file failed.
+    Io(std::io::Error),
+    /// The file's first line was written but its name could not be made durable; the file was cut back to empty.
+    DirSync,
+}
+
+/// After writing to a file opened by [`open_append`]: sync its data, and when it was empty (its name may be new) sync the
+/// directory `dir`. If that directory sync fails, the file is cut back to empty (so the next append syncs the directory again)
+/// and the append is refused.
+pub fn finish_append(dir: &Path, f: &File, was_empty: bool) -> Result<(), AppendError> {
+    sync_data(f).map_err(AppendError::Io)?;
+    if was_empty && sync_dir(dir).is_err() {
+        f.set_len(0)
+            .and_then(|()| sync_data(f))
+            .map_err(AppendError::Io)?;
+        return Err(AppendError::DirSync);
+    }
+    Ok(())
+}
+
+/// Create the directory `dir` if it is missing (its parents too) and, when it was created, sync its parent so its name survives a
+/// power loss. If that sync fails, the new (empty) directory is removed again and the error is returned.
+pub fn create_dir_durably(dir: &Path) -> std::io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    let parent = dir.parent().unwrap_or(Path::new("."));
+    if let Err(e) = sync_dir(parent) {
+        let _ = fs::remove_dir(dir);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Tests only (the ledger's unit tests, or the `sync-seam` feature, which only the tests of tiers, platinum and gate turn on and
 /// which a release build refuses): counts this thread's directory syncs, data syncs and renames, and can make the next directory
 /// sync fail. It only records; with no failure asked for, nothing behaves differently.
@@ -30,12 +113,10 @@ pub mod seam {
     pub fn fail_next() {
         FAIL_NEXT_DIR_SYNC.with(|f| f.set(true));
     }
-    #[allow(dead_code)]
     pub(crate) fn note_dir_sync() -> bool {
         DIR_SYNCS.with(|c| c.set(c.get() + 1));
         FAIL_NEXT_DIR_SYNC.with(|f| f.replace(false))
     }
-    #[allow(dead_code)]
     pub(crate) fn note_data_sync() {
         DATA_SYNCS.with(|c| c.set(c.get() + 1));
     }

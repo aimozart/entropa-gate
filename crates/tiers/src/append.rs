@@ -79,7 +79,7 @@ impl IncrementalLedger {
 
     fn lock(&self) -> Result<(std::fs::File, std::fs::File), String> {
         let d = self.ledger_dir();
-        std::fs::create_dir_all(&d).map_err(|e| io("create dir", e))?;
+        entropa_ledger::durable::create_dir_durably(&d).map_err(|e| io("create dir", e))?;
         let f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -208,14 +208,18 @@ impl IncrementalLedger {
     }
 
     fn write_line(&self, file: &str, line: &str) -> Result<(), String> {
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.ledger_dir().join(file))
-            .map_err(|e| io(file, e))?;
+        // a file's first line makes the file's name new: its directory is synced too before the line is acknowledged
+        let d = self.ledger_dir();
+        let (mut f, was_empty) =
+            entropa_ledger::durable::open_append(&d.join(file)).map_err(|e| io(file, e))?;
         f.write_all(format!("{line}\n").as_bytes())
             .map_err(|e| io(file, e))?;
-        f.sync_data().map_err(|e| io(file, e))
+        entropa_ledger::durable::finish_append(&d, &f, was_empty).map_err(|e| match e {
+            entropa_ledger::durable::AppendError::Io(e) => io(file, e),
+            entropa_ledger::durable::AppendError::DirSync => {
+                entropa_ledger::durable::DIR_SYNC_FAILED.to_string()
+            }
+        })
     }
 
     /// Make a ledger that a kill left with a record but no checkpoint verifiable again, WITHOUT appending anything: signs and appends a checkpoint over the current tree. `Ok(true)` when it repaired.

@@ -316,7 +316,7 @@ impl FileStore {
     /// the stored checkpoints. A last line cut off without its newline is first saved aside and dropped (see `repairs`),
     /// unless a stored checkpoint counts it, which fails.
     pub fn open(dir: &Path) -> Result<FileStore, LedgerError> {
-        fs::create_dir_all(dir).map_err(io)?;
+        crate::durable::create_dir_durably(dir).map_err(io)?;
         let lock = take_writer_lock(dir)?;
         let mut store = FileStore {
             dir: dir.to_path_buf(),
@@ -401,6 +401,9 @@ impl FileStore {
             // the cut bytes are kept before anything is dropped
             f.write_all(tail).map_err(io)?;
             f.sync_all().map_err(io)?;
+            // and the side file's name is made durable before the cut bytes are dropped
+            crate::durable::sync_dir(&self.dir)
+                .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))?;
             let w = OpenOptions::new()
                 .write(true)
                 .open(self.dir.join(file))
@@ -478,6 +481,8 @@ impl FileStore {
         // the bytes are kept before anything is dropped
         f.write_all(tail).map_err(io)?;
         f.sync_all().map_err(io)?;
+        crate::durable::sync_dir(&self.dir)
+            .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))?;
         let w = OpenOptions::new().write(true).open(&path).map_err(io)?;
         w.set_len(off as u64).map_err(io)?;
         w.sync_all().map_err(io)?;
@@ -537,11 +542,8 @@ impl FileStore {
 
 /// Append one line to `dir/file` and sync it (the one write path of both writers, so the test fault points cover both).
 fn write_line_at(dir: &Path, file: &str, line: &str) -> Result<(), LedgerError> {
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(file))
-        .map_err(io)?;
+    // a file's first line makes the file's name new: its directory is synced too before the line is acknowledged
+    let (mut f, was_empty) = crate::durable::open_append(&dir.join(file)).map_err(io)?;
     #[cfg(feature = "faults")]
     {
         let point = if file == "records.log" {
@@ -566,7 +568,12 @@ fn write_line_at(dir: &Path, file: &str, line: &str) -> Result<(), LedgerError> 
         }
     }
     f.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
-    f.sync_data().map_err(io)
+    crate::durable::finish_append(dir, &f, was_empty).map_err(|e| match e {
+        crate::durable::AppendError::Io(e) => io(e),
+        crate::durable::AppendError::DirSync => {
+            LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into())
+        }
+    })
 }
 
 impl LedgerStore for FileStore {
