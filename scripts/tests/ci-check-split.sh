@@ -7,15 +7,20 @@
 #     with the free-disk step and timeout-minutes, and a job `check` that needs all three (the name a watcher looks for),
 #     always runs, and fails unless each of the three succeeded (a skipped required check would count as passed);
 #  4. the scheduled full-tests job still runs check.sh with no stage (the full proof);
-#  5. the top-level case caps and IN_DEV_PASS_ENV are exactly the values pinned below (a change to them is a bar change).
+#  5. the top-level case caps and IN_DEV_PASS_ENV are exactly the values pinned below (a change to them is a bar change);
+#  6. nothing lets a failing part pass: no continue-on-error and no env (a case cap set again) anywhere in the three jobs or the
+#     aggregate, no if: on a job or on its check.sh step (another step may only be if: always()), the aggregate's run block is
+#     exactly its three result tests, and every command and guard above is on a line of check.sh that is not a comment.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 fail=0; ok() { echo "ok   $1"; }; bad() { echo "FAIL $1"; fail=1; }
 C=scripts/check.sh
 W=.github/workflows/ci.yml
-grep -qE '^stage="?\$\{1:-all\}"?' "$C" && ok "check.sh takes a stage, all by default" || bad "check.sh does not take a stage (stage=\${1:-all})"
+# check.sh without its comment lines: a command commented out is not run
+live="$(grep -vE '^[[:space:]]*#' "$C")"
+grep -qE '^stage="?\$\{1:-all\}"?' <<< "$live" && ok "check.sh takes a stage, all by default" || bad "check.sh does not take a stage (stage=\${1:-all})"
 for s in lint test test-all; do
-  grep -qE "(^|[^a-z-])$s\)" "$C" && ok "check.sh has the stage $s" || bad "check.sh has no stage $s"
+  grep -qE "(^|[^a-z-])$s\)" <<< "$live" && ok "check.sh has the stage $s" || bad "check.sh has no stage $s"
 done
 for cmd in 'cargo fmt --all -- --check' \
            'cargo clippy --workspace --all-targets --locked -- -D warnings' \
@@ -24,7 +29,7 @@ for cmd in 'cargo fmt --all -- --check' \
            'cargo test --workspace --all-features --locked' \
            'RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked' \
            'cargo deny check' 'cargo audit'; do
-  grep -qF -- "$cmd" "$C" && ok "check.sh runs: $cmd" || bad "check.sh no longer runs: $cmd"
+  grep -qF -- "$cmd" <<< "$live" && ok "check.sh runs: $cmd" || bad "check.sh no longer runs: $cmd"
 done
 # every guard script of the gate (today's list, pinned) is still run by check.sh
 for g in check-site-links windows-names gitattributes-lf cfg-unix no-urandom-keys cfg-unix-tests ci-browser-verifier \
@@ -33,9 +38,9 @@ for g in check-site-links windows-names gitattributes-lf cfg-unix no-urandom-key
          container-limits container-caps mutants-speed mutants-output-dir fuzz-locks-agree build-admin-ui-retry \
          gitignore-baseline governance-checks public-gitignore vendor-optional ci-case-caps ci-quality ci-triggers \
          ci-deps-opt ci-knobs ci-split ci-disk detector-pinned-only ci-check-split; do
-  grep -qE "scripts/(tests/)?$g\.sh" "$C" && ok "check.sh runs the guard $g" || bad "check.sh does not run the guard $g"
+  grep -qE "scripts/(tests/)?$g\.sh" <<< "$live" && ok "check.sh runs the guard $g" || bad "check.sh does not run the guard $g"
 done
-grep -q 'scripts/preflight-if-vendored.sh' "$C" && ok "check.sh runs the vendored preflight" || bad "check.sh does not run the vendored preflight"
+grep -q 'scripts/preflight-if-vendored.sh' <<< "$live" && ok "check.sh runs the vendored preflight" || bad "check.sh does not run the vendored preflight"
 out="$(python3 - "$W" <<'PY'
 import re, sys
 lines = open(sys.argv[1]).read().split("\n")
@@ -72,6 +77,15 @@ for j, stage in [("check-lint", "lint"), ("check-test", "test"), ("check-test-al
     print(f"disk {j} {'ok' if 'scripts/ci-free-disk.sh' in b else 'bad'}")
     print(f"timeout {j} {'ok' if re.search(r'^    timeout-minutes:\s*\d+', b, re.M) else 'bad'}")
     print(f"pull_request {j} {'ok' if 'if:' not in b.split('steps:')[0] else 'bad:conditional'}")
+    print(f"continue-on-error {j} {'ok' if 'continue-on-error' not in b else 'bad'}")
+    own_env = re.search(r"^\s+env:", b, re.M)
+    print(f"own-env {j} {'bad:sets_env' if own_env else 'ok'}")
+    # the steps: the check.sh step has no if:, another step may only run always()
+    steps = re.split(r"^      - ", b.split("steps:", 1)[-1], flags=re.M)[1:]
+    gate = [st for st in steps if "scripts/check.sh" in st]
+    print(f"gate-step {j} {'ok' if len(gate) == 1 and 'if:' not in gate[0] else 'bad:conditional or not one'}")
+    other_ifs = [l.strip() for st in steps if st not in gate for l in st.split(chr(10)) if l.strip().startswith('if:')]
+    print(f"other-steps {j} {'ok' if all(x == 'if: always()' for x in other_ifs) else 'bad:' + ';'.join(other_ifs).replace(' ', '_')}")
 agg = "\n".join(jobs.get("check", []))
 need = re.search(r"needs:\s*\[([^\]]*)\]", agg)
 names = {n.strip() for n in need.group(1).split(",")} if need else set()
@@ -80,6 +94,15 @@ print(f"aggregate-runs-nothing check {'ok' if 'check.sh' not in agg else 'bad'}"
 # a job whose needs failed is skipped, and a skipped required check counts as passed: the aggregate must always run and fail
 # unless every part succeeded
 print(f"aggregate-always check {'ok' if re.search(r'^    if:\s*always\(\)', agg, re.M) else 'bad'}")
+print(f"aggregate-continue check {'ok' if 'continue-on-error' not in agg else 'bad'}")
+agg_env = re.search(r"^\s+env:", agg, re.M)
+print(f"aggregate-env check {'bad' if agg_env else 'ok'}")
+# the run block is exactly the three result tests, nothing before, after or appended to them
+run = re.search(r"^        run: \|\n((?:          .*\n?)+)", agg, re.M)
+body = [l.strip() for l in run.group(1).split(chr(10)) if l.strip()] if run else []
+want = ['test "${{ needs.%s.result }}" = success' % j for j in ("check-lint", "check-test", "check-test-all")]
+print(f"aggregate-tests check {'ok' if body == want else 'bad:not_exactly_the_three_tests'}")
+print(f"aggregate-steps check {'ok' if agg.count(chr(10) + '      - ') == 1 else 'bad:not_one_step'}")
 for j in ("check-lint", "check-test", "check-test-all"):
     print(f"aggregate-result {j} {'ok' if re.search(r'needs\.' + re.escape(j) + r'\.result', agg) else 'bad'}")
 full = "\n".join(jobs.get("full-tests", []))
