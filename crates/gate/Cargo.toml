@@ -39,6 +39,7 @@ name = "plant_checkpoints"
 required-features = ["plant"]
 
 [dev-dependencies]
+entropa-ledger = { path = "../ledger", features = ["sync-seam"] }
 entropa-gate = { path = ".", features = ["issue"] }
 entropa-platinum = { path = "../platinum" }
 sha2 = "0.10"
