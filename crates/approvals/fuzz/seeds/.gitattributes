@@ -1,0 +1,2 @@
+# fuzz seeds are stored with LF like every text file here; the HTTP parser accepts LF line ends, so HTTP seeds use them
+* text=auto eol=lf
