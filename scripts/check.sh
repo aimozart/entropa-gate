@@ -41,6 +41,7 @@ scripts/tests/ci-knobs.sh
 scripts/tests/ci-split.sh
 scripts/tests/ci-disk.sh
 scripts/tests/detector-pinned-only.sh
+scripts/tests/ci-check-split.sh
 in_dev bash -ec '
 set -x
 cargo fmt --all -- --check
