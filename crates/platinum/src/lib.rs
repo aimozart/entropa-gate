@@ -268,6 +268,12 @@ fn write_new_key(path: &Path) -> Res<()> {
     new_private_file(path, format!("{}\n", hex::encode(seed)).as_bytes())
 }
 
+/// Look in the node directory `dir` (not below it) for copies of a key file that a crash left under the writer's temporary
+/// name. (Stub: not implemented.)
+pub fn sweep_key_copies(_dir: &Path) -> Vec<String> {
+    Vec::new()
+}
+
 /// Create the optional or a missing key of one ledger (never overwrites an existing file).
 pub fn keys_add(dir: &Path, ledger: Ledger) -> Res<()> {
     entropa_ledger::durable::create_dir_durably(dir)
