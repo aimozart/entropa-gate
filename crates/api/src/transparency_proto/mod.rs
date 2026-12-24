@@ -17,6 +17,8 @@
 //! partner's records (payload hashes and labels), their submission times and how many there are.
 
 #[cfg(test)]
+mod body_tests;
+#[cfg(test)]
 mod contact_route_tests;
 #[cfg(test)]
 mod dedupe_tests;

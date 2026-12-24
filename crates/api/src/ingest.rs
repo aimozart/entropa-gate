@@ -212,6 +212,10 @@ pub fn router<P: Publisher + 'static, D: PartnerDirectory + 'static>(
 }
 
 #[cfg(test)]
+#[path = "ingest_body_tests.rs"]
+mod body_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::partner_directory::FakePartnerDirectory;
