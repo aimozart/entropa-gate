@@ -353,7 +353,7 @@ impl FileStore {
     /// the stored checkpoints. A last line cut off without its newline is first saved aside and dropped (see `repairs`),
     /// unless a stored checkpoint counts it, which fails.
     pub fn open(dir: &Path) -> Result<FileStore, LedgerError> {
-        fs::create_dir_all(dir).map_err(io)?;
+        crate::durable::create_dir_durably(dir).map_err(io)?;
         let lock = take_writer_lock(dir)?;
         let mut store = FileStore {
             dir: dir.to_path_buf(),
@@ -452,6 +452,9 @@ impl FileStore {
             // the cut bytes are kept before anything is dropped
             f.write_all(tail).map_err(io)?;
             f.sync_all().map_err(io)?;
+            // and the side file's name is made durable before the cut bytes are dropped
+            crate::durable::sync_dir(&self.dir)
+                .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))?;
             let w = OpenOptions::new()
                 .write(true)
                 .open(self.dir.join(file))
@@ -529,6 +532,8 @@ impl FileStore {
         // the bytes are kept before anything is dropped
         f.write_all(tail).map_err(io)?;
         f.sync_all().map_err(io)?;
+        crate::durable::sync_dir(&self.dir)
+            .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))?;
         let w = OpenOptions::new().write(true).open(&path).map_err(io)?;
         w.set_len(off as u64).map_err(io)?;
         w.sync_all().map_err(io)?;
@@ -603,11 +608,8 @@ impl FileStore {
 
 /// Append one line to `dir/file` and sync it (the one write path of both writers, so the test fault points cover both).
 fn write_line_at(dir: &Path, file: &str, line: &str) -> Result<(), LedgerError> {
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(file))
-        .map_err(io)?;
+    // a file's first line makes the file's name new: its directory is synced too before the line is acknowledged
+    let (mut f, was_empty) = crate::durable::open_append(&dir.join(file)).map_err(io)?;
     #[cfg(feature = "faults")]
     {
         let point = if file == "records.log" {
@@ -632,7 +634,12 @@ fn write_line_at(dir: &Path, file: &str, line: &str) -> Result<(), LedgerError> 
         }
     }
     f.write_all(format!("{line}\n").as_bytes()).map_err(io)?;
-    f.sync_data().map_err(io)
+    crate::durable::finish_append(dir, &f, was_empty).map_err(|e| match e {
+        crate::durable::AppendError::Io(e) => io(e),
+        crate::durable::AppendError::DirSync => {
+            LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into())
+        }
+    })
 }
 
 impl LedgerStore for FileStore {
@@ -958,6 +965,132 @@ impl WarmWriter {
         let line =
             serde_json::to_string(cp).map_err(|_| LedgerError::Invalid("checkpoint".into()))?;
         self.write_checkpoint(&line, AnyCheckpoint::V2(cp.clone()))
+    }
+}
+
+#[cfg(test)]
+mod dir_sync_tests {
+    use super::*;
+    use crate::durable::seam::{count, fail_next};
+    use entropa_core::transparency_log::TransparencyLog;
+    use entropa_core::Probe;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    fn dir(tag: &str) -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        // under the build's target directory: the ledger sources never read the environment (static check n1)
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ledger-unit-tmp")
+            .join(format!("dir-sync-{tag}-{}-{n}", std::process::id()))
+    }
+    fn key() -> Probe {
+        Probe::from_signing_key_hex(&hex::encode([4u8; 32])).unwrap()
+    }
+
+    #[test]
+    fn ds1_creating_each_ledger_file_syncs_the_directory_once() {
+        let d = dir("ds1");
+        let mut s = FileStore::open(&d).unwrap();
+        let mut log = TransparencyLog::new();
+        let c0 = count();
+        s.append(b"record-0").unwrap();
+        assert_eq!(
+            count() - c0,
+            1,
+            "first record: the new records.log name is not made durable"
+        );
+        log.append(b"record-0");
+        s.put_checkpoint(&log.checkpoint(&key(), 100)).unwrap();
+        assert_eq!(
+            count() - c0,
+            2,
+            "first checkpoint: the new checkpoints.log name is not made durable"
+        );
+    }
+
+    #[test]
+    fn ds2_a_new_store_directory_syncs_its_parent() {
+        let d = dir("ds2");
+        let c0 = count();
+        let _s = FileStore::open(&d).unwrap();
+        assert!(
+            count() - c0 >= 1,
+            "the new store directory's name is not made durable"
+        );
+    }
+
+    #[test]
+    fn ds3_a_side_file_is_made_durable_before_the_cut_bytes_are_dropped() {
+        let d = dir("ds3");
+        let mut s = FileStore::open(&d).unwrap();
+        s.append(b"record-0").unwrap();
+        drop(s);
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(d.join("records.log"))
+            .unwrap();
+        f.write_all(b"7265").unwrap();
+        drop(f);
+        let c0 = count();
+        let s = FileStore::open(&d).unwrap();
+        assert_eq!(s.repairs.len(), 1);
+        assert_eq!(count() - c0, 1, "the side file's name is not made durable");
+        // an uncovered record set aside: its side file too
+        let mut s = s;
+        s.append(b"record-1").unwrap();
+        let c1 = count();
+        s.set_aside_records_after(0).unwrap();
+        assert_eq!(
+            count() - c1,
+            1,
+            "the set-aside file's name is not made durable"
+        );
+    }
+
+    #[test]
+    fn ds4_later_appends_do_not_sync_the_directory() {
+        let d = dir("ds4");
+        let mut s = FileStore::open(&d).unwrap();
+        let mut log = TransparencyLog::new();
+        s.append(b"record-0").unwrap();
+        log.append(b"record-0");
+        s.put_checkpoint(&log.checkpoint(&key(), 100)).unwrap();
+        let c0 = count();
+        for i in 1..100u64 {
+            let r = format!("record-{i}");
+            s.append(r.as_bytes()).unwrap();
+            log.append(r.as_bytes());
+            s.put_checkpoint(&log.checkpoint(&key(), 100 + i)).unwrap();
+        }
+        assert_eq!(
+            count() - c0,
+            0,
+            "a directory sync on an append to an existing file"
+        );
+        drop(s);
+        let c1 = count();
+        let _s = FileStore::open(&d).unwrap();
+        let _r = FileStore::open_read_only(&d).unwrap();
+        assert_eq!(
+            count() - c1,
+            0,
+            "a directory sync when opening an existing sound store"
+        );
+    }
+
+    #[test]
+    fn ds5_a_failed_directory_sync_refuses_the_append() {
+        let d = dir("ds5");
+        let mut s = FileStore::open(&d).unwrap();
+        fail_next();
+        let e = s.append(b"record-0").expect_err(
+            "the first record was acknowledged though its file name may not be durable",
+        );
+        assert_eq!(
+            format!("{e:?}"),
+            "Io(\"cannot make the store directory durable (a new file's name may be lost on power loss)\")"
+        );
     }
 }
 

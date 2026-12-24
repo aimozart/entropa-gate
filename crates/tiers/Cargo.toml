@@ -24,6 +24,7 @@ sha2 = "0.10"
 libc = "0.2"
 
 [dev-dependencies]
+entropa-ledger = { path = "../ledger", features = ["sync-seam"] }
 entropa-platinum = { path = "../platinum" }
 proptest = "1"
 
