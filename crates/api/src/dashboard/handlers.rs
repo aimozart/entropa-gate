@@ -140,7 +140,9 @@ pub(crate) async fn limit_login_verify(
 /// `POST /api/dashboard/login/request` -- always returns the same response, at once, whether or not the email belongs to
 /// a real customer: the account lookup, the code save and the email run after the answer, so neither the body nor the
 /// timing can be used to enumerate registered customers.
-pub(crate) async fn login_request(Json(body): Json<LoginRequestBody>) -> impl IntoResponse {
+pub(crate) async fn login_request(
+    crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<LoginRequestBody>,
+) -> impl IntoResponse {
     let email = body.email.trim().to_string();
     answer_then_run_bounded(async move {
         let Some(partner) = crate::admin::store::find_partner_by_email(&email).await else {
@@ -175,7 +177,9 @@ pub(crate) struct LoginVerifyBody {
 /// `POST /api/dashboard/login/verify` -- exchanges a correct code for a
 /// session token. Fails closed (503) if the session secret isn't configured,
 /// same posture as the admin panel's own auth.
-pub(crate) async fn login_verify(Json(body): Json<LoginVerifyBody>) -> axum::response::Response {
+pub(crate) async fn login_verify(
+    crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<LoginVerifyBody>,
+) -> axum::response::Response {
     let Some(secret) = session_secret() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -265,7 +269,7 @@ pub(crate) struct ContactBody {
 
 pub(crate) async fn contact(
     axum::extract::Extension(CustomerSlug(slug)): axum::extract::Extension<CustomerSlug>,
-    Json(body): Json<ContactBody>,
+    crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<ContactBody>,
 ) -> axum::response::Response {
     let Some(partner) = crate::admin::store::get_partner(&slug).await else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();

@@ -34,6 +34,7 @@ pub mod persistence;
 pub mod probe_key;
 pub mod pubsub;
 pub mod pull_subscriber;
+mod refusal;
 pub mod secret;
 pub mod sequencer;
 pub mod transparency_persistence;

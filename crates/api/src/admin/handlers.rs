@@ -35,7 +35,9 @@ pub(crate) struct NewPartnerRequest {
     notes: String,
 }
 
-pub(crate) async fn api_create_partner(Json(body): Json<NewPartnerRequest>) -> impl IntoResponse {
+pub(crate) async fn api_create_partner(
+    crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<NewPartnerRequest>,
+) -> impl IntoResponse {
     let slug = slugify(&body.display_name);
     let raw_key = generate_key();
     let record = PartnerRecord {
@@ -122,7 +124,7 @@ pub(crate) struct UpdatePartnerRequest {
 
 pub(crate) async fn api_update_partner(
     Path(slug): Path<String>,
-    Json(body): Json<UpdatePartnerRequest>,
+    crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<UpdatePartnerRequest>,
 ) -> axum::response::Response {
     let Some(mut p) = get_partner(&slug).await else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
@@ -142,7 +144,7 @@ pub(crate) struct LoginRequest {
 pub(crate) async fn api_login(
     headers: axum::http::HeaderMap,
     conn: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
-    Json(body): Json<LoginRequest>,
+    crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<LoginRequest>,
 ) -> axum::response::Response {
     let Some(configured) = super::limit::long_enough(crate::secret::usable_secret(
         std::env::var("ENTROPA_ADMIN_SECRET").ok(),
