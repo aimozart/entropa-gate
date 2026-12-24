@@ -1,8 +1,9 @@
 #![no_main]
 //! Two halves, chosen by the first byte. (1) The visitor key: any X-Forwarded-For text and hop count gives either the peer address or
 //! an address that is really one of the header's entries (IPv6 cut to its /64), and with no trusted hop always the peer. (2) The real
-//! server, started once in this process on a loopback port: any bytes sent as a request are answered with an HTTP/1.1 status line or a
-//! closed connection, never a server error other than "busy", and the server still answers its health check afterwards.
+//! server, started once in this process on a loopback port: any bytes sent as a request are answered with an HTTP/1.1 status line (an
+//! HTTP/1.0 status line to a request that says HTTP/1.0, as HTTP allows) or a closed connection, never a server error other than "busy",
+//! and the server still answers its health check afterwards.
 use entropa_try_http::client_key;
 use entropa_try_http::settings::Settings;
 use libfuzzer_sys::fuzz_target;
@@ -84,8 +85,11 @@ fuzz_target!(|data: &[u8]| {
     let a = addr();
     let reply = exchange(a, &rest[..rest.len().min(8_192)], Duration::from_millis(300));
     if !reply.is_empty() {
-        assert!(reply.starts_with(b"HTTP/1.1 "), "not an HTTP/1.1 reply: {:?}", String::from_utf8_lossy(&reply[..reply.len().min(40)]));
-        assert!(!reply.starts_with(b"HTTP/1.1 5") || reply.starts_with(b"HTTP/1.1 503"), "server error: {:?}", String::from_utf8_lossy(&reply[..reply.len().min(40)]));
+        let shown = String::from_utf8_lossy(&reply[..reply.len().min(40)]);
+        // a reply to a request line that says HTTP/1.0 is an HTTP/1.0 reply (the server answers in the version asked for)
+        let status = reply.strip_prefix(b"HTTP/1.1 ").or_else(|| reply.strip_prefix(b"HTTP/1.0 "));
+        let Some(status) = status else { panic!("not an HTTP/1.x reply: {shown:?}") };
+        assert!(!status.starts_with(b"5") || status.starts_with(b"503"), "server error: {shown:?}");
     }
     if mode & 0x3f == 1 {
         assert!(health(a), "the server stopped answering");
