@@ -1,0 +1,1 @@
+{"schema": "entropa-forecast-v1", "stage": "s1", "written": "2026-12-24", "metrics": [{"name": "failed", "low": 2, "central": 1, "high": 3}]}
