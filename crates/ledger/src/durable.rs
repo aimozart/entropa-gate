@@ -69,17 +69,42 @@ pub fn finish_append(dir: &Path, f: &File, was_empty: bool) -> Result<(), Append
     Ok(())
 }
 
-/// Create the directory `dir` if it is missing (its parents too) and, when it was created, sync its parent so its name survives a
-/// power loss. If that sync fails, the new (empty) directory is removed again and the error is returned.
+/// Create the directory `dir` if it is missing (its parents too), one level at a time from the first missing one, syncing the
+/// parent of each new level so every new name survives a power loss. If a level cannot be created or a sync fails, the levels
+/// this call created are removed again (deepest first) and the error is returned; levels that were there stay.
 pub fn create_dir_durably(dir: &Path) -> std::io::Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
-    fs::create_dir_all(dir)?;
-    let parent = dir.parent().unwrap_or(Path::new("."));
-    if let Err(e) = sync_dir(parent) {
-        let _ = fs::remove_dir(dir);
-        return Err(e);
+    // the missing levels, shallowest first
+    let mut missing = Vec::new();
+    let mut at = Some(dir);
+    while let Some(p) = at {
+        if p.as_os_str().is_empty() || p.exists() {
+            break;
+        }
+        missing.push(p.to_path_buf());
+        at = p.parent();
+    }
+    missing.reverse();
+    let mut created: Vec<&Path> = Vec::new();
+    for level in &missing {
+        let made = match fs::create_dir(level) {
+            Ok(()) => {
+                created.push(level);
+                Ok(())
+            }
+            // made at the same moment by someone else: not ours to remove, its name is theirs to sync
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && level.is_dir() => Ok(()),
+            Err(e) => Err(e),
+        };
+        let synced = made.and_then(|()| sync_dir(level.parent().unwrap_or(Path::new("."))));
+        if let Err(e) = synced {
+            for c in created.iter().rev() {
+                let _ = fs::remove_dir(c);
+            }
+            return Err(e);
+        }
     }
     Ok(())
 }
@@ -192,5 +217,60 @@ pub mod seam {
     #[allow(dead_code)]
     pub(crate) fn note_rename() {
         RENAMES.with(|c| c.set(c.get() + 1));
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+    use crate::durable::seam::{count, fail_next};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    fn base(tag: &str) -> PathBuf {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        // under the build's target directory: the ledger sources never read the environment (static check n1)
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ledger-unit-tmp")
+            .join(format!("dir-levels-{tag}-{}-{n}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn dl1_each_new_level_has_its_parent_synced() {
+        let b = base("dl1");
+        let d = b.join("a").join("b").join("c");
+        let c0 = count();
+        create_dir_durably(&d).unwrap();
+        assert_eq!(
+            count() - c0,
+            3,
+            "three new levels: the parent of each must be synced"
+        );
+        assert!(d.is_dir());
+    }
+
+    #[test]
+    fn dl2_a_failed_sync_removes_only_what_this_call_created() {
+        let b = base("dl2");
+        fs::create_dir(b.join("a")).unwrap();
+        let d = b.join("a").join("b").join("c");
+        fail_next();
+        assert!(create_dir_durably(&d).is_err());
+        assert!(
+            !b.join("a").join("b").exists(),
+            "a level this call created is removed again"
+        );
+        assert!(b.join("a").is_dir(), "a level that was there stays");
+    }
+
+    #[test]
+    fn dl3_an_existing_directory_syncs_nothing() {
+        let b = base("dl3");
+        let c0 = count();
+        create_dir_durably(&b).unwrap();
+        assert_eq!(count() - c0, 0);
     }
 }
