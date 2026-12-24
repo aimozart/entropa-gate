@@ -21,7 +21,7 @@
 //! isn't an option; the token is known only to this service's own env and
 //! the Pub/Sub push subscription's configured endpoint URL.
 
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;
 
@@ -102,7 +102,7 @@ pub(super) async fn handle_push(state: &ProtoState, body: &[u8]) -> StatusCode {
 /// `POST /internal/pubsub-push?token=...` -- Pub/Sub calls this directly.
 pub(super) async fn pubsub_push(
     State(state): State<ProtoState>,
-    Query(auth): Query<PushAuth>,
+    crate::refusal::ClosedQuery(auth): crate::refusal::ClosedQuery<PushAuth>,
     body: axum::body::Bytes,
 ) -> StatusCode {
     let expected = crate::secret::usable_secret(std::env::var("ENTROPA_PUBSUB_PUSH_TOKEN").ok());

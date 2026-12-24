@@ -117,6 +117,18 @@ fn make_tracking_id(payload: &str, submitted_at_nanos: u128) -> String {
     hex::encode(&hash.as_bytes()[..16])
 }
 
+/// The fixed word a submission body refused by the JSON extractor is answered with, one per class: the extractor's own text
+/// quotes the caller's values and names fields, and a refusal never echoes the request.
+pub(crate) fn body_refusal(r: &axum::extract::rejection::JsonRejection) -> &'static str {
+    use axum::extract::rejection::JsonRejection as R;
+    match r {
+        R::JsonSyntaxError(_) => "bad_json",
+        R::JsonDataError(_) => "bad_fields",
+        R::MissingJsonContentType(_) => "not_json",
+        _ => "bad_body",
+    }
+}
+
 /// Extracts the raw bearer token from an `Authorization: Bearer <key>` header.
 /// Pure and independently testable.
 fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -154,7 +166,9 @@ async fn submit<P: Publisher + 'static, D: PartnerDirectory + 'static>(
 
     let Json(req) = match body {
         Ok(json) => json,
-        Err(rejection) => return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response(),
+        Err(rejection) => {
+            return (StatusCode::BAD_REQUEST, body_refusal(&rejection)).into_response()
+        }
     };
     // refuse here what the sequencer could never record, rather than queue it
     if let Err(e) =
@@ -210,6 +224,10 @@ pub fn router<P: Publisher + 'static, D: PartnerDirectory + 'static>(
         .route("/api/tx", post(submit::<P, D>))
         .with_state(state)
 }
+
+#[cfg(test)]
+#[path = "ingest_body_tests.rs"]
+mod body_tests;
 
 #[cfg(test)]
 mod tests {

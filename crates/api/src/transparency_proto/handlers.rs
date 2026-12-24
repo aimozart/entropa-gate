@@ -1,7 +1,7 @@
 //! HTTP handlers and router assembly for the transparency-log prototype.
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::{Method, StatusCode},
     response::IntoResponse,
     routing::{get, post},
@@ -46,7 +46,13 @@ async fn submit_tx(
     };
     let Json(req) = match body {
         Ok(json) => json,
-        Err(rejection) => return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response(),
+        Err(rejection) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                crate::ingest::body_refusal(&rejection),
+            )
+                .into_response()
+        }
     };
     if req.partner.as_deref().is_some_and(|p| p != partner) {
         return (
@@ -133,7 +139,7 @@ struct ChainQuery {
 async fn get_chain(
     State(state): State<ProtoState>,
     Path(partner): Path<String>,
-    Query(q): Query<ChainQuery>,
+    crate::refusal::ClosedQuery(q): crate::refusal::ClosedQuery<ChainQuery>,
 ) -> axum::response::Response {
     let limit = q.limit.unwrap_or(50).min(500);
     let partners = state.partners.lock().unwrap();
