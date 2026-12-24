@@ -8,8 +8,9 @@ use crate::{
 use entropa_core::transparency_log::{decode_record, TransparencyLog};
 use entropa_core::verify_hex;
 
-/// Events more than this many seconds ahead of the replay clock are rejected.
-const MAX_SKEW_SECS: u64 = 300;
+/// How far an event's own time may be from the clock that judges it: replay refuses an event more than this ahead of `now`,
+/// and a writer refuses one more than this behind its clock or the newest event it has recorded.
+pub const MAX_SKEW_SECS: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Decided {

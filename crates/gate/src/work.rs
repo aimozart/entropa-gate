@@ -1236,7 +1236,9 @@ pub fn node_id(dir: &Path) -> Res<String> {
 /// Record one signed approval event (request, approve, deny, consume), checked first: the event is version 2 and a request
 /// names this node ([`node_id`]), otherwise `unsupported_version` or `wrong_node`; it replays without rejection after the
 /// events already recorded, under the current directory; and an approval or denial on a keyless human's word is for a
-/// class in [`ATTESTED_CLASSES`]. A ledger that cannot be written gives `Io`: approvals are not queued.
+/// class in [`ATTESTED_CLASSES`]; a decision or consume dated more than [`entropa_approvals::MAX_SKEW_SECS`] before `now`
+/// is `time_too_old`, and one dated more than that before the newest recorded event is `time_before_log`. A ledger that
+/// cannot be written gives `Io`: approvals are not queued.
 pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, WorkError> {
     node_dir_private(dir)?;
     const BAD: WorkError = WorkError::Refused("bad_event");
@@ -1256,6 +1258,24 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
     }
     let directory = load_directory(dir).ok_or(WorkError::Refused("not_configured"))?;
     let mut log = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    // a decision or consume is dated by its signer; it is recorded only when that time is not more than the clock skew
+    // behind this node's clock, nor behind the newest event already recorded (replay bounds the time only from above)
+    if !matches!(e.event.body, Body::Request { .. }) {
+        // when both bounds are broken the log bound is named: it holds even when this node's clock is set back
+        let floor = |t: u64| t.saturating_sub(entropa_approvals::MAX_SKEW_SECS);
+        let newest = (0..log.len())
+            .filter_map(|i| log.record(i))
+            .filter_map(|r| decode_record(r).ok())
+            .filter_map(|(p, _)| decode_approval(&p).ok())
+            .map(|s| s.event.ts)
+            .max();
+        if newest.is_some_and(|t| e.event.ts < floor(t)) {
+            return Err(WorkError::Refused("time_before_log"));
+        }
+        if e.event.ts < floor(now) {
+            return Err(WorkError::Refused("time_too_old"));
+        }
+    }
     let attested = matches!(
         &e.event.body,
         Body::Approve {
