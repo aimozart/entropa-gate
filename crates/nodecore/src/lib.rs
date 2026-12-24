@@ -536,9 +536,19 @@ pub fn verify_ledger(
     }
     // a verify is a full read, and the next append of this process checks the whole ledger again too
     warm_map().remove(&dir.join(sub));
-    let v = |m: String| Err(NodeError::Verify(m));
     let store = FileStore::open_read_only(&dir.join(sub))
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    verify_store(&store, accept, pubkey_hex)
+}
+
+/// The checks of [`verify_ledger`] on a store already open (a file store, or a store made from bytes already read): every record
+/// decodes, verifies under `pubkey_hex` and is a kind `accept` takes, every checkpoint verifies, and the last one covers every record.
+pub fn verify_store<S: LedgerStore>(
+    store: &S,
+    accept: fn(Kind) -> bool,
+    pubkey_hex: &str,
+) -> Result<String, NodeError> {
+    let v = |m: String| Err(NodeError::Verify(m));
     for i in 0..store.len() {
         let Some(rec) = store.record(i) else {
             return v(format!("record {i} is missing"));

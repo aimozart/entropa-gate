@@ -1,7 +1,7 @@
 //! LS2 (a stage record (not published)): a STATIC explorer bundle from a mock evidence ledger. Nothing is written unless the ledger verifies and the mock marker is present.
 use entropa_core::merkle::leaf_hash;
 use entropa_core::transparency_log::decode_record;
-use entropa_ledger::{decode_event, plain_english, FileStore, Kind, LedgerStore};
+use entropa_ledger::{decode_event, plain_english, Kind, LedgerStore, MemoryStore};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -96,14 +96,12 @@ fn json_text(v: &Value) -> Result<String, ViewError> {
         .replace('&', "\\u0026"))
 }
 
-fn read_marker(dir: &Path) -> Result<Vec<String>, ViewError> {
+fn marker_notes(b: &[u8]) -> Result<Vec<String>, ViewError> {
     let bad = |m: &str| ViewError::NoMockMarker(m.to_string());
-    let b =
-        std::fs::read(dir.join("MOCK-DATA.txt")).map_err(|_| bad("MOCK-DATA.txt is missing"))?;
     if b.len() > MAX_MARKER_BYTES {
         return Err(bad("MOCK-DATA.txt is too large"));
     }
-    let t = String::from_utf8(b).map_err(|_| bad("MOCK-DATA.txt is not UTF-8"))?;
+    let t = std::str::from_utf8(b).map_err(|_| bad("MOCK-DATA.txt is not UTF-8"))?;
     let mut lines = t.lines();
     if lines.next() != Some(LABEL) {
         return Err(bad("the first line is not the label"));
@@ -118,25 +116,7 @@ fn read_marker(dir: &Path) -> Result<Vec<String>, ViewError> {
 fn ustar(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, ViewError> {
     let mut out = Vec::new();
     for (name, data) in entries {
-        if name.len() > 100 {
-            return Err(io("tar name too long"));
-        }
-        let mut h = [0u8; 512];
-        h[..name.len()].copy_from_slice(name.as_bytes());
-        let put = |h: &mut [u8; 512], at: usize, text: &str| {
-            h[at..at + text.len()].copy_from_slice(text.as_bytes())
-        };
-        put(&mut h, 100, "0000644\0");
-        put(&mut h, 108, "0000000\0");
-        put(&mut h, 116, "0000000\0");
-        put(&mut h, 124, &format!("{:011o}\0", data.len()));
-        put(&mut h, 136, "00000000000\0");
-        h[148..156].copy_from_slice(b"        ");
-        h[156] = b'0';
-        put(&mut h, 257, "ustar\0");
-        put(&mut h, 263, "00");
-        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
-        put(&mut h, 148, &format!("{sum:06o}\0 "));
+        let h = ustar_header(name, data.len() as u64)?;
         out.extend_from_slice(&h);
         out.extend_from_slice(data);
         out.extend(std::iter::repeat_n(0u8, (512 - data.len() % 512) % 512));
@@ -235,38 +215,51 @@ pub struct LedgerBytes {
 /// The files of a bundle: each name (relative to the output directory) with its bytes.
 pub type Files = Vec<(String, Vec<u8>)>;
 
-/// Read the files of `ledger_dir` that `render` needs, each once. (Stub: not implemented.)
-pub fn read_ledger(_ledger_dir: &Path) -> Result<LedgerBytes, ViewError> {
-    Err(io("not implemented"))
+/// Read the files of `ledger_dir` that `render` needs, each once (a missing witnesses file is empty). The marker is refused here
+/// when missing or over its size limit, and the ledger when its directory is missing, so nothing larger is read than is needed.
+pub fn read_ledger(ledger_dir: &Path) -> Result<LedgerBytes, ViewError> {
+    let bad = |m: &str| ViewError::NoMockMarker(m.to_string());
+    let mut f = std::fs::File::open(ledger_dir.join("MOCK-DATA.txt"))
+        .map_err(|_| bad("MOCK-DATA.txt is missing"))?;
+    let mut marker = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut f, MAX_MARKER_BYTES as u64 + 1),
+        &mut marker,
+    )
+    .map_err(|_| bad("MOCK-DATA.txt is missing"))?;
+    if marker.len() > MAX_MARKER_BYTES {
+        return Err(bad("MOCK-DATA.txt is too large"));
+    }
+    let sub = ledger_dir.join("evidence-ledger");
+    if !sub.is_dir() {
+        return Err(ViewError::NotVerified("the ledger does not open".into()));
+    }
+    let read = |f: &str| match std::fs::read(sub.join(f)) {
+        Ok(b) => Ok(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err(ViewError::NotVerified("the ledger does not open".into())),
+    };
+    Ok(LedgerBytes {
+        marker,
+        records: read("records.log")?,
+        checkpoints: read("checkpoints.log")?,
+        witnesses: read("witnesses.log")?,
+    })
 }
 
 /// Verify `bytes` under `pubkey_hex`, check the mock marker in them, and return every file of the bundle with its name, built
-/// from those bytes only. (Stub: not implemented.)
+/// from those bytes only (no file is read or written here).
 pub fn render(
-    _bytes: &LedgerBytes,
-    _pubkey_hex: &str,
-    _cfg: &Config,
-) -> Result<(Files, Report), ViewError> {
-    Err(io("not implemented"))
-}
-
-/// The 512-byte ustar header of an entry of `size` bytes named `name`. (Stub: not implemented.)
-pub fn ustar_header(_name: &str, _size: u64) -> Result<[u8; 512], ViewError> {
-    Err(io("not implemented"))
-}
-
-/// Verify the evidence ledger of `ledger_dir` under `pubkey_hex`, check the mock marker, and write the static bundle into `out_dir`.
-pub fn generate(
-    ledger_dir: &Path,
+    bytes: &LedgerBytes,
     pubkey_hex: &str,
-    out_dir: &Path,
     cfg: &Config,
-) -> Result<Report, ViewError> {
-    let notes = read_marker(ledger_dir)?;
-    entropa_nodecore::verify_ledger(ledger_dir, "evidence-ledger", Kind::is_evidence, pubkey_hex)
+) -> Result<(Files, Report), ViewError> {
+    let notes = marker_notes(&bytes.marker)?;
+    let store =
+        MemoryStore::from_ledger_bytes(&bytes.records, &bytes.checkpoints, &bytes.witnesses)
+            .map_err(|_| ViewError::NotVerified("the ledger does not open".into()))?;
+    entropa_nodecore::verify_store(&store, Kind::is_evidence, pubkey_hex)
         .map_err(|e| ViewError::NotVerified(e.to_string()))?;
-    let store = FileStore::open_read_only(&ledger_dir.join("evidence-ledger"))
-        .map_err(|_| ViewError::NotVerified("the ledger does not open".into()))?;
     let n = store.len();
     if n == 0 {
         return Err(ViewError::Empty);
@@ -296,20 +289,12 @@ pub fn generate(
         }));
     }
     let summary = summarise(&rows, head_of(&cps)?);
-    // the optional ledger copy: ONLY the marker, the records and the checkpoints (a fixed list of three names; nothing else in the directory is read)
+    // the optional ledger copy: ONLY the marker, the records and the checkpoints, the very bytes verified above
     let tar = if cfg.include_ledger {
-        let read = |rel: &str| {
-            std::fs::read(ledger_dir.join(rel)).map_err(|_| io("cannot read a ledger file"))
-        };
-        let (m, r, c) = (
-            read("MOCK-DATA.txt")?,
-            read("evidence-ledger/records.log")?,
-            read("evidence-ledger/checkpoints.log")?,
-        );
         Some(ustar(&[
-            ("MOCK-DATA.txt", &m),
-            ("evidence-ledger/checkpoints.log", &c),
-            ("evidence-ledger/records.log", &r),
+            ("MOCK-DATA.txt", &bytes.marker),
+            ("evidence-ledger/checkpoints.log", &bytes.checkpoints),
+            ("evidence-ledger/records.log", &bytes.records),
         ])?)
     } else {
         None
@@ -347,19 +332,67 @@ pub fn generate(
             json_text(&page)?.into_bytes(),
         ));
     }
+    let bytes_out = out.iter().map(|(_, b)| b.len() as u64).sum();
+    Ok((
+        out,
+        Report {
+            records: n,
+            pages,
+            bytes: bytes_out,
+            key_id: key_id(pubkey_hex),
+        },
+    ))
+}
+
+/// The largest entry a ustar header can describe: 11 octal digits.
+const USTAR_MAX_SIZE: u64 = (1 << 33) - 1;
+
+/// The 512-byte ustar header (mode 0644, owner 0, mtime 0) of an entry of `size` bytes named `name`: a name over 100 bytes is
+/// refused, and a size over 8 GiB - 1 bytes is refused as too large (it would not fit the size field).
+pub fn ustar_header(name: &str, size: u64) -> Result<[u8; 512], ViewError> {
+    if name.len() > 100 {
+        return Err(io("tar name too long"));
+    }
+    if size > USTAR_MAX_SIZE {
+        return Err(ViewError::TooLarge(
+            "a ledger file is larger than a tar entry can hold".into(),
+        ));
+    }
+    let mut h = [0u8; 512];
+    h[..name.len()].copy_from_slice(name.as_bytes());
+    let put = |h: &mut [u8; 512], at: usize, text: &str| {
+        h[at..at + text.len()].copy_from_slice(text.as_bytes())
+    };
+    put(&mut h, 100, "0000644\0");
+    put(&mut h, 108, "0000000\0");
+    put(&mut h, 116, "0000000\0");
+    put(&mut h, 124, &format!("{size:011o}\0"));
+    put(&mut h, 136, "00000000000\0");
+    h[148..156].copy_from_slice(b"        ");
+    h[156] = b'0';
+    put(&mut h, 257, "ustar\0");
+    put(&mut h, 263, "00");
+    let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+    put(&mut h, 148, &format!("{sum:06o}\0 "));
+    Ok(h)
+}
+
+/// Verify the evidence ledger of `ledger_dir` under `pubkey_hex`, check the mock marker, and write the static bundle into `out_dir`.
+pub fn generate(
+    ledger_dir: &Path,
+    pubkey_hex: &str,
+    out_dir: &Path,
+    cfg: &Config,
+) -> Result<Report, ViewError> {
+    // one read of the ledger: everything written below is built from these bytes, and only after they verified
+    let bytes = read_ledger(ledger_dir)?;
+    let (out, report) = render(&bytes, pubkey_hex, cfg)?;
     std::fs::create_dir_all(out_dir.join("data"))
         .map_err(|_| io("cannot create the output directory"))?;
-    let mut bytes = 0u64;
     for (name, b) in &out {
         std::fs::write(out_dir.join(name), b).map_err(|_| io("cannot write a file"))?;
-        bytes += b.len() as u64;
     }
-    Ok(Report {
-        records: n,
-        pages,
-        bytes,
-        key_id: key_id(pubkey_hex),
-    })
+    Ok(report)
 }
 
 #[cfg(test)]
