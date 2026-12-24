@@ -84,9 +84,50 @@ pub fn create_dir_durably(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Create the file `dir/name` holding `bytes`, never replacing an existing file, so that after a crash it is either absent or
+/// whole: the bytes are written under a temporary name in the same directory and synced, linked to `name` (which fails if `name`
+/// exists), the directory is synced, then the temporary name is removed. `mode` sets the permissions on Unix. If the directory
+/// sync fails, `name` is removed again and the error is returned.
+pub fn create_new_durably(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tmp = dir.join(format!(".{name}.tmp-{}-{n}", std::process::id()));
+    let target = dir.join(name);
+    let mut o = OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode);
+    #[cfg(not(unix))]
+    let _ = mode;
+    let written = o.open(&tmp).and_then(|mut f| {
+        f.write_all(bytes)?;
+        #[cfg(any(test, feature = "sync-seam"))]
+        seam::note_data_sync();
+        f.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::hard_link(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(any(test, feature = "sync-seam"))]
+    seam::note_rename();
+    if let Err(e) = sync_dir(dir) {
+        let _ = fs::remove_file(&target);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let _ = fs::remove_file(&tmp);
+    Ok(())
+}
+
 /// Tests only (the ledger's unit tests, or the `sync-seam` feature, which only the tests of tiers, platinum and gate turn on and
 /// which a release build refuses): counts this thread's directory syncs, data syncs and renames, and can make the next directory
-/// sync fail. It only records; with no failure asked for, nothing behaves differently.
+/// sync fail (a link into place counts as a rename). It only records; with no failure asked for, nothing behaves differently.
 #[cfg(any(test, feature = "sync-seam"))]
 #[doc(hidden)]
 pub mod seam {
