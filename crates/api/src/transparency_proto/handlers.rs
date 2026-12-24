@@ -46,7 +46,13 @@ async fn submit_tx(
     };
     let Json(req) = match body {
         Ok(json) => json,
-        Err(rejection) => return (StatusCode::BAD_REQUEST, rejection.body_text()).into_response(),
+        Err(rejection) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                crate::ingest::body_refusal(&rejection),
+            )
+                .into_response()
+        }
     };
     if req.partner.as_deref().is_some_and(|p| p != partner) {
         return (
