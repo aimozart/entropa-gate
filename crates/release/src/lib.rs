@@ -302,7 +302,7 @@ pub mod manifest {
     }
 
     /// What a clean machine does: check the envelope's signature under `pubkey_hex`, then recompute every file's sha256 and size.
-    /// Every given file must be listed and every listed file given.
+    /// Every given file must be listed and every listed file given. A name may appear once in the manifest and once among the given files.
     pub fn verify(
         envelope: &str,
         pubkey_hex: &str,
@@ -357,6 +357,17 @@ pub mod manifest {
         ) else {
             return bad("manifest lacks product, version or artifacts");
         };
+        // each name once on both sides: with a repeat, the equal count below no longer means that every given file is listed
+        let mut names: Vec<&str> = listed.iter().filter_map(|a| a["name"].as_str()).collect();
+        names.sort_unstable();
+        if names.windows(2).any(|w| w[0] == w[1]) {
+            return bad("the manifest lists an artifact more than once");
+        }
+        let mut given: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        given.sort_unstable();
+        if let Some(w) = given.windows(2).find(|w| w[0] == w[1]) {
+            return mismatch(format!("{} is given more than once", w[0]));
+        }
         if listed.len() != files.len() {
             return mismatch(format!(
                 "{} files listed, {} given",
