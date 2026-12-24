@@ -241,35 +241,37 @@ pub fn node_signer(dir: &Path) -> Res<Box<dyn CheckpointSigner>> {
     node_signer_for(dir, Ledger::Decisions)
 }
 
-/// Unix: create a new key file with mode 0600 (refuses an existing file).
+/// Unix: write a new key file with mode 0600, durably (absent or whole after a crash, its name synced), refusing an existing file.
 #[cfg(unix)]
-fn new_private_file(path: &Path) -> Res<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|_| "cannot create the key file (it may already exist)".to_string())
+fn new_private_file(path: &Path, bytes: &[u8]) -> Res<()> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return fail("cannot create the key file (it may already exist)");
+    };
+    entropa_ledger::durable::create_new_durably(dir, name, bytes, 0o600).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "cannot create the key file (it may already exist)".to_string()
+        } else {
+            "cannot write the key file".to_string()
+        }
+    })
 }
 
 /// Other platforms: no owner-only access check yet, so no key file is created (fail closed).
 #[cfg(not(unix))]
-fn new_private_file(_path: &Path) -> Res<std::fs::File> {
+fn new_private_file(_path: &Path, _bytes: &[u8]) -> Res<()> {
     fail("key files are not supported on this platform yet (no owner-only access check)")
 }
 
 fn write_new_key(path: &Path) -> Res<()> {
     let mut seed = [0u8; 32];
     getrandom::getrandom(&mut seed).map_err(|_| "no random source".to_string())?;
-    let mut f = new_private_file(path)?;
-    std::io::Write::write_all(&mut f, format!("{}\n", hex::encode(seed)).as_bytes())
-        .map_err(|_| "cannot write the key file".to_string())
+    new_private_file(path, format!("{}\n", hex::encode(seed)).as_bytes())
 }
 
 /// Create the optional or a missing key of one ledger (never overwrites an existing file).
 pub fn keys_add(dir: &Path, ledger: Ledger) -> Res<()> {
-    std::fs::create_dir_all(dir).map_err(|_| "cannot create the directory".to_string())?;
+    entropa_ledger::durable::create_dir_durably(dir)
+        .map_err(|_| "cannot create the directory".to_string())?;
     write_new_key(&dir.join(ledger.file()))
 }
 
@@ -315,13 +317,14 @@ pub fn keys_check(dir: &Path, allow_legacy: bool) -> Res<String> {
 /// Create the AI-decision and evidence keys (mode 0600, distinct) and the ledger directory. The council key is optional
 /// ([`keys_add`]).
 pub fn init(dir: &Path) -> Res<()> {
-    std::fs::create_dir_all(dir).map_err(|_| "cannot create the directory".to_string())?;
+    entropa_ledger::durable::create_dir_durably(dir)
+        .map_err(|_| "cannot create the directory".to_string())?;
     if Ledger::ALL.iter().any(|l| dir.join(l.file()).exists()) || legacy_path(dir).exists() {
         return fail("already initialised");
     }
     write_new_key(&dir.join(Ledger::Decisions.file()))?;
     write_new_key(&dir.join(Ledger::Evidence.file()))?;
-    std::fs::create_dir_all(dir.join("ledger"))
+    entropa_ledger::durable::create_dir_durably(&dir.join("ledger"))
         .map_err(|_| "cannot create the store".to_string())?;
     Ok(())
 }

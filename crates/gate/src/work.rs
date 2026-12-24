@@ -87,7 +87,8 @@ fn io<T>(m: &str) -> Res<T> {
 }
 /// Write `dir/name` (owner-only on Unix) by replacing it whole: the bytes go to a new temporary file in the same directory, an
 /// existing file is first kept as `name.prev-N` (a second link to it, so the file in force never goes missing), and the temporary
-/// file is then renamed over the name. Any failure leaves the file in force as it was. Nothing is deleted.
+/// file is then renamed over the name and the directory synced. Any failure leaves the file in force as it was. Nothing is deleted
+/// (a failed directory sync puts the kept link back over the name; a new name with nothing before it is taken out again).
 fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
     use std::io::Write;
     let fail = || GateError::Io("cannot write a file".into());
@@ -108,17 +109,35 @@ fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
         .map_err(|_| fail())?;
     drop(f);
     let target = dir.join(name);
+    let mut prev = None;
     if std::fs::symlink_metadata(&target).is_ok() {
         let mut n = 1u32;
         loop {
-            match std::fs::hard_link(&target, dir.join(format!("{name}.prev-{n}"))) {
-                Ok(()) => break,
+            let p = dir.join(format!("{name}.prev-{n}"));
+            match std::fs::hard_link(&target, &p) {
+                Ok(()) => {
+                    prev = Some(p);
+                    break;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100_000 => n += 1,
                 Err(_) => return Err(fail()),
             }
         }
     }
-    std::fs::rename(&tmp, &target).map_err(|_| fail())
+    std::fs::rename(&tmp, &target).map_err(|_| fail())?;
+    // the new name is made durable before the write is acknowledged; if it cannot be, the file in force goes back to what it was
+    if entropa_ledger::durable::sync_dir(dir).is_err() {
+        match prev {
+            Some(p) => {
+                let _ = std::fs::rename(p, &target);
+            }
+            None => {
+                let _ = std::fs::remove_file(&target);
+            }
+        }
+        return Err(fail());
+    }
+    Ok(())
 }
 fn short_name(s: &str) -> bool {
     !s.is_empty()
@@ -572,6 +591,12 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
         // a link is made only where no entry exists yet
         match std::fs::hard_link(&tmp, &p) {
             Ok(()) => {
+                // the entry's name is made durable before it counts as queued; if it cannot be, it is taken back out
+                if entropa_ledger::durable::sync_dir(&out).is_err() {
+                    let _ = std::fs::remove_file(&p);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(fail());
+                }
                 let _ = std::fs::remove_file(&tmp);
                 return Ok(());
             }
@@ -690,6 +715,77 @@ fn read_capped(f: std::fs::File, cap: Option<u64>) -> std::io::Result<Vec<u8>> {
 
 /// Test builds only: a point in [`queue`] after an outbox entry exists and before it is written, where a test can run
 /// something (another command's replay, say). Not compiled outside `cargo test`.
+/// Files the node writes whole (trust, revocations, approvals directory, node key id) and outbox entries are made durable:
+/// after the new name is put in place the directory is synced, and a failed directory sync refuses and leaves things as they
+/// were. No power-loss rig exists: the ledger's test seam records the directory syncs and can fail the next one.
+#[cfg(all(test, unix))]
+mod durable_tests {
+    use super::*;
+    use entropa_ledger::durable::seam;
+
+    #[test]
+    fn gd1_a_replaced_file_has_its_directory_synced() {
+        let t = tempfile::tempdir().unwrap();
+        let c0 = seam::count();
+        replace_file(t.path(), "f.json", b"one").unwrap();
+        assert_eq!(
+            seam::count() - c0,
+            1,
+            "a new file's name is not made durable"
+        );
+        let c1 = seam::count();
+        replace_file(t.path(), "f.json", b"two").unwrap();
+        assert_eq!(
+            seam::count() - c1,
+            1,
+            "a replaced file's name is not made durable"
+        );
+        assert_eq!(std::fs::read(t.path().join("f.json")).unwrap(), b"two");
+    }
+
+    #[test]
+    fn gd2_a_queued_outbox_entry_has_its_directory_synced() {
+        let t = tempfile::tempdir().unwrap();
+        queue(t.path(), &serde_json::json!({"x": 1})).unwrap();
+        let c0 = seam::count();
+        queue(t.path(), &serde_json::json!({"x": 2})).unwrap();
+        assert_eq!(
+            seam::count() - c0,
+            1,
+            "a queued entry's name is not made durable"
+        );
+    }
+
+    #[test]
+    fn gd3_a_failed_directory_sync_refuses_the_replace_and_keeps_the_file_in_force() {
+        let t = tempfile::tempdir().unwrap();
+        replace_file(t.path(), "f.json", b"one").unwrap();
+        seam::fail_next();
+        assert!(
+            replace_file(t.path(), "f.json", b"two").is_err(),
+            "a replace was acknowledged though its name may not be durable"
+        );
+        assert_eq!(std::fs::read(t.path().join("f.json")).unwrap(), b"one");
+    }
+
+    #[test]
+    fn gd4_a_failed_directory_sync_refuses_the_entry_and_queues_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        queue(t.path(), &serde_json::json!({"x": 1})).unwrap();
+        let before = pending_files(t.path()).len();
+        seam::fail_next();
+        assert!(
+            queue(t.path(), &serde_json::json!({"x": 2})).is_err(),
+            "an entry was acknowledged though its name may not be durable"
+        );
+        assert_eq!(
+            pending_files(t.path()).len(),
+            before,
+            "an unacknowledged entry was left queued"
+        );
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod outbox_hook {
     use std::cell::RefCell;
