@@ -168,16 +168,16 @@ fn at3_a_consume_or_denial_older_than_the_newest_logged_event_by_more_than_the_s
     let n = node(&p);
     let rid = asked(&p, &n);
     record_approval(&n.dir, &approve(&p, &rid, NOW + 1000), NOW + 1000).unwrap();
-    // the node clock is behind the log (a clock set back): the log bound still holds
+    // the node clock is behind the log (a clock set back): the bar is the clock's, the earlier of the two
     let consume = |ts: u64| signed(&p.bob, &ApprovalEvent::consume(&p.bob_id, ts, &rid).v2());
     assert_eq!(
         refused(record_approval(
             &n.dir,
-            &consume(NOW + 1000 - SKEW - 1),
+            &consume(NOW + 800 - SKEW - 1),
             NOW + 800
         )),
         "time_before_log",
-        "301 s before the newest logged event"
+        "301 s before the node clock, which is behind the newest logged event"
     );
     // a denial of another request, back-dated against the log, is refused the same way
     let ask2 = ApprovalEvent::request_for_node(
