@@ -429,13 +429,16 @@ impl Core {
 impl MemoryStore {
     /// A store holding the given bytes of `records.log`, `checkpoints.log` and `witnesses.log` (empty for a missing file), checked
     /// line by line as a file store's load checks them: a cut last line, a bad line, or a checkpoint that does not match the records is
-    /// refused. No ledger header is given, so a v3 checkpoint is refused (as a file store refuses one with no header). Nothing is read
-    /// from or written to a file.
+    /// refused. `header` is the text of `ledger.id` (`None` when the ledger has none): it is checked as a file store checks it, so a v3
+    /// checkpoint needs a header that names its log id and role. Nothing is read from or written to a file.
     pub fn from_ledger_bytes(
         records: &[u8],
         checkpoints: &[u8],
         witnesses: &[u8],
+        header: Option<&[u8]>,
     ) -> Result<MemoryStore, LedgerError> {
+        // STUB (red commit): the header is not read yet
+        let _ = header;
         let text = |b: &[u8]| {
             std::str::from_utf8(b)
                 .map(str::to_string)

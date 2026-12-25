@@ -256,7 +256,7 @@ pub fn render(
 ) -> Result<(Files, Report), ViewError> {
     let notes = marker_notes(&bytes.marker)?;
     let store =
-        MemoryStore::from_ledger_bytes(&bytes.records, &bytes.checkpoints, &bytes.witnesses)
+        MemoryStore::from_ledger_bytes(&bytes.records, &bytes.checkpoints, &bytes.witnesses, None)
             .map_err(|_| ViewError::NotVerified("the ledger does not open".into()))?;
     entropa_nodecore::verify_store(&store, Kind::is_evidence, pubkey_hex)
         .map_err(|e| ViewError::NotVerified(e.to_string()))?;
