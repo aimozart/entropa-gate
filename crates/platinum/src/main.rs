@@ -1,16 +1,26 @@
 //! `entropa-platinum` command line (see the library docs).
 use entropa_platinum::{
     export_council, export_decisions, export_evidence, init, keys_add, keys_check, log,
-    log_council, log_evidence, node_signer_for, verify_council_with, verify_evidence_with,
-    verify_with, Ledger, Res,
+    log_council, log_evidence, node_signer_for, sweep_key_copies, verify_council_with,
+    verify_evidence_with, verify_with, Ledger, Res,
 };
+
+/// The key-writing commands first sweep the node directory for leftover temporary key copies and print one line per name.
+fn sweep(dir: &str) {
+    for l in sweep_key_copies(Path::new(dir)) {
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{l}\n").as_bytes());
+    }
+}
 use std::io::Read;
 use std::path::Path;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out: Res<String> = match (args.first().map(String::as_str), args.get(1)) {
-        (Some("init"), Some(d)) => init(Path::new(d)).map(|()| "initialised".to_string()),
+        (Some("init"), Some(d)) => {
+            sweep(d);
+            init(Path::new(d)).map(|()| "initialised".to_string())
+        }
         (Some("log"), Some(d)) => {
             let mut s = String::new();
             let _ = std::io::stdin()
@@ -49,7 +59,10 @@ fn main() {
             }
         }
         (Some("keys-add"), Some(d)) => match args.get(2).and_then(|l| Ledger::parse(l)) {
-            Some(l) => keys_add(Path::new(d), l).map(|()| format!("created {}.key", l.name())),
+            Some(l) => {
+                sweep(d);
+                keys_add(Path::new(d), l).map(|()| format!("created {}.key", l.name()))
+            }
             None => Err("usage: keys-add DIR decisions|evidence|council".to_string()),
         },
         (Some("keys-check"), Some(d)) => keys_check(Path::new(d), args.iter().any(|a| a == "--allow-legacy")),
