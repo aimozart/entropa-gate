@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 use common::*;
-use entropa_core::anchor::sign_v2;
+use entropa_core::anchor::{sign_v2, AnyCheckpoint};
 use entropa_core::pqc::Probe;
 use entropa_ledger::*;
 use entropa_witness::{log_id_for, LogConfig, State, StateStore, StoreError, Witness};
@@ -65,7 +65,13 @@ fn stores() -> (Generator, MemoryStore, MemoryStore) {
 /// The cosign request body exactly as the node's witness sync builds it from the store's newest checkpoint.
 fn sync_body(store: &MemoryStore) -> String {
     let cp = store.checkpoints().last().cloned().unwrap();
-    json!({"v":1,"log_id":log_id_for(&cp.proposer_pubkey),"checkpoint":{"root":hex::encode(cp.root),"size":cp.size,"timestamp":cp.timestamp,"proposer_pubkey":cp.proposer_pubkey,"signature":cp.signature},"consistency":Vec::<String>::new()}).to_string()
+    let log_id = log_id_for(&cp.proposer_pubkey);
+    match store.any_checkpoints().last() {
+        Some(AnyCheckpoint::V2(c)) => {
+            json!({"v":2,"log_id":log_id,"checkpoint":c,"consistency":Vec::<String>::new()}).to_string()
+        }
+        _ => json!({"v":1,"log_id":log_id,"checkpoint":{"root":hex::encode(cp.root),"size":cp.size,"timestamp":cp.timestamp,"proposer_pubkey":cp.proposer_pubkey,"signature":cp.signature},"consistency":Vec::<String>::new()}).to_string(),
+    }
 }
 
 fn cosign(store: &MemoryStore) -> Result<String, String> {

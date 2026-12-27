@@ -88,7 +88,7 @@ fn two_v2(recs: &[Vec<u8>], ts: u64) -> (CheckpointV2, CheckpointV2) {
 }
 /// The checkpoint lines as the store writes them.
 macro_rules! lines {
-    ($($c:expr),*) => { vec![$(serde_json::to_string($c).unwrap()),*] };
+    ($($c:expr),*) => { [$(serde_json::to_string($c).unwrap()),*] };
 }
 fn verifies(b: &str) -> Result<BundleReport, String> {
     verify_bundle(b).map_err(|e| format!("{e:?}"))
