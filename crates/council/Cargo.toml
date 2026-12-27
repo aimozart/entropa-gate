@@ -10,6 +10,7 @@ description = "The pure, deterministic core of the Decision Review Council (the 
 [dependencies]
 entropa-core = { path = "../core", version = "0.2.0" }
 entropa-synthetic = { path = "../synthetic" }
+entropa-witness = { path = "../witness", version = "0.2.0", default-features = false }
 blake3 = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }

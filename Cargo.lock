@@ -1152,6 +1152,7 @@ version = "0.2.0"
 dependencies = [
  "blake3",
  "entropa-core",
+ "entropa-witness",
  "hex",
  "proptest",
  "serde",
@@ -1221,6 +1222,7 @@ dependencies = [
  "entropa-core",
  "entropa-policy",
  "entropa-synthetic",
+ "entropa-witness",
  "hex",
  "proptest",
  "serde_json",
@@ -1406,6 +1408,7 @@ dependencies = [
  "entropa-approvals",
  "entropa-core",
  "entropa-policy",
+ "entropa-witness",
  "hex",
  "proptest",
  "serde_json",
