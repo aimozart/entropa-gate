@@ -98,7 +98,7 @@ fn default_max_results() -> u32 {
 /// hasn't been granted yet in the Workspace admin console — `gmail::search_recent`
 /// fails soft, same posture as `send_email`.
 pub(crate) async fn api_search_gmail(
-    axum::extract::Query(query): axum::extract::Query<GmailSearchQuery>,
+    crate::refusal::ClosedQuery(query): crate::refusal::ClosedQuery<GmailSearchQuery>,
 ) -> axum::response::Response {
     let results = crate::gmail::search_recent(&query.q, query.max).await;
     Json(json!({

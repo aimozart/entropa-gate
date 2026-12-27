@@ -402,7 +402,10 @@ pub fn router(state: ProtoState) -> Router {
     // Self-serve export + cancel-and-wipe -- same reasoning, needs ProtoState,
     // gated by the customer's own passwordless session (never another customer's).
     let customer_export_cancel = Router::new()
-        .route("/api/dashboard/export", get(super::export::full_export))
+        .route(
+            "/api/dashboard/export",
+            get(super::export::full_export_route),
+        )
         .route("/api/dashboard/cancel", post(customer_cancel_and_wipe))
         .route_layer(axum::middleware::from_fn(
             crate::dashboard::require_customer_session,
