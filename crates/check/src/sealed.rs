@@ -30,6 +30,56 @@ pub struct Options {
     pub anchor_ledger: Option<PathBuf>,
 }
 
+/// A copy of the target's bytes in a new directory only this user can open, removed when the run ends.
+struct PrivateCopy {
+    dir: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
+impl PrivateCopy {
+    fn new(target: &Path, bytes: &[u8]) -> Result<PrivateCopy, Refusal> {
+        let fail = || Refusal::new("a private copy of the target cannot be made");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("entropa-check-{}-{nanos}", std::process::id()));
+        // create_dir fails if the name exists, so the directory is ours and new
+        std::fs::create_dir(&dir).map_err(|_| fail())?;
+        let copy = PrivateCopy {
+            path: dir.join(target.file_name().ok_or_else(fail)?),
+            dir,
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&copy.dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| fail())?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&copy.path)
+            .map_err(|_| fail())?;
+        std::io::Write::write_all(&mut f, bytes).map_err(|_| fail())?;
+        f.sync_all().map_err(|_| fail())?;
+        drop(f);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&copy.path, std::fs::Permissions::from_mode(0o500))
+                .map_err(|_| fail())?;
+        }
+        Ok(copy)
+    }
+}
+
+impl Drop for PrivateCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 fn read_file(p: &Path, what: &str) -> Result<Vec<u8>, Refusal> {
     std::fs::read(p).map_err(|_| Refusal(format!("the {what} cannot be read")))
 }
@@ -57,7 +107,11 @@ pub fn run(o: &Options) -> Result<String, Refusal> {
     if !meta.is_file() || !crate::wrap::is_executable(&meta, &o.target) {
         return Err(Refusal::new("the target is not an executable file"));
     }
-    let target_sha = crate::sha256_hex(&read_file(&o.target, "target")?);
+    // read the target once, hash those bytes, and run every case from a private copy of exactly those bytes: a file rewritten or
+    // replaced at the target's path during the run does not answer any case
+    let target_bytes = read_file(&o.target, "target")?;
+    let target_sha = crate::sha256_hex(&target_bytes);
+    let pinned = PrivateCopy::new(&o.target, &target_bytes)?;
     let runner_path = match &o.runner {
         Some(p) => p.clone(),
         None => {
@@ -109,7 +163,7 @@ pub fn run(o: &Options) -> Result<String, Refusal> {
     let outcomes: Vec<target::Outcome> = set
         .cases
         .iter()
-        .map(|c| target::run_case(&o.target, &o.args, c))
+        .map(|c| target::run_case(&pinned.path, &o.args, c))
         .collect();
     let hashes = report::Hashes {
         set: set_sha,

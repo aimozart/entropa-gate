@@ -68,6 +68,7 @@ Counts, 95% bounds (rule of three when there are no failures, Wilson otherwise),
 ## Honest limits
 - A signature over hashes shows who committed to what. It shows when only if the record is anchored (a ledger you trust, or a timestamp service); unanchored, the date is whatever the file says.
 - The guard hash covers the guard file only, not the programs it calls or the files it reads.
+- The run reads your guard file once, hashes those bytes and runs every case from a private copy of them, so a guard file changed at its path during the run does not answer any case. The copy sits in a new temporary directory, so a guard that finds its own files by its own location (next to itself) will not find them there: give it absolute paths.
 - The tool measures what your guard does on your cases. It cannot tell you the set is unbiased: a set written by someone who has already seen the guard will flatter it. Have someone else write the sealed set.
 - `entropa-check mutate` and `entropa-check fuzz` only wrap `cargo-mutants` and `cargo-fuzz` if you already have them installed. They refuse to start with under 25 GB of free disk and cap memory at 6 GB when `systemd-run` exists.
 - This is a measurement aid, not a certification: it does not make a guard safe, and it says nothing about cases you did not write.
