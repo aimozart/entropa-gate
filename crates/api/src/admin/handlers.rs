@@ -1,6 +1,5 @@
 //! HTTP handlers for the partner-management JSON API and admin login.
 
-use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
@@ -19,7 +18,9 @@ pub(crate) async fn api_list_partners() -> impl IntoResponse {
     }))
 }
 
-pub(crate) async fn api_get_partner(Path(slug): Path<String>) -> axum::response::Response {
+pub(crate) async fn api_get_partner(
+    crate::refusal::ClosedPath(slug): crate::refusal::ClosedPath<String>,
+) -> axum::response::Response {
     match get_partner(&slug).await {
         Some(p) => Json(partner_json(&p)).into_response(),
         None => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response(),
@@ -60,7 +61,9 @@ pub(crate) async fn api_create_partner(
 /// customer reports losing theirs (the one real gap in the never-store-plaintext
 /// design: nobody, including us, can recover a lost key, only replace it). The old
 /// key's hash is overwritten, so it stops authenticating immediately.
-pub(crate) async fn api_regenerate_key(Path(slug): Path<String>) -> axum::response::Response {
+pub(crate) async fn api_regenerate_key(
+    crate::refusal::ClosedPath(slug): crate::refusal::ClosedPath<String>,
+) -> axum::response::Response {
     let Some((p, raw_key)) = regenerate_key_for(&slug).await else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
     };
@@ -98,7 +101,7 @@ fn default_max_results() -> u32 {
 /// hasn't been granted yet in the Workspace admin console — `gmail::search_recent`
 /// fails soft, same posture as `send_email`.
 pub(crate) async fn api_search_gmail(
-    axum::extract::Query(query): axum::extract::Query<GmailSearchQuery>,
+    crate::refusal::ClosedQuery(query): crate::refusal::ClosedQuery<GmailSearchQuery>,
 ) -> axum::response::Response {
     let results = crate::gmail::search_recent(&query.q, query.max).await;
     Json(json!({
@@ -123,7 +126,7 @@ pub(crate) struct UpdatePartnerRequest {
 }
 
 pub(crate) async fn api_update_partner(
-    Path(slug): Path<String>,
+    crate::refusal::ClosedPath(slug): crate::refusal::ClosedPath<String>,
     crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<UpdatePartnerRequest>,
 ) -> axum::response::Response {
     let Some(mut p) = get_partner(&slug).await else {

@@ -57,6 +57,15 @@ fn record_json(index: usize, record: &[u8], submitted_at: u64) -> serde_json::Va
     })
 }
 
+/// The route: the query is read by the closed reader, then exported.
+pub(super) async fn full_export_route(
+    state: State<ProtoState>,
+    crate::refusal::ClosedQuery(range): crate::refusal::ClosedQuery<ExportQuery>,
+    partner: axum::extract::Extension<crate::dashboard::CustomerSlug>,
+) -> axum::response::Response {
+    full_export(state, axum::extract::Query(range), partner).await
+}
+
 pub(super) async fn full_export(
     State(state): State<ProtoState>,
     axum::extract::Query(range): axum::extract::Query<ExportQuery>,
