@@ -60,8 +60,8 @@ fn w10_unknown_missing_and_mistyped_fields_are_refused() {
         cases.push((key, v));
     }
     let mut v = base();
-    v["v"] = json!(2);
-    cases.push(("version 2", v));
+    v["v"] = json!(3);
+    cases.push(("version 3", v));
     let mut v = base();
     v["v"] = json!("1");
     cases.push(("version as string", v));
