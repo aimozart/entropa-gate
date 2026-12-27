@@ -1,6 +1,6 @@
 //! State in S3 (feature `aws`): one small object per log, replaced with a conditional write so that two writers
 //! cannot both win. The version tag is the object's ETag. Equivocation evidence is one small object per event
-//! (S3 cannot append), capped at the same count as the file store. Credentials come from the environment only.
+//! (S3 cannot append), kept and capped as the file store keeps it. Credentials come from the environment only.
 
 use crate::{check_id, fail, MAX_EVIDENCE_LINES};
 use aws_config::BehaviorVersion;
@@ -162,7 +162,8 @@ impl StateStore for S3StateStore {
 
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         check_id(log_id)?;
-        let prefix = format!("{}{log_id}.equivocation/", self.cfg.prefix);
+        let (kind, received) = crate::evidence_kind(evidence);
+        let prefix = format!("{}{log_id}.{kind}/", self.cfg.prefix);
         let listed = self
             .rt
             .block_on(
@@ -177,15 +178,21 @@ impl StateStore for S3StateStore {
         if listed.key_count().unwrap_or(0) as usize >= MAX_EVIDENCE_LINES {
             return Ok(()); // capped so a flood of bad proofs cannot grow the bucket without bound
         }
-        let n = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        // named by the checkpoint it is about, so the same checkpoint sent again adds nothing
+        let name = hex::encode(
+            blake3::hash(
+                received
+                    .map_or_else(|| evidence.to_string(), |r| r.to_string())
+                    .as_bytes(),
+            )
+            .as_bytes(),
+        );
         self.rt
             .block_on(
                 self.client
                     .put_object()
                     .bucket(&self.cfg.bucket)
-                    .key(format!("{prefix}{n}"))
+                    .key(format!("{prefix}{name}"))
                     .body(ByteStream::from(
                         evidence.replace(['\n', '\r'], " ").into_bytes(),
                     ))

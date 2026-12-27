@@ -21,6 +21,21 @@ use std::sync::{Arc, Mutex};
 const MAX_BODY: usize = 66 * 1024;
 pub(crate) const MAX_EVIDENCE_LINES: usize = 100;
 
+/// Which file or folder a piece of evidence goes to, and the checkpoint it is about. A checkpoint of the stored size with
+/// another root proves two histories by itself (`equivocation`). Anything else rests on a proof the caller supplied
+/// (`unproven`): anyone can send a public checkpoint with a proof that proves nothing, so it has its own room and cannot
+/// use up the other's.
+pub(crate) fn evidence_kind(evidence: &str) -> (&'static str, Option<serde_json::Value>) {
+    let v: serde_json::Value = serde_json::from_str(evidence).unwrap_or_default();
+    let same_size = v["stored"]["size"].is_u64() && v["stored"]["size"] == v["received"]["size"];
+    let kind = if same_size {
+        "equivocation"
+    } else {
+        "unproven"
+    };
+    (kind, v.get("received").cloned())
+}
+
 /// The logs this witness watches: `(public key hex, accept the first checkpoint on trust)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WitnessConfig {
@@ -253,11 +268,14 @@ impl StateStore for FileStateStore {
         check_id(log_id)?;
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
         let _os = self.dir_lock()?;
-        let p = self.dir.join(format!("{log_id}.equivocation.log"));
-        let n = std::fs::read_to_string(&p)
-            .map(|t| t.lines().count())
-            .unwrap_or(0);
-        if n >= MAX_EVIDENCE_LINES {
+        let (kind, received) = evidence_kind(evidence);
+        let p = self.dir.join(format!("{log_id}.{kind}.log"));
+        let held = std::fs::read_to_string(&p).unwrap_or_default();
+        // the same checkpoint sent again adds nothing
+        if received.is_some() && held.lines().any(|l| evidence_kind(l).1 == received) {
+            return Ok(());
+        }
+        if held.lines().count() >= MAX_EVIDENCE_LINES {
             return Ok(()); // capped so a flood of bad proofs cannot grow the file without bound
         }
         use std::io::Write;
