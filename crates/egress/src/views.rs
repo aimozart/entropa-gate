@@ -94,6 +94,24 @@ fn separator(c: char) -> bool {
         )
 }
 
+/// The text without the carriage returns that no line feed follows, or `None` when there is none.
+pub fn without_bare_returns(raw: &str) -> Option<View> {
+    let bare = |i: usize| raw.as_bytes().get(i + 1) != Some(&b'\n');
+    if !raw.char_indices().any(|(i, c)| c == '\r' && bare(i)) {
+        return None;
+    }
+    let mut text = String::with_capacity(raw.len());
+    let mut spans = Vec::with_capacity(raw.len());
+    for (i, c) in raw.char_indices() {
+        if c == '\r' && bare(i) {
+            continue;
+        }
+        text.push(c);
+        spans.push((i, i + c.len_utf8()));
+    }
+    Some(View { text, spans })
+}
+
 /// The stripped view: folded, separators removed, lower-cased (ASCII).
 pub fn strip(raw: &str) -> View {
     let f = fold(raw);

@@ -3,7 +3,7 @@
 use crate::detect::{scan_kind, Det, DetectCfg, ViewKind};
 use crate::policy::{parse_url, Engine, Limits, Mode, Policy, PolicyError, PolicyVerifier, Tier};
 use crate::record::{EvidenceRequest, RecordSink};
-use crate::views::{decoded, fold, strip, View};
+use crate::views::{decoded, fold, strip, without_bare_returns, View};
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -586,6 +586,17 @@ fn scan_text(
             }
         }
     }
+    // a carriage return with no line feed after it ends no line in most readers of this text, so it can hide a cut: look once
+    // more with such returns taken out
+    if let Some(joined) = without_bare_returns(text) {
+        budget.take(joined.text.len())?;
+        let cm = char_of_byte(&joined.text);
+        for h in scan_kind(&joined.text, ViewKind::Folded, cfg) {
+            if let Some(sp) = map_span(&joined, h.start, h.end, &cm) {
+                out.push((h.det, ViewKind::Folded, sp, h.checksum_ok));
+            }
+        }
+    }
     let s = strip(text);
     budget.take(s.text.len())?;
     let cm = char_of_byte(&s.text);
@@ -600,7 +611,9 @@ fn scan_text(
                     pe += 1;
                 }
                 let judged = map_span(&s, h.start, pe, &cm).unwrap_or(sp);
-                if !plausible_chunked(&text[judged.0..judged.1]) {
+                if !(plausible_chunked(&text[judged.0..judged.1])
+                    || h.det == Det::D1 && cut_by_breaks_only(&text[judged.0..judged.1]))
+                {
                     continue;
                 }
                 // EG1d: the `sk` key prefix is a two-letter word of its own: when the raw text starts with a longer word (the product code `SKU GH849-EF863...`
@@ -635,6 +648,19 @@ fn scan_text(
         }
     }
     Ok(out)
+}
+
+/// Is this raw text one token cut by line breaks or tabs alone: whitespace in it, and none of it a space? Prose has spaces
+/// between its words, so this is asked for key shapes only (columns of numbers would make card shapes).
+fn cut_by_breaks_only(raw: &str) -> bool {
+    let mut breaks = false;
+    for c in raw.chars().filter(|c| c.is_whitespace()) {
+        if !matches!(c, '\n' | '\r' | '\t') {
+            return false;
+        }
+        breaks = true;
+    }
+    breaks
 }
 
 /// How many characters (bytes of the stripped view) at the start of a stripped key or card match are judged by `plausible_chunked`.
