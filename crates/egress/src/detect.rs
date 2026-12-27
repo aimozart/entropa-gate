@@ -136,6 +136,7 @@ struct Rx {
     hyrun: Regex,
     conn: Regex,
     assign: Regex,
+    assign_block: Regex,
     lit_call: Regex,
     assign_call: Regex,
     curl_user: Regex,
@@ -184,6 +185,8 @@ fn rx(bounded: bool) -> &'static Rx {
             // a key word may carry a prefix such as `api_`, `access-` or `DB_`: `\btoken\b` alone has no boundary after an underscore (EG1b)
             // the key word may carry a prefix (`api_`, `DB_`, camelCase `dbPassword`) and the operator may be `:=` (EG1d)
             assign: r(r#"(?i)\b[a-z0-9_-]*?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|client[_-]?secret|access[_-]?key)\b["']?[\]}]?\s*(?::=|[:=])\s*\(*\s*(["']?)([^\s"',;]{8,})"#.to_string()),
+            // the same keys with a YAML block or folded scalar: the value is on the next, indented line
+            assign_block: r(r#"(?i)\b[a-z0-9_-]*?(?:password|passwd|pwd|secret|api[_-]?key|apikey|token|client[_-]?secret|access[_-]?key)\b["']?[ \t]*:[ \t]*[|>][-+0-9]*[ \t\r]*\n[ \t]+(["']?)([^\s"',;]{8,})"#.to_string()),
             // `curl -u user:secret` and `--user user:secret` (EG1e)
             curl_user: r(r#"(?i)\b(?:curl|wget|http)\b[^\n]*?\s(?:-u|--user)[ =]\s*["']?[^\s:"']+:([^\s"']{6,})"#.to_string()),
             // an assignment whose value is a call with a literal credential as its argument (`api_key = get_key("...")`; EG1d)
@@ -709,7 +712,11 @@ pub fn scan_kind(text: &str, kind: ViewKind, cfg: &DetectCfg) -> Vec<Hit> {
             }
         }
     }
-    for c in r.assign.captures_iter(text) {
+    for c in r
+        .assign
+        .captures_iter(text)
+        .chain(r.assign_block.captures_iter(text))
+    {
         if let (Some(all), Some(q), Some(v)) = (c.get(0), c.get(1), c.get(2)) {
             if assign_is_literal(text, all.start(), v.start(), q.as_str(), v.as_str()) {
                 add(Det::D3, all.start(), all.end(), true);
