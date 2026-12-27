@@ -168,8 +168,10 @@ fn list_of(m: &Map<String, Value>, k: &str) -> Result<(), PolicyError> {
 
 /// Strictly decode a record payload: exact field set, validated vocabulary, nothing echoed.
 pub fn decode_record(payload: &str) -> Result<DecisionRecord, PolicyError> {
-    let Ok(Value::Object(m)) = serde_json::from_str::<Value>(payload) else {
-        return Err(PolicyError::Invalid("payload is not a JSON object".into()));
+    let Ok(Value::Object(m)) = entropa_witness::strict_json::from_str(payload) else {
+        return Err(PolicyError::Invalid(
+            "payload is not a JSON object, or repeats a key".into(),
+        ));
     };
     const KEYS: [&str; 17] = [
         "v",

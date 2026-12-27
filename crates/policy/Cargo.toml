@@ -10,6 +10,7 @@ description = "Cedar policy gate combined with the approvals gate (docs/ARCHITEC
 [dependencies]
 entropa-core = { path = "../core", version = "0.2.0", default-features = false }
 entropa-approvals = { path = "../approvals", default-features = false }
+entropa-witness = { path = "../witness", version = "0.2.0", default-features = false }
 cedar-policy = { version = "=4.14.0", optional = true }
 blake3 = { workspace = true }
 hex = { workspace = true }

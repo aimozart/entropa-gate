@@ -108,6 +108,7 @@ A plain list of what is not done, not tested, or not decided. It is part of the 
 
 - The tamper-evidence rounds were measured on an earlier build of the verifier; this build differs in one file (the key order of the anchor file) and passes the same unit tests. [evidence: docs/evidence/ins2/FREEZE-3.md]
 - Separate keys per ledger apply to the platinum nodes; the client app writes one ledger and uses one key file. [evidence: docs/evidence/ins2/FREEZE-3.md]
+- Record readers: approval events, decision records and council events with a repeated key are refused. The three readers still accept other spellings of the same record (key order, spacing, escapes): the signature covers the canonical form, not the bytes as stored, unlike the ledger's event reader, which accepts only the canonical form. [evidence: crates/approvals/tests/duplicate_keys.rs, crates/policy/tests/duplicate_keys.rs, crates/council/tests/duplicate_keys.rs]
 
 ## Egress guard: what the sealed rounds measured
 

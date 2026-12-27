@@ -561,6 +561,7 @@ version = "0.2.0"
 dependencies = [
  "blake3",
  "entropa-core",
+ "entropa-witness",
  "hex",
  "serde",
  "serde_json",
@@ -656,6 +657,7 @@ dependencies = [
  "cedar-policy",
  "entropa-approvals",
  "entropa-core",
+ "entropa-witness",
  "hex",
  "serde_json",
 ]

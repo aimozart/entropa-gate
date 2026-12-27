@@ -307,9 +307,9 @@ fn opt_str(m: &Map<String, Value>, k: &str) -> Result<Option<String>, ApprovalEr
 
 /// Strictly decode a record payload: exact field set per type, validated values, nothing echoed.
 pub fn decode(payload: &str) -> Result<SignedEvent, ApprovalError> {
-    let Ok(Value::Object(m)) = serde_json::from_str::<Value>(payload) else {
+    let Ok(Value::Object(m)) = entropa_witness::strict_json::from_str(payload) else {
         return Err(ApprovalError::Invalid(
-            "payload is not a JSON object".into(),
+            "payload is not a JSON object, or repeats a key".into(),
         ));
     };
     let version: u8 = match m.get("v").and_then(Value::as_u64) {

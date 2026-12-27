@@ -475,6 +475,7 @@ version = "0.2.0"
 dependencies = [
  "blake3",
  "entropa-core",
+ "entropa-witness",
  "hex",
  "serde",
  "serde_json",
@@ -500,6 +501,7 @@ dependencies = [
  "cedar-policy",
  "entropa-approvals",
  "entropa-core",
+ "entropa-witness",
  "hex",
  "serde_json",
 ]
@@ -518,6 +520,17 @@ name = "entropa-winsec"
 version = "0.2.0"
 dependencies = [
  "windows-sys",
+]
+
+[[package]]
+name = "entropa-witness"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "entropa-core",
+ "hex",
+ "proptest",
+ "serde_json",
 ]
 
 [[package]]

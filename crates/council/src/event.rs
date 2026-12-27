@@ -285,7 +285,8 @@ pub(crate) fn validate(v: &Value, with_sig: bool) -> Result<Validated, CouncilEr
 /// characters, unknown codes, oversize lists, canary tokens and any free-text field are refused. The signature is
 /// checked for shape only; use [`verify_event`] to check it.
 pub fn decode_event(payload: &str) -> Result<Event, CouncilError> {
-    let v: Value = serde_json::from_str(payload).map_err(|_| bad("not valid JSON"))?;
+    let v: Value = entropa_witness::strict_json::from_str(payload)
+        .map_err(|_| bad("not valid JSON, or a key is repeated"))?;
     let (ty, fields, sig) = validate(&v, true)?;
     Ok(Event {
         ty,
@@ -313,7 +314,8 @@ pub fn sign_event(
     signer: &impl CheckpointSigner,
     unsigned_json: &str,
 ) -> Result<String, CouncilError> {
-    let v: Value = serde_json::from_str(unsigned_json).map_err(|_| bad("not valid JSON"))?;
+    let v: Value = entropa_witness::strict_json::from_str(unsigned_json)
+        .map_err(|_| bad("not valid JSON, or a key is repeated"))?;
     let (_, fields, _) = validate(&v, false)?;
     if fields.get("alg").and_then(Value::as_str) != Some(signer.algorithm()) {
         return Err(bad("the alg label is not the signer's algorithm"));
