@@ -305,3 +305,30 @@ async fn d12_a_queued_message_whose_id_was_stored_with_another_body_is_dropped()
         "the reused id was not counted as a drop"
     );
 }
+
+/// A tree wiped by one instance and written again by another: an instance still holding the old tree must judge a repeat
+/// by the record that is stored now, not by its own copy.
+#[tokio::test]
+async fn d13_an_instance_holding_a_wiped_tree_does_not_answer_from_it() {
+    let f = FakeFirestore::start().await;
+    seeded(&f);
+    let stale = ProtoState::resume(E, key()).await.unwrap();
+    assert_eq!(
+        post_body(&stale, "order-12", r#"{"payload":"old"}"#)
+            .await
+            .0,
+        200
+    );
+    let wiping = ProtoState::resume(E, key()).await.unwrap();
+    assert!(wiping.delete_partner_tree("acme").await);
+    let fresh = ProtoState::resume(E, key()).await.unwrap();
+    assert_eq!(
+        post_body(&fresh, "order-13", r#"{"payload":"new"}"#)
+            .await
+            .0,
+        200
+    );
+    let (status, text) = post_body(&stale, "order-13", r#"{"payload":"old"}"#).await;
+    assert_eq!((status, text.as_str()), (409, REUSED));
+    assert_eq!(f.record_count(E, "acme"), 1);
+}
