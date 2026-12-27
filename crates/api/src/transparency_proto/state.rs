@@ -443,7 +443,8 @@ impl ProtoState {
     }
 
     /// Replace this instance's copy of `partner`'s tree with the stored one (another instance has appended to it). The
-    /// signed checkpoint is kept until this instance appends and signs again.
+    /// signed checkpoint is kept until this instance appends and signs again, unless the stored tree does not extend the
+    /// copy (it was wiped): then the checkpoint is over records that are gone, and the new tree is signed at once.
     async fn reload_partner(&self, partner: &str) -> Result<(), Refused> {
         let records = transparency_persistence::load_all_records(&self.epoch, partner)
             .await
@@ -458,9 +459,32 @@ impl ProtoState {
         let entry = partners
             .entry(partner.to_string())
             .or_insert_with(PartnerLog::new);
+        let extends = (0..entry.log.len()).all(|i| entry.log.record(i) == log.record(i));
         entry.log = log;
         entry.submitted_at = submitted_at;
+        if !extends {
+            entry.latest_checkpoint =
+                (!entry.log.is_empty()).then(|| entry.log.checkpoint(&self.signer, now()));
+        }
         Ok(())
+    }
+
+    /// Whether the last of the `len` records this copy holds is the one stored there (same bytes and submission time).
+    async fn tail_is_stored(&self, partner: &str, len: usize) -> Result<bool, Refused> {
+        if len == 0 || matches!(*self.store, RecordStore::Memory(_)) {
+            return Ok(true);
+        }
+        let held = {
+            let partners = self.partners.lock().unwrap();
+            partners.get(partner).and_then(|e| {
+                let record = e.log.record(len - 1)?.to_vec();
+                Some((record, *e.submitted_at.get(len - 1)?))
+            })
+        };
+        match transparency_persistence::load_record_at(&self.epoch, partner, len - 1).await {
+            Some(stored) => Ok(stored == held),
+            None => Err(Refused::Other("could not read the stored tree".to_string())),
+        }
     }
 
     /// Whether the record stored at `index` is `payload`. This instance's copy of the tree is not the judge: another
@@ -482,7 +506,7 @@ impl ProtoState {
         if matches!(*self.store, RecordStore::Memory(_)) {
             return Ok(held().is_none_or(|stored| stored == payload));
         }
-        let Some(stored) =
+        let Some(Some((stored, _))) =
             transparency_persistence::load_record_at(&self.epoch, partner, index).await
         else {
             return Err(Refused::Other(
@@ -537,6 +561,16 @@ impl ProtoState {
         let mut tries = 0;
         let index = loop {
             let index = self.len(partner);
+            // a tree wiped and written again by others is shorter or different at the end of this copy: never append
+            // after records that are not stored
+            if !self.tail_is_stored(partner, index).await? {
+                tries += 1;
+                if tries >= MAX_TAKEN_TRIES {
+                    return Err(Refused::Busy);
+                }
+                self.reload_partner(partner).await?;
+                continue;
+            }
             match self
                 .store
                 .save(&self.epoch, partner, index, payload, submitted_at, id)
