@@ -332,3 +332,34 @@ async fn d13_an_instance_holding_a_wiped_tree_does_not_answer_from_it() {
     assert_eq!((status, text.as_str()), (409, REUSED));
     assert_eq!(f.record_count(E, "acme"), 1);
 }
+
+/// A new submission to an instance still holding a wiped tree takes the next index of the STORED tree: the wiped records
+/// are not counted, and no gap is left in the new tree.
+#[tokio::test]
+async fn d14_an_instance_holding_a_wiped_tree_appends_after_the_stored_records() {
+    let f = FakeFirestore::start().await;
+    seeded(&f);
+    let stale = ProtoState::resume(E, key()).await.unwrap();
+    for (id, body) in [
+        ("order-14", r#"{"payload":"a"}"#),
+        ("order-15", r#"{"payload":"b"}"#),
+    ] {
+        assert_eq!(post_body(&stale, id, body).await.0, 200);
+    }
+    let wiping = ProtoState::resume(E, key()).await.unwrap();
+    assert!(wiping.delete_partner_tree("acme").await);
+    let fresh = ProtoState::resume(E, key()).await.unwrap();
+    assert_eq!(
+        post_body(&fresh, "order-16", r#"{"payload":"c"}"#).await.0,
+        200
+    );
+    let (status, text) = post_body(&stale, "order-17", r#"{"payload":"d"}"#).await;
+    assert_eq!(status, 200, "{text}");
+    let index = serde_json::from_str::<serde_json::Value>(&text).unwrap()["index"].clone();
+    assert_eq!(index, 1, "appended after records that were wiped");
+    assert_eq!(
+        stale.len("acme"),
+        2,
+        "the wiped records are still in the tree"
+    );
+}
