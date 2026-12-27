@@ -270,6 +270,15 @@ pub async fn save_record_once(
     Saved::Failed
 }
 
+/// The record stored at `index` in a partner's tree; `None` when there is none or it cannot be read.
+pub async fn load_record_at(epoch: &str, partner: &str, index: usize) -> Option<Vec<u8>> {
+    let path = partner_records_path(&project()?, epoch, partner)?;
+    let client = reqwest::Client::new();
+    let token = access_token(&client).await?;
+    let (hex, _) = stored_at(&client, &token, &format!("{path}/{index}")).await??;
+    hex::decode(hex).ok()
+}
+
 /// The index stored in the submission id document at `url`: `Some(None)` when there is none, `None` when it cannot be read.
 async fn id_index_at(client: &reqwest::Client, token: &str, url: &str) -> Option<Option<usize>> {
     let resp = client

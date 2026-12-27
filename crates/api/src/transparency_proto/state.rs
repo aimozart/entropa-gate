@@ -463,6 +463,38 @@ impl ProtoState {
         Ok(())
     }
 
+    /// Whether the record stored at `index` is `payload`. This instance's copy of the tree is not the judge: another
+    /// instance may have appended to the tree, or wiped it and written it again. A copy that differs is reloaded, so the
+    /// receipt answered from it is about the stored record.
+    async fn stored_is(
+        &self,
+        partner: &str,
+        index: usize,
+        payload: &[u8],
+    ) -> Result<bool, Refused> {
+        let held = || {
+            let partners = self.partners.lock().unwrap();
+            partners
+                .get(partner)
+                .and_then(|e| e.log.record(index).map(<[u8]>::to_vec))
+        };
+        // in memory only, the copy is the store
+        if matches!(*self.store, RecordStore::Memory(_)) {
+            return Ok(held().is_none_or(|stored| stored == payload));
+        }
+        let Some(stored) =
+            transparency_persistence::load_record_at(&self.epoch, partner, index).await
+        else {
+            return Err(Refused::Other(
+                "could not read the stored submission".to_string(),
+            ));
+        };
+        if held().as_ref() != Some(&stored) {
+            self.reload_partner(partner).await?;
+        }
+        Ok(stored == payload)
+    }
+
     pub(super) async fn ingest_checked(
         &self,
         partner: &str,
@@ -512,18 +544,8 @@ impl ProtoState {
             {
                 Saved::Yes => break index,
                 Saved::Seen(seen) => {
-                    if self.len(partner) <= seen {
-                        self.reload_partner(partner).await?;
-                    }
-                    // the same id is the same submission only with the same record (the encoding of its parsed fields);
-                    // a record this copy still cannot see after the reload is answered as before, with its index
-                    let same = {
-                        let partners = self.partners.lock().unwrap();
-                        partners
-                            .get(partner)
-                            .and_then(|e| e.log.record(seen))
-                            .is_none_or(|stored| stored == payload)
-                    };
+                    // the same id is the same submission only with the same record (the encoding of its parsed fields)
+                    let same = self.stored_is(partner, seen, payload).await?;
                     return if same { Ok(seen) } else { Err(Refused::Reused) };
                 }
                 Saved::Failed => {
