@@ -1,7 +1,7 @@
-//! Extractors whose refusal is a fixed word: the JSON and query extractors' own text quotes the caller's values and names
-//! fields, and a refusal never echoes the request. The status of each refusal is the extractor's own (unchanged).
+//! Extractors whose refusal is a fixed word: the JSON, query and path extractors' own text quotes the caller's values and
+//! names fields, and a refusal never echoes the request. The status of each refusal is the extractor's own (unchanged).
 
-use axum::extract::{FromRequest, FromRequestParts, Json, Query, Request};
+use axum::extract::{FromRequest, FromRequestParts, Json, Path, Query, Request};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 
@@ -37,6 +37,24 @@ where
         match Query::<T>::from_request_parts(parts, state).await {
             Ok(Query(v)) => Ok(ClosedQuery(v)),
             Err(r) => Err((r.status(), "bad_query").into_response()),
+        }
+    }
+}
+
+/// Path values, refused with the word `bad_path`.
+pub(crate) struct ClosedPath<T>(pub T);
+
+impl<T, S> FromRequestParts<S> for ClosedPath<T>
+where
+    Path<T>: FromRequestParts<S, Rejection = axum::extract::rejection::PathRejection>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match Path::<T>::from_request_parts(parts, state).await {
+            Ok(Path(v)) => Ok(ClosedPath(v)),
+            Err(r) => Err((r.status(), "bad_path").into_response()),
         }
     }
 }

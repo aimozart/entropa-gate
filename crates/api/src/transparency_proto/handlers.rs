@@ -1,7 +1,8 @@
 //! HTTP handlers and router assembly for the transparency-log prototype.
 
+use crate::refusal::ClosedPath;
 use axum::{
-    extract::{Path, State},
+    extract::State,
     http::{Method, StatusCode},
     response::IntoResponse,
     routing::{get, post},
@@ -96,7 +97,7 @@ async fn submit_tx(
 
 async fn get_receipt(
     State(state): State<ProtoState>,
-    Path((partner, index)): Path<(String, usize)>,
+    ClosedPath((partner, index)): ClosedPath<(String, usize)>,
 ) -> axum::response::Response {
     let partners = state.partners.lock().unwrap();
     let Some(entry) = partners.get(&partner) else {
@@ -138,7 +139,7 @@ struct ChainQuery {
 /// UTF-8, since it came from a JSON string field).
 async fn get_chain(
     State(state): State<ProtoState>,
-    Path(partner): Path<String>,
+    ClosedPath(partner): ClosedPath<String>,
     crate::refusal::ClosedQuery(q): crate::refusal::ClosedQuery<ChainQuery>,
 ) -> axum::response::Response {
     let limit = q.limit.unwrap_or(50).min(500);
@@ -229,7 +230,7 @@ async fn cancel_and_wipe(state: &ProtoState, slug: &str) -> Result<(), (StatusCo
 /// gated by the same fail-closed admin session as the rest of the panel.
 async fn admin_cancel_and_wipe(
     State(state): State<ProtoState>,
-    Path(slug): Path<String>,
+    ClosedPath(slug): ClosedPath<String>,
 ) -> axum::response::Response {
     match cancel_and_wipe(&state, &slug).await {
         Ok(()) => Json(serde_json::json!({
@@ -271,7 +272,7 @@ async fn customer_cancel_and_wipe(
 /// tree -- an index only ever means something relative to that partner's log.
 async fn record_page(
     State(state): State<ProtoState>,
-    Path((partner, index)): Path<(String, usize)>,
+    ClosedPath((partner, index)): ClosedPath<(String, usize)>,
 ) -> axum::response::Response {
     let partners = state.partners.lock().unwrap();
     let Some(entry) = partners.get(&partner) else {
