@@ -299,6 +299,9 @@ fn corrupt(what: &str) -> LedgerError {
     LedgerError::Corrupt(what.to_string())
 }
 
+/// Why a ledger file that is not UTF-8 is refused, by both loaders.
+const NOT_TEXT: &str = "a ledger file is not text";
+
 /// The lines of a ledger file; `read` gets the number of bytes read (0 for a missing file), also when the file is refused. A file
 /// that does not end with a newline is refused as `Partial`, which a read-only open may see while a writer appends.
 fn lines(path: &Path, read: &mut Option<u64>) -> Result<Vec<String>, LoadError> {
@@ -307,6 +310,10 @@ fn lines(path: &Path, read: &mut Option<u64>) -> Result<Vec<String>, LoadError> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             *read = Some(0);
             return Ok(Vec::new());
+        }
+        // the same refusal the byte loader gives
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(LoadError::Fixed(corrupt(NOT_TEXT)))
         }
         Err(e) => return Err(LoadError::Fixed(io(e))),
     };
@@ -387,7 +394,7 @@ impl MemoryStore {
         let text = |b: &[u8]| {
             std::str::from_utf8(b)
                 .map(str::to_string)
-                .map_err(|_| corrupt("a ledger file is not text"))
+                .map_err(|_| corrupt(NOT_TEXT))
         };
         let mut core = Core::default();
         let load = |core: &mut Core| -> Result<(), LoadError> {
