@@ -1,10 +1,12 @@
 //! The witness: verify, check consistency, sign, swap, release.
 
 use crate::decode::decode_request;
-use crate::statement::{log_id_for, statement_canonical_bytes, statement_digest, statement_json};
+use crate::statement::{digest_for, log_id_for, statement_json};
 use crate::{
-    LogConfig, State, StateStore, StatementFields, StoreError, WitnessError, NO_PREVIOUS_ROOT,
+    LogConfig, State, StateStore, StatementFields, StatementLedger, StoreError, WitnessError,
+    NO_PREVIOUS_ROOT,
 };
+use entropa_core::anchor::AnyCheckpoint;
 use entropa_core::merkle::verify_consistency;
 use entropa_core::transparency_log::Checkpoint;
 use entropa_core::CheckpointSigner;
@@ -80,16 +82,21 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
         let req = decode_request(body)?;
         let cfg = self.logs.get(&req.log_id).ok_or(WitnessError::UnknownLog)?;
         let cp = &req.checkpoint;
-        if !cp.verify_signature(&cfg.pubkey_hex) {
+        // the signature is checked under the checkpoint's own version: every field that version signs is bound
+        let signed_ok = match &req.signed {
+            AnyCheckpoint::V1(c) => c.verify_signature(&cfg.pubkey_hex),
+            AnyCheckpoint::V2(c) => c.verify_signature(&cfg.pubkey_hex),
+            AnyCheckpoint::V3(c) => c.verify_signature(&cfg.pubkey_hex),
+        };
+        if !signed_ok {
             return Err(WitnessError::BadSignature);
         }
+        // ledgers that share a key keep separate state when their checkpoints name them (v3)
+        let key = req.state_key();
         if cp.timestamp > now.saturating_add(self.max_future_secs) {
             return Err(WitnessError::TimestampInFuture);
         }
-        let stored = self
-            .store
-            .get_with_time(&req.log_id)
-            .map_err(store_failure)?;
+        let stored = self.store.get_with_time(&key).map_err(store_failure)?;
         let mut last_timestamp = None;
         let (previous, version) = match stored {
             None => {
@@ -102,7 +109,7 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
                 (None, None)
             }
             Some((old, last, version)) => {
-                self.check_extension(&req.log_id, &old, &req, now)?;
+                self.check_extension(&key, &old, &req, now)?;
                 // after the extension checks, so a contradicting checkpoint is still recorded as evidence
                 if last.is_some_and(|t| cp.timestamp < t) {
                     return Err(WitnessError::TimestampBackwards);
@@ -118,7 +125,7 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
         // an identical replay at the stored state: every check above has passed; answer what was signed for it
         if previous == Some(new_state) {
             if let Ok(r) = self.replays.lock() {
-                if let Some(c) = r.get(&req.log_id) {
+                if let Some(c) = r.get(&key) {
                     if c.state == new_state && c.checkpoint == *cp {
                         return Ok(c.statement.clone());
                     }
@@ -136,7 +143,14 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
                 .map_or_else(|| NO_PREVIOUS_ROOT.to_string(), |p| hex::encode(p.root)),
             witness_pubkey: self.signer.pubkey_hex(),
         };
-        let digest = statement_digest(&statement_canonical_bytes(&fields));
+        let ledger = match &req.signed {
+            AnyCheckpoint::V3(c) => Some(StatementLedger {
+                ledger_id: hex::encode(c.log_id),
+                role: c.role.clone(),
+            }),
+            _ => None,
+        };
+        let digest = digest_for(&fields, ledger.as_ref());
         let sig = self
             .signer
             .try_sign_hex(&digest)
@@ -146,24 +160,20 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
                 "the signature does not verify under the witness key".into(),
             ));
         }
-        let statement = statement_json(&fields, &sig);
+        let statement = statement_json(&fields, ledger.as_ref(), &sig);
         // An unchanged state with the stored timestamp needs no write: the statement only repeats what is already
         // stored. A newer timestamp (or none stored yet) is written with the state in the same step, by a store that keeps
         // timestamps; one that keeps none is written only when the state changes.
         let time_moved = self.store.stores_time() && last_timestamp != Some(cp.timestamp);
         if previous != Some(new_state) || time_moved {
             self.store
-                .compare_and_swap_with_time(
-                    &req.log_id,
-                    version.as_deref(),
-                    &new_state,
-                    cp.timestamp,
-                )
+                .compare_and_swap_with_time(&key, version.as_deref(), &new_state, cp.timestamp)
                 .map_err(store_failure)?;
         } else if let Ok(mut r) = self.replays.lock() {
-            // keyed by a configured log id only (unknown logs were refused above), so one entry per log
+            // keyed by a configured log id (unknown logs were refused above), and for v3 by its ledger too: one entry per ledger the
+            // log key has signed for
             r.insert(
-                req.log_id.clone(),
+                key.clone(),
                 Replay {
                     checkpoint: cp.clone(),
                     state: new_state,

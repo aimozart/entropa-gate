@@ -13,7 +13,7 @@ pub const HEADER_FILE: &str = "ledger.id";
 /// The only header format there is.
 pub const HEADER_FORMAT: u64 = 3;
 /// A header longer than this is refused unread.
-const MAX_HEADER_BYTES: u64 = 1024;
+pub(crate) const MAX_HEADER_BYTES: u64 = 1024;
 
 /// What the header says.
 #[derive(Debug, Clone, PartialEq, Eq)]

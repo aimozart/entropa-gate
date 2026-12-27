@@ -8,9 +8,10 @@ use crate::store::LedgerStore;
 use crate::vocab::{Handle, Kind, RoleCode, Tenant};
 use crate::{LedgerError, MAX_BUNDLE_BYTES};
 use entropa_approvals::{self as ap, Body};
+use entropa_core::anchor::AnyCheckpoint;
 #[cfg(feature = "engine")]
 use entropa_core::merkle::{consistency_proof, leaf_hash};
-use entropa_core::merkle::{verify_consistency, Hash};
+use entropa_core::merkle::{verify_consistency, verify_inclusion_at, Hash};
 #[cfg(feature = "engine")]
 use entropa_core::transparency_log::TransparencyLog;
 use entropa_core::transparency_log::{decode_record, Checkpoint, Receipt};
@@ -291,11 +292,39 @@ impl Generator {
         }
         actors.sort_by_key(|(h, _)| *h);
         let log_pub = self.log_pubkey_hex();
+        // version 1 (byte for byte as before) when every checkpoint is v1; version 2, each checkpoint in its own version and the
+        // ledger a v3 checkpoint names, otherwise
+        let any = store.any_checkpoints();
+        let all_v1 = any.iter().all(|c| matches!(c, AnyCheckpoint::V1(_)));
+        let (version, log, head_v, cps_v) = if all_v1 {
+            (
+                1,
+                json!({"pubkey_hex": log_pub, "fingerprint": ap::key_id(&log_pub), "algorithm": "ML-DSA-65"}),
+                serde_json::to_value(&head).map_err(|_| invalid("head"))?,
+                cps.iter()
+                    .map(|c| serde_json::to_value(c).unwrap_or_default())
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            let named = any.iter().find_map(|c| match c {
+                AnyCheckpoint::V3(c) => Some((hex::encode(c.log_id), c.role.clone())),
+                _ => None,
+            });
+            let (ledger_id, role) =
+                named.map_or((Value::Null, Value::Null), |(l, r)| (json!(l), json!(r)));
+            (
+                2,
+                json!({"pubkey_hex": log_pub, "fingerprint": ap::key_id(&log_pub), "algorithm": "ML-DSA-65",
+                    "ledger_id": ledger_id, "role": role}),
+                any.last().map(any_value).ok_or_else(|| invalid("head"))?,
+                any.iter().map(any_value).collect::<Vec<_>>(),
+            )
+        };
         let bundle = json!({
-            "v": 1, "synthetic": true,
-            "log": {"pubkey_hex": log_pub, "fingerprint": ap::key_id(&log_pub), "algorithm": "ML-DSA-65"},
-            "head": serde_json::to_value(&head).map_err(|_| invalid("head"))?,
-            "checkpoints": cps.iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect::<Vec<_>>(),
+            "v": version, "synthetic": true,
+            "log": log,
+            "head": head_v,
+            "checkpoints": cps_v,
             "records": records, "receipts": receipts, "consistency": consistency,
             "witnesses": store.witnesses(),
             "actors": actors.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
@@ -305,6 +334,105 @@ impl Generator {
             return Err(LedgerError::Limit("bundle is larger than 5 MiB".into()));
         }
         Ok(text)
+    }
+}
+
+/// A checkpoint as its own version's JSON value (the shape of its checkpoint line).
+fn any_value(c: &AnyCheckpoint) -> Value {
+    match c {
+        AnyCheckpoint::V1(c) => serde_json::to_value(c),
+        AnyCheckpoint::V2(c) => serde_json::to_value(c),
+        AnyCheckpoint::V3(c) => serde_json::to_value(c),
+    }
+    .unwrap_or_default()
+}
+
+/// The ledger a version 2 bundle's `log` names: both null (no v3 checkpoint), or 64 lower-case hex digits and a role name.
+fn named_ledger(log: &Map<String, Value>) -> Result<Option<(Hash, String)>, LedgerError> {
+    match (&log["ledger_id"], &log["role"]) {
+        (Value::Null, Value::Null) => Ok(None),
+        (Value::String(l), Value::String(r))
+            if l.len() == 64
+                && l.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && entropa_core::anchor::role_ok(r) =>
+        {
+            let mut h = [0u8; 32];
+            hex::decode_to_slice(l, &mut h).map_err(|_| invalid("log ledger"))?;
+            Ok(Some((h, r.clone())))
+        }
+        _ => Err(invalid("log ledger")),
+    }
+}
+
+/// One checkpoint of a version 2 bundle after those before it: its signature under its own version, then the store's rules
+/// (nothing older after a newer version; a v2 or v3 checkpoint continues the chain: the counter moves by one and `prev` is the
+/// previous chain digest; a v3 checkpoint names the ledger the bundle names). Returns its v1-shaped fields.
+fn check_any(
+    cp: &AnyCheckpoint,
+    before: &[AnyCheckpoint],
+    log_pub: &str,
+    ledger: Option<&(Hash, String)>,
+) -> Result<Checkpoint, LedgerError> {
+    let signed = match cp {
+        AnyCheckpoint::V1(c) => c.verify_signature(log_pub),
+        AnyCheckpoint::V2(c) => c.verify_signature(log_pub),
+        AnyCheckpoint::V3(c) => c.verify_signature(log_pub),
+    };
+    if !signed {
+        return Err(verify_err("checkpoint signature"));
+    }
+    let newer_v2 = before.iter().any(|c| !matches!(c, AnyCheckpoint::V1(_)));
+    let newer_v3 = before.iter().any(|c| matches!(c, AnyCheckpoint::V3(_)));
+    let (want_counter, want_prev) = before
+        .iter()
+        .rev()
+        .find_map(|c| match c {
+            AnyCheckpoint::V1(_) => None,
+            AnyCheckpoint::V2(c) => Some((c.counter + 1, c.chain_digest())),
+            AnyCheckpoint::V3(c) => Some((c.counter + 1, c.chain_digest())),
+        })
+        .unwrap_or((1, [0u8; 32]));
+    let chain = |counter: u64, prev: &Hash| {
+        if counter == want_counter && *prev == want_prev {
+            Ok(())
+        } else {
+            Err(invalid("a checkpoint does not continue the chain"))
+        }
+    };
+    match cp {
+        AnyCheckpoint::V1(c) => {
+            if newer_v2 {
+                return Err(invalid("a v1 checkpoint after a newer one"));
+            }
+            Ok(c.clone())
+        }
+        AnyCheckpoint::V2(c) => {
+            if newer_v3 {
+                return Err(invalid("a v2 checkpoint after a v3 one"));
+            }
+            chain(c.counter, &c.prev)?;
+            Ok(Checkpoint {
+                root: c.root,
+                size: c.size,
+                timestamp: c.timestamp,
+                proposer_pubkey: c.proposer_pubkey.clone(),
+                signature: c.signature.clone(),
+            })
+        }
+        AnyCheckpoint::V3(c) => {
+            if ledger != Some(&(c.log_id, c.role.clone())) {
+                return Err(invalid("a checkpoint names another ledger than the bundle"));
+            }
+            chain(c.counter, &c.prev)?;
+            Ok(Checkpoint {
+                root: c.root,
+                size: c.size,
+                timestamp: c.timestamp,
+                proposer_pubkey: c.proposer_pubkey.clone(),
+                signature: c.signature.clone(),
+            })
+        }
     }
 }
 
@@ -368,14 +496,30 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
             "actors",
         ],
     )?;
-    if top["v"].as_u64() != Some(1) || top["synthetic"].as_bool() != Some(true) {
+    let version = top["v"].as_u64();
+    if !matches!(version, Some(1) | Some(2)) || top["synthetic"].as_bool() != Some(true) {
         return Err(invalid("unsupported version or not synthetic"));
     }
+    let v2 = version == Some(2);
     let lower = json.to_lowercase();
     if crew_names().iter().any(|n| lower.contains(n.as_str())) {
         return Err(invalid("an internal name appears in public output"));
     }
-    let log = object(&top["log"], &["pubkey_hex", "fingerprint", "algorithm"])?;
+    let log = if v2 {
+        object(
+            &top["log"],
+            &[
+                "pubkey_hex",
+                "fingerprint",
+                "algorithm",
+                "ledger_id",
+                "role",
+            ],
+        )?
+    } else {
+        object(&top["log"], &["pubkey_hex", "fingerprint", "algorithm"])?
+    };
+    let ledger = if v2 { named_ledger(log)? } else { None };
     let log_pub = text(&log["pubkey_hex"])?.to_string();
     if text(&log["algorithm"])? != "ML-DSA-65"
         || log_pub.is_empty()
@@ -439,11 +583,20 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         log_fingerprint: ap::key_id(&log_pub),
         ..BundleReport::default()
     };
+    let mut anys: Vec<AnyCheckpoint> = Vec::new();
     for c in array(&top["checkpoints"])? {
-        let cp = crate::raw::checkpoint_v1_value(c).ok_or_else(|| invalid("checkpoint"))?;
-        if !cp.verify_signature(&log_pub) {
-            return Err(verify_err("checkpoint signature"));
-        }
+        let cp = if v2 {
+            let any = crate::raw::checkpoint_any_value(c).ok_or_else(|| invalid("checkpoint"))?;
+            let cp = check_any(&any, &anys, &log_pub, ledger.as_ref())?;
+            anys.push(any);
+            cp
+        } else {
+            let cp = crate::raw::checkpoint_v1_value(c).ok_or_else(|| invalid("checkpoint"))?;
+            if !cp.verify_signature(&log_pub) {
+                return Err(verify_err("checkpoint signature"));
+            }
+            cp
+        };
         if cps.last().is_some_and(|l| cp.size < l.size) {
             return Err(invalid("checkpoints shrink"));
         }
@@ -451,7 +604,18 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         report.checkpoints += 1;
     }
     let head = cps.last().ok_or_else(|| invalid("no checkpoints"))?.clone();
-    if crate::raw::checkpoint_v1_value(&top["head"]).ok_or_else(|| invalid("head"))? != head {
+    if v2 {
+        // a bundle that names a ledger has a v3 checkpoint, and the head is the last checkpoint in its own version
+        if ledger.is_some() && !anys.iter().any(|c| matches!(c, AnyCheckpoint::V3(_))) {
+            return Err(invalid(
+                "the bundle names a ledger but has no v3 checkpoint",
+            ));
+        }
+        if crate::raw::checkpoint_any_value(&top["head"]).as_ref() != anys.last() {
+            return Err(invalid("head is not the last checkpoint"));
+        }
+    } else if crate::raw::checkpoint_v1_value(&top["head"]).ok_or_else(|| invalid("head"))? != head
+    {
         return Err(invalid("head is not the last checkpoint"));
     }
     // records
@@ -525,7 +689,20 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
             proof,
             checkpoint: head.clone(),
         };
-        if !entropa_core::transparency_log::verify_receipt(&receipt, &log_pub) {
+        // version 2: the head's signature was checked above under its own version; `head` is its version 1 view, under which
+        // that signature does not verify, so only the inclusion proof is checked here
+        let holds = if v2 {
+            verify_inclusion_at(
+                &leaf_hash(&receipt.record),
+                i,
+                head.size,
+                &receipt.proof,
+                &head.root,
+            )
+        } else {
+            entropa_core::transparency_log::verify_receipt(&receipt, &log_pub)
+        };
+        if !holds {
             return Err(verify_err("receipt does not verify"));
         }
         report.receipts += 1;

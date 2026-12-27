@@ -5,6 +5,7 @@
 //! statement, stores the new state with compare-and-swap, and only then returns the statement. No
 //! cloud types and no I/O live here: state comes from a [`StateStore`], time from the caller.
 
+use entropa_core::anchor::AnyCheckpoint;
 use entropa_core::transparency_log::Checkpoint;
 
 pub mod anchor_file;
@@ -14,7 +15,10 @@ pub mod strict_json;
 mod witness;
 
 pub use decode::{decode_request, decode_statement};
-pub use statement::{log_id_for, statement_canonical_bytes, statement_digest, verify_statement};
+pub use statement::{
+    log_id_for, statement_canonical_bytes, statement_canonical_bytes_v2, statement_digest,
+    statement_digest_v2, verify_statement,
+};
 pub use witness::{Witness, DEFAULT_MAX_FUTURE_SECS};
 
 /// The marker the S5b stubs answered with. Kept so the S5b test helpers still compile; the
@@ -174,11 +178,35 @@ impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
 pub struct Request {
     /// The log this checkpoint claims to belong to.
     pub log_id: String,
-    /// The log's signed checkpoint.
+    /// The checkpoint's root, size, time, key and signature (for a v2 or v3 checkpoint, its signature verifies only under its own
+    /// version: see `signed`).
     pub checkpoint: Checkpoint,
+    /// The checkpoint in its own version, as it was signed: a version 1 request carries a v1 checkpoint, a version 2 request a
+    /// v1, v2 or v3 checkpoint (told apart by its key set, as a ledger's checkpoint line is).
+    pub signed: AnyCheckpoint,
     /// Consistency proof from the witness's stored checkpoint to this one (empty for the first
     /// checkpoint, for an unchanged size, and when the stored size is 0).
     pub consistency: Vec<[u8; 32]>,
+}
+
+impl Request {
+    /// Where the witness keeps the state of this checkpoint's log: the log id, and for a v3 checkpoint the log id followed by
+    /// `/` and the ledger's own log id, so ledgers that share a signing key keep separate state.
+    pub fn state_key(&self) -> String {
+        match &self.signed {
+            AnyCheckpoint::V3(c) => format!("{}/{}", self.log_id, hex::encode(c.log_id)),
+            _ => self.log_id.clone(),
+        }
+    }
+}
+
+/// The ledger a version 2 statement names: the log id and role a v3 checkpoint signs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementLedger {
+    /// The ledger's log id, lowercase hex.
+    pub ledger_id: String,
+    /// The ledger's role.
+    pub role: String,
 }
 
 /// The signed fields of a witness statement (everything except the signature).
@@ -207,8 +235,11 @@ pub struct StatementFields {
 pub struct Statement {
     /// The signed fields.
     pub fields: StatementFields,
-    /// ML-DSA signature over [`statement_digest`] of [`statement_canonical_bytes`], lowercase hex.
+    /// ML-DSA signature over [`statement_digest`] of [`statement_canonical_bytes`] (version 1), or over
+    /// [`statement_digest_v2`] of [`statement_canonical_bytes_v2`] (version 2), lowercase hex.
     pub sig: String,
+    /// The ledger a version 2 statement names (`None` for version 1). A witness answers a v3 checkpoint with version 2.
+    pub ledger: Option<StatementLedger>,
 }
 
 impl std::fmt::Display for WitnessError {

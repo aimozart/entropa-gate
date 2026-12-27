@@ -437,8 +437,6 @@ impl MemoryStore {
         witnesses: &[u8],
         header: Option<&[u8]>,
     ) -> Result<MemoryStore, LedgerError> {
-        // STUB (red commit): the header is not read yet
-        let _ = header;
         let text = |b: &[u8]| {
             std::str::from_utf8(b)
                 .map(str::to_string)
@@ -449,8 +447,18 @@ impl MemoryStore {
             core.load_records(text_lines(&text(records).map_err(LoadError::Fixed)?)?)?;
             core.load_checkpoints(text_lines(&text(checkpoints).map_err(LoadError::Fixed)?)?)?;
             core.load_witnesses(text_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)?;
-            // no ledger header is given here, so a v3 checkpoint is refused, as a file store refuses one with no header
-            crate::header::check_header(None, &core.checkpoints).map_err(LoadError::Fixed)
+            // the header is checked as a file store checks it: strict text, and every v3 checkpoint must name it
+            let id = match header {
+                None => None,
+                Some(h) if h.len() as u64 > crate::header::MAX_HEADER_BYTES => {
+                    return Err(LoadError::Fixed(corrupt("the ledger header is not valid")));
+                }
+                Some(h) => Some(
+                    crate::header::parse_header(&text(h).map_err(LoadError::Fixed)?)
+                        .map_err(LoadError::Fixed)?,
+                ),
+            };
+            crate::header::check_header(id.as_ref(), &core.checkpoints).map_err(LoadError::Fixed)
         };
         load(&mut core).map_err(LoadError::into_inner)?;
         Ok(MemoryStore { core })

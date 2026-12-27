@@ -3,6 +3,7 @@
 //! Best effort: a witness being down is reported to the caller and never affects the ledger.
 
 use crate::Res;
+use entropa_core::anchor::AnyCheckpoint;
 use entropa_core::merkle::{consistency_proof, leaf_hash};
 use entropa_ledger::{FileStore, LedgerStore};
 use entropa_witness::{log_id_for, verify_statement};
@@ -99,6 +100,8 @@ pub struct SyncPlan {
     urls: Vec<String>,
     leaves: Vec<[u8; 32]>,
     cp: entropa_core::transparency_log::Checkpoint,
+    /// The newest checkpoint in its own version, as it was signed.
+    signed: AnyCheckpoint,
     state: BTreeMap<String, Kept>,
 }
 
@@ -130,13 +133,17 @@ pub fn plan_sync(ledger: &Path, urls: &[String]) -> Res<Option<SyncPlan>> {
         .filter_map(|i| store.record(i))
         .map(|r| leaf_hash(&r))
         .collect();
-    let Some(cp) = store.checkpoints().last().cloned() else {
+    let (Some(cp), Some(signed)) = (
+        store.checkpoints().last().cloned(),
+        store.any_checkpoints().last().cloned(),
+    ) else {
         return Ok(None);
     };
     Ok(Some(SyncPlan {
         urls: urls.to_vec(),
         leaves,
         cp,
+        signed,
         state: load_state(&ledger.join("witness-state.json"))?,
     }))
 }
@@ -152,7 +159,12 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
             let (pubkey, done) = match plan.state.get(base) {
                 Some((pk, n, _)) => (pk.clone(), *n),
                 None => {
-                    let pk = client().get(format!("{base}/v1/pubkey")).send().map_err(|_| "witness unreachable".to_string())?.text().map_err(|_| "witness reply".to_string())?;
+                    let pk = client()
+                        .get(format!("{base}/v1/pubkey"))
+                        .send()
+                        .map_err(|_| "witness unreachable".to_string())?
+                        .text()
+                        .map_err(|_| "witness reply".to_string())?;
                     (pk.trim().to_string(), 0)
                 }
             };
@@ -162,19 +174,42 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
             if cp.size > leaves.len() || done > cp.size {
                 return Err("witness state does not fit this ledger".to_string());
             }
-            let proof: Vec<String> = if done == 0 { vec![] } else { consistency_proof(&leaves[..cp.size], done).ok_or_else(|| "cannot build the proof".to_string())?.iter().map(hex::encode).collect() };
-            let body = json!({"v":1,"log_id":log_id_for(&cp.proposer_pubkey),"checkpoint":{"root":hex::encode(cp.root),"size":cp.size,"timestamp":cp.timestamp,"proposer_pubkey":cp.proposer_pubkey,"signature":cp.signature},"consistency":proof});
-            let resp = client().post(format!("{base}/v1/cosign")).header("Content-Type", "application/json").body(body.to_string()).send().map_err(|_| "witness unreachable".to_string())?;
+            let proof: Vec<String> = if done == 0 {
+                vec![]
+            } else {
+                consistency_proof(&leaves[..cp.size], done)
+                    .ok_or_else(|| "cannot build the proof".to_string())?
+                    .iter()
+                    .map(hex::encode)
+                    .collect()
+            };
+            let body = request_body(&plan.signed, cp, &proof);
+            let resp = client()
+                .post(format!("{base}/v1/cosign"))
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .map_err(|_| "witness unreachable".to_string())?;
             let status = resp.status();
             let text = resp.text().map_err(|_| "witness reply".to_string())?;
             if !status.is_success() {
                 return Err(format!("witness refused (HTTP {})", status.as_u16()));
             }
-            let st = verify_statement(&text, &pubkey).map_err(|_| "witness statement does not verify".to_string())?;
+            let st = verify_statement(&text, &pubkey)
+                .map_err(|_| "witness statement does not verify".to_string())?;
             // signed by the right key is not enough: it must be for the checkpoint sent (log, size and root)
+            // a v3 checkpoint is answered with a statement that names its ledger; any other with one that names none
+            let ledger_ok = match &plan.signed {
+                AnyCheckpoint::V3(c) => st
+                    .ledger
+                    .as_ref()
+                    .is_some_and(|l| l.ledger_id == hex::encode(c.log_id) && l.role == c.role),
+                _ => st.ledger.is_none(),
+            };
             if st.fields.log_id != log_id_for(&cp.proposer_pubkey)
                 || st.fields.size != cp.size as u64
                 || st.fields.root != hex::encode(cp.root)
+                || !ledger_ok
             {
                 return Err("witness statement is not for the checkpoint sent".to_string());
             }
@@ -187,6 +222,27 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
             }))
         })
         .collect()
+}
+
+/// The cosign request for the newest checkpoint: version 1 (byte for byte as before) for a v1 checkpoint, version 2 carrying
+/// the checkpoint in its own version (the key set of its line) for a v2 or v3 one.
+fn request_body(
+    signed: &AnyCheckpoint,
+    cp: &entropa_core::transparency_log::Checkpoint,
+    proof: &[String],
+) -> serde_json::Value {
+    let log_id = log_id_for(&cp.proposer_pubkey);
+    match signed {
+        AnyCheckpoint::V1(_) => {
+            json!({"v":1,"log_id":log_id,"checkpoint":{"root":hex::encode(cp.root),"size":cp.size,"timestamp":cp.timestamp,"proposer_pubkey":cp.proposer_pubkey,"signature":cp.signature},"consistency":proof})
+        }
+        AnyCheckpoint::V2(c) => {
+            json!({"v":2,"log_id":log_id,"checkpoint":serde_json::to_value(c).unwrap_or_default(),"consistency":proof})
+        }
+        AnyCheckpoint::V3(c) => {
+            json!({"v":2,"log_id":log_id,"checkpoint":serde_json::to_value(c).unwrap_or_default(),"consistency":proof})
+        }
+    }
 }
 
 /// Keep `replies` in the ledger at `ledger` (the live one, or a copy): each statement is appended to the kept statements

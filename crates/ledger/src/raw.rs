@@ -100,6 +100,16 @@ const MAX_SAFE_INT: u64 = (1 << 53) - 1;
 pub(crate) fn parse_checkpoint_text(text: &str) -> Result<AnyCheckpoint, LedgerError> {
     let v = entropa_witness::strict_json::from_str(text)
         .map_err(|_| corrupt("a checkpoint line is not valid"))?;
+    checkpoint_value(v)
+}
+
+/// One checkpoint in its own version given as a JSON value (a version 2 bundle's checkpoints and head): the rules of a checkpoint
+/// line. `None` for anything else.
+pub(crate) fn checkpoint_any_value(v: &serde_json::Value) -> Option<AnyCheckpoint> {
+    checkpoint_value(v.clone()).ok()
+}
+
+fn checkpoint_value(v: serde_json::Value) -> Result<AnyCheckpoint, LedgerError> {
     let Some(obj) = v.as_object() else {
         return Err(corrupt("a checkpoint line is not valid"));
     };

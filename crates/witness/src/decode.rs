@@ -2,9 +2,10 @@
 //! Error messages name the field, never the offending value.
 
 use crate::{
-    Request, Statement, StatementFields, WitnessError, MAX_PROOF_LEN, MAX_REQUEST_BYTES,
-    STATEMENT_TYPE,
+    Request, Statement, StatementFields, StatementLedger, WitnessError, MAX_PROOF_LEN,
+    MAX_REQUEST_BYTES, STATEMENT_TYPE,
 };
+use entropa_core::anchor::{role_ok, AnyCheckpoint, CheckpointV2, CheckpointV3};
 use entropa_core::transparency_log::Checkpoint;
 use serde_json::{Map, Value};
 
@@ -81,22 +82,37 @@ pub fn decode_request(body: &str) -> Result<Request, WitnessError> {
     let v: Value = crate::strict_json::from_str(body)
         .map_err(|_| invalid("body", "not valid JSON or a duplicated key"))?;
     let m = exact_object(&v, "request", &["v", "log_id", "checkpoint", "consistency"])?;
-    if m["v"].as_u64() != Some(1) {
+    let version = m["v"].as_u64();
+    if version != Some(1) && version != Some(2) {
         return Err(invalid("v", "unsupported version"));
     }
     let log_id = hex_fixed(&m["log_id"], "log_id", 32).map(hex::encode)?;
-    let c = exact_object(
-        &m["checkpoint"],
-        "checkpoint",
-        &["root", "size", "timestamp", "proposer_pubkey", "signature"],
-    )?;
-    let checkpoint = Checkpoint {
-        root: hash(&c["root"], "checkpoint.root")?,
-        size: usize::try_from(int(&c["size"], "checkpoint.size")?)
-            .map_err(|_| invalid("checkpoint.size", "too large"))?,
-        timestamp: int(&c["timestamp"], "checkpoint.timestamp")?,
-        proposer_pubkey: hex_var(&c["proposer_pubkey"], "checkpoint.proposer_pubkey")?,
-        signature: hex_var(&c["signature"], "checkpoint.signature")?,
+    // version 1 carries a v1 checkpoint only; version 2 a checkpoint in its own version, told apart by its key set
+    let signed = if version == Some(1) {
+        AnyCheckpoint::V1(v1_checkpoint(exact_object(
+            &m["checkpoint"],
+            "checkpoint",
+            &V1_KEYS,
+        )?)?)
+    } else {
+        any_checkpoint(&m["checkpoint"])?
+    };
+    let checkpoint = match &signed {
+        AnyCheckpoint::V1(c) => c.clone(),
+        AnyCheckpoint::V2(c) => view(
+            c.root,
+            c.size,
+            c.timestamp,
+            &c.proposer_pubkey,
+            &c.signature,
+        ),
+        AnyCheckpoint::V3(c) => view(
+            c.root,
+            c.size,
+            c.timestamp,
+            &c.proposer_pubkey,
+            &c.signature,
+        ),
     };
     let proof = m["consistency"]
         .as_array()
@@ -111,8 +127,99 @@ pub fn decode_request(body: &str) -> Result<Request, WitnessError> {
     Ok(Request {
         log_id,
         checkpoint,
+        signed,
         consistency,
     })
+}
+
+const V1_KEYS: [&str; 5] = ["root", "size", "timestamp", "proposer_pubkey", "signature"];
+const V2_KEYS: [&str; 7] = [
+    "root",
+    "size",
+    "timestamp",
+    "proposer_pubkey",
+    "signature",
+    "counter",
+    "prev",
+];
+const V3_KEYS: [&str; 9] = [
+    "root",
+    "size",
+    "timestamp",
+    "proposer_pubkey",
+    "signature",
+    "counter",
+    "prev",
+    "log_id",
+    "role",
+];
+
+fn view(root: [u8; 32], size: usize, timestamp: u64, pubkey: &str, sig: &str) -> Checkpoint {
+    Checkpoint {
+        root,
+        size,
+        timestamp,
+        proposer_pubkey: pubkey.to_string(),
+        signature: sig.to_string(),
+    }
+}
+
+fn size(c: &Map<String, Value>) -> Result<usize, WitnessError> {
+    usize::try_from(int(&c["size"], "checkpoint.size")?)
+        .map_err(|_| invalid("checkpoint.size", "too large"))
+}
+
+fn v1_checkpoint(c: &Map<String, Value>) -> Result<Checkpoint, WitnessError> {
+    Ok(Checkpoint {
+        root: hash(&c["root"], "checkpoint.root")?,
+        size: size(c)?,
+        timestamp: int(&c["timestamp"], "checkpoint.timestamp")?,
+        proposer_pubkey: hex_var(&c["proposer_pubkey"], "checkpoint.proposer_pubkey")?,
+        signature: hex_var(&c["signature"], "checkpoint.signature")?,
+    })
+}
+
+/// A checkpoint in its own version, by its closed key set (a `log_id` makes it v3, else a `counter` v2, else v1): exactly
+/// that key set, lowercase hex, integers up to 2^53-1, a role in the closed shape.
+fn any_checkpoint(v: &Value) -> Result<AnyCheckpoint, WitnessError> {
+    let o = v
+        .as_object()
+        .ok_or_else(|| invalid("checkpoint", "must be an object"))?;
+    if o.contains_key("log_id") {
+        let c = exact_object(v, "checkpoint", &V3_KEYS)?;
+        let role = c["role"]
+            .as_str()
+            .filter(|r| role_ok(r))
+            .ok_or_else(|| invalid("checkpoint.role", "must be a role name"))?;
+        Ok(AnyCheckpoint::V3(CheckpointV3 {
+            log_id: hash(&c["log_id"], "checkpoint.log_id")?,
+            role: role.to_string(),
+            counter: int(&c["counter"], "checkpoint.counter")?,
+            prev: hash(&c["prev"], "checkpoint.prev")?,
+            root: hash(&c["root"], "checkpoint.root")?,
+            size: size(c)?,
+            timestamp: int(&c["timestamp"], "checkpoint.timestamp")?,
+            proposer_pubkey: hex_var(&c["proposer_pubkey"], "checkpoint.proposer_pubkey")?,
+            signature: hex_var(&c["signature"], "checkpoint.signature")?,
+        }))
+    } else if o.contains_key("counter") {
+        let c = exact_object(v, "checkpoint", &V2_KEYS)?;
+        Ok(AnyCheckpoint::V2(CheckpointV2 {
+            counter: int(&c["counter"], "checkpoint.counter")?,
+            prev: hash(&c["prev"], "checkpoint.prev")?,
+            root: hash(&c["root"], "checkpoint.root")?,
+            size: size(c)?,
+            timestamp: int(&c["timestamp"], "checkpoint.timestamp")?,
+            proposer_pubkey: hex_var(&c["proposer_pubkey"], "checkpoint.proposer_pubkey")?,
+            signature: hex_var(&c["signature"], "checkpoint.signature")?,
+        }))
+    } else {
+        Ok(AnyCheckpoint::V1(v1_checkpoint(exact_object(
+            v,
+            "checkpoint",
+            &V1_KEYS,
+        )?)?))
+    }
 }
 
 /// Strictly decode a witness statement (the signature is not checked here).
@@ -122,26 +229,44 @@ pub fn decode_statement(json: &str) -> Result<Statement, WitnessError> {
     }
     let v: Value = crate::strict_json::from_str(json)
         .map_err(|_| invalid("statement", "not valid JSON or a duplicated key"))?;
-    let m = exact_object(
-        &v,
-        "statement",
-        &[
-            "v",
-            "type",
-            "log_id",
-            "size",
-            "root",
-            "log_timestamp",
-            "witness_time",
-            "previous_size",
-            "previous_root",
-            "witness_pubkey",
-            "sig",
-        ],
-    )?;
-    if m["v"].as_u64() != Some(1) {
-        return Err(invalid("v", "unsupported version"));
-    }
+    const V1: [&str; 11] = [
+        "v",
+        "type",
+        "log_id",
+        "size",
+        "root",
+        "log_timestamp",
+        "witness_time",
+        "previous_size",
+        "previous_root",
+        "witness_pubkey",
+        "sig",
+    ];
+    // a version 2 statement has the two ledger keys more; anything else is checked as before: the key set, then the version
+    let version = v.get("v").and_then(Value::as_u64);
+    let m = if version == Some(2) {
+        let mut keys = V1.to_vec();
+        keys.extend(["ledger_id", "role"]);
+        exact_object(&v, "statement", &keys)?
+    } else {
+        let m = exact_object(&v, "statement", &V1)?;
+        if version != Some(1) {
+            return Err(invalid("v", "unsupported version"));
+        }
+        m
+    };
+    let ledger = if version == Some(2) {
+        Some(StatementLedger {
+            ledger_id: hex::encode(hash(&m["ledger_id"], "ledger_id")?),
+            role: m["role"]
+                .as_str()
+                .filter(|r| role_ok(r))
+                .ok_or_else(|| invalid("role", "must be a role name"))?
+                .to_string(),
+        })
+    } else {
+        None
+    };
     if m["type"].as_str() != Some(STATEMENT_TYPE) {
         return Err(invalid("type", "unknown statement type"));
     }
@@ -158,5 +283,6 @@ pub fn decode_statement(json: &str) -> Result<Statement, WitnessError> {
     Ok(Statement {
         fields,
         sig: hex_var(&m["sig"], "sig")?,
+        ledger,
     })
 }
