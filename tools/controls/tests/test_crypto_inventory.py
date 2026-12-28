@@ -162,6 +162,20 @@ class CollectTests(unittest.TestCase):
             self.assertNotIn(forbidden, src)
 
 
+def assert_ec_key(case, public_key):
+    # the word is OpenSSL's own: 3.5 prints "EC, (prime256v1)", 3.0 prints "id-ecPublicKey, 256 (bit)"
+    case.assertIn(public_key.split(",")[0], ("EC", "id-ecPublicKey"))
+
+
+class EcKeyWordTests(unittest.TestCase):
+    def test_both_openssl_spellings_of_an_ec_key_pass_and_no_other_word_does(self):
+        for good in ("EC, (prime256v1)", "id-ecPublicKey, 256 (bit)"):
+            assert_ec_key(self, good)
+        for bad in ("rsaEncryption, 2048 (bit)", "RSA, 2048 (bit)", "ECfoo, 256 (bit)", "id-ecPublicKey2", ""):
+            with self.subTest(bad=bad), self.assertRaises(AssertionError):
+                assert_ec_key(self, bad)
+
+
 @unittest.skipUnless(shutil.which("openssl"), "openssl is needed for the local fake endpoint")
 class LocalEndpointTests(unittest.TestCase):
     """A real TLS server on 127.0.0.1 with a throwaway self-signed ECDSA certificate (made at run time, never stored)."""
@@ -197,8 +211,7 @@ class LocalEndpointTests(unittest.TestCase):
         self.assertTrue(r["cipher_suite"].startswith("TLS_"))
         self.assertTrue(r["group"])
         self.assertEqual(r["chain"][0]["sigalg"], "ecdsa-with-SHA256")
-        # the word is OpenSSL's own: 3.5 prints "EC, (prime256v1)", 3.0 prints "id-ecPublicKey, 256 (bit)"
-        self.assertIn(r["chain"][0]["public_key"].split(",")[0], ("EC", "id-ecPublicKey"))
+        assert_ec_key(self, r["chain"][0]["public_key"])
         self.assertIn("localhost", r["san"])
         self.assertTrue(r["hostname_in_san"])
         self.assertGreaterEqual(r["leaf_days_to_expiry"], 28)
