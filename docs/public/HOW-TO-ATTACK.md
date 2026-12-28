@@ -4,9 +4,9 @@ This is a research prototype with no independent review. Attempts to break it ar
 data you made yourself: this page does not cover any running service.
 
 ## Where to look
-- [KNOWN-LIMITS.md](KNOWN-LIMITS.md): what is already known to fail or is not covered.
-- [RESULTS.md](RESULTS.md): the measured runs, failed bars first.
-- [THREAT-MODEL.md](THREAT-MODEL.md): what the design tries to hold against, and what it does not.
+- [KNOWN-LIMITS.md](KNOWN-LIMITS.md): what is already known to fail or is not covered. [evidence: docs/public/KNOWN-LIMITS.md]
+- [RESULTS.md](RESULTS.md): the measured runs, failed bars first. [evidence: docs/public/RESULTS.md]
+- [THREAT-MODEL.md](THREAT-MODEL.md): what the design tries to hold against, and what it does not. [evidence: docs/public/THREAT-MODEL.md]
 
 ## The sealed-set method
 The measured results come from rounds run like this:
