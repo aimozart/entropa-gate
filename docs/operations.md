@@ -1,64 +1,40 @@
 # Operations
 
-This repo's real, running checks — every one of these is a script that actually executes, not
-a description of intent. Run `scripts/ci.sh` before every push; it runs all of the code-level
-checks below in one command.
+The checks that run on the code, and the practice for any action against a running service. Parts written for an earlier
+hosted service are marked **outdated**.
 
-## CI / code-level checks (`scripts/ci.sh`)
+## CI and code checks (`scripts/ci.sh`)
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
-- `gitleaks detect --source . --verbose --redact` (via `scripts/security/secret-scan.sh`)
-- `cargo audit` (via `scripts/security/dependency-audit.sh`)
+- a secret scan (`scripts/security/secret-scan.sh`)
+- a dependency audit (`scripts/security/dependency-audit.sh`)
 
-Runs locally, not via GitHub Actions — `entropa-chain` is Gitea-hosted and private; the proprietary
-`entropa-agents` crate never touches any third-party CI runner (see `SECURITY.md`). The public
-open-core mirror, `entropa-public`, runs the equivalent checks via `.github/workflows/ci.yml` on every
-push and pull request.
+The workflows in `.github/workflows` run the project's checks on pull requests; `scripts/check.sh` is what they call.
 
-## Live production checks (`scripts/verify-entropa-persistence.sh`, aliased as `scripts/smoke.sh`)
+## Checks of a running service (outdated)
 
-Read-only GET requests against the live deployed service — never touches consensus/persistence code,
-never resets the soak clock:
-
-- `curl https://scryon.entropa.space/api/health` (also reachable at `/healthz`)
-- height comparison across a 10s wait, confirming block production is live, not stalled
-- `curl https://scryon.entropa.space/api/head`
-- full paginated `curl .../api/chain` fetch, piped into `cargo run --example verify_backup -p
-  entropa-core` — the real Rust `Chain::verify()` logic, checking every block's hash link and
-  ML-DSA signature against the actual live data
+`scripts/verify-entropa-persistence.sh` (also reachable as `scripts/smoke.sh`) makes read-only requests to a hosted service of
+an earlier design: health, the head, and the full record list, which it then verified offline. The data model it checks was
+removed from the library in version 0.2.0 (see the CHANGELOG), and the offline verification step no longer exists here. It is
+not a check of the current ledger or gate.
 
 ## Observability
 
-- `/api/health` / `/healthz` — network + consensus + signature scheme + height, checked by the smoke
-  script above and by hand during soak monitoring.
-- `monitoring/` — versioned exports of the 5 live Cloud Monitoring alert policies (5xx errors,
-  heartbeat missed, AI decision failures, chain rollback detected, memory utilization high), so the
-  current alerting setup is reproducible from the repo, not only imperative `gcloud` history.
-- `the decision records` — every architecture/safety/product decision, with the command that
-  proves the outcome, not just the plan.
+- `monitoring/` holds exported alert policies of that earlier service: server errors, a missed heartbeat, failed AI
+  decisions, a detected rollback and high memory use. **Outdated** for the current parts: there is no monitoring of the gate's
+  decisions and no failure runbook for it.
+- Decisions about architecture, safety and product are recorded with the command that shows the outcome, not only the plan.
 
-## Live-testing evidence practice (standing rule, the project rules — not optional)
+## Live-testing evidence practice (standing rule)
 
-Any deliberate action against the live service (a resilience/chaos test, a forced restart, a
-corruption test, anything beyond a read-only check) must capture the app's own runtime output
-throughout the action, not just check status before/after:
+Any deliberate action against a running service (a resilience test, a forced restart, a corruption test, anything beyond a
+read-only check) captures the service's own output for the whole action, not only its status before and after.
 
-- **Log filter that actually works** — `run.googleapis.com%2Frequests` is HTTP access logs only
-  (method/status/latency); it will *not* show this app's own `println!`/`eprintln!` output (e.g.
-  `CHAIN_ROLLBACK`, `leader lease acquired`). Filter on `run.googleapis.com%2Fstdout` and
-  `run.googleapis.com%2Fstderr` instead:
-  ```
-  gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="entropa-scryon" \
-    AND (logName="projects/entropa-testnet/logs/run.googleapis.com%2Fstdout" OR logName="projects/entropa-testnet/logs/run.googleapis.com%2Fstderr")' \
-    --project=entropa-testnet --format="value(timestamp,textPayload)" --order=asc --freshness=<window>
-  ```
-- True push-streaming (`gcloud alpha logging tail`) needs `grpcio` + `CLOUDSDK_PYTHON_SITEPACKAGES=1`,
-  not installed in this environment as of 2026-08-18 — fall back to polling `gcloud logging read` on
-  a short interval (~4s) into a file, deduped by `insertId`, for the duration of the action.
-- **Every test/action gets its own `the decision records` entry**, filled in as it happens, not
-  reconstructed afterward: Expected proof (what log lines/behavior should appear) → Observed outcome
-  (what the captured log/command output actually showed) → Evidence (the real excerpts). This is the
-  same expectation/observed/evidence discipline Paxel's reports ask for — treat it as a standing
-  requirement for this repo, not a reaction to any one report.
+- Capture the application's own standard output and error. A request log alone shows method, status and time, not what the
+  application said.
+- If logs cannot be streamed, poll them at a short interval into a file, without duplicate entries, for as long as the action
+  lasts.
+- Every action gets its own record, filled in as it happens: the proof expected (which messages or behaviour should appear),
+  the outcome observed, and the evidence (the real excerpts).
