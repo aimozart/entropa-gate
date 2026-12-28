@@ -72,3 +72,14 @@ fn ap3_a_name_near_the_file_system_limit_is_still_written() {
     let text = std::fs::read_to_string(&out).unwrap();
     assert!(entropa_witness::anchor_file::decode_anchor(&text).is_ok());
 }
+
+#[test]
+fn ap4_names_of_240_and_255_bytes_are_still_written() {
+    let d = ledger("ap4");
+    for len in [240, 255] {
+        let out = d.join("b".repeat(len));
+        let got = export("", &d, &out);
+        assert!(got.status.success(), "{len}: {got:?}");
+        assert!(out.is_file(), "{len}");
+    }
+}
