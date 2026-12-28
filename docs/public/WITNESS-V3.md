@@ -8,6 +8,8 @@ List a ledger id only after the witness has cosigned that ledger's v1 or v2 hist
 key has a list the older versions are refused, and the witness cannot catch up on them. The list is a change to the
 witness's configuration, made by the witness's owner.
 
+Do not remove a list once the witness has cosigned v3 for the key. If you must, set `allow_first` to `false` first.
+
 ## Step
 1. Read the ledger id: `log_id` in the ledger's `ledger.id` file (64 hex digits).
 2. Before the changeover, note the last statement the witness signed for this key (size and root).
