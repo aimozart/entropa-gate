@@ -17,3 +17,13 @@ Nothing here has been run. Steps marked **[OWNER]** need the owner's crates.io o
 - entropa-api is `publish = false` and is never released. clinic-ops stays pinned to entropa-core 0.1.3 until it is adapted: 0.2.0 removed the old `chain`, `block` and `beacon` modules and changed the record encoding (see CHANGELOG and docs/evidence/s0e-semver-checks-forced.txt).
 - `entropa-node` 0.1.2 on crates.io depends on entropa-core `^0.1`, so it keeps resolving to 0.1.x and is unaffected until it is rebuilt against 0.2.
 - Yanking or deleting a published crate version is a human decision and is never done by the author.
+
+## entropa-winsec and entropa-egress
+`entropa-core` depends on `entropa-winsec`, and `scripts/release-publish.sh` publishes only core and kms. **[OWNER]** publish
+`entropa-winsec` by hand before the next core tag, or that release fails.
+
+1. **[OWNER]** The first publish of each crate is by hand (`cargo publish -p <crate> --locked`), with a short-lived token.
+2. **[OWNER]** Then add a Trusted Publisher for the crate on crates.io: this repository, workflow file `publish.yml`,
+   environment `release`.
+3. Later versions: start the `publish` workflow by hand and choose the crate.
+

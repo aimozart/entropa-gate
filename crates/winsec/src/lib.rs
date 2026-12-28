@@ -6,6 +6,11 @@
 //! the owner-only rule: it returns data, and the caller decides. No path or file content is ever put into an error.
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
+/// Compiles the example in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExample;
+
 /// The account type of a SID, as the system's SID_NAME_USE value maps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidKind {
