@@ -338,6 +338,7 @@ impl Generator {
 }
 
 /// A checkpoint as its own version's JSON value (the shape of its checkpoint line).
+#[cfg(feature = "engine")]
 fn any_value(c: &AnyCheckpoint) -> Value {
     match c {
         AnyCheckpoint::V1(c) => serde_json::to_value(c),
