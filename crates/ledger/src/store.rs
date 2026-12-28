@@ -1062,10 +1062,18 @@ impl WarmWriter {
     pub fn put_checkpoint(&mut self, cp: &Checkpoint) -> Result<(), LedgerError> {
         self.locked()?;
         self.check_parts(cp.size, cp.root)?;
-        if matches!(self.last, Some(AnyCheckpoint::V2(_))) {
-            return Err(LedgerError::Invalid(
-                "a v1 checkpoint cannot follow a v2 checkpoint".into(),
-            ));
+        match self.last {
+            Some(AnyCheckpoint::V3(_)) => {
+                return Err(LedgerError::Invalid(
+                    "a v1 checkpoint cannot follow a v2 or v3 checkpoint".into(),
+                ))
+            }
+            Some(AnyCheckpoint::V2(_)) => {
+                return Err(LedgerError::Invalid(
+                    "a v1 checkpoint cannot follow a v2 checkpoint".into(),
+                ))
+            }
+            Some(AnyCheckpoint::V1(_)) | None => {}
         }
         let line =
             serde_json::to_string(cp).map_err(|_| LedgerError::Invalid("checkpoint".into()))?;
@@ -1077,8 +1085,13 @@ impl WarmWriter {
         self.locked()?;
         self.check_parts(cp.size, cp.root)?;
         let (want_counter, want_prev) = match &self.last {
+            Some(AnyCheckpoint::V3(_)) => {
+                return Err(LedgerError::Invalid(
+                    "a v2 checkpoint cannot follow a v3 checkpoint".into(),
+                ))
+            }
             Some(AnyCheckpoint::V2(p)) => (p.counter + 1, p.chain_digest()),
-            _ => (1, [0u8; 32]),
+            Some(AnyCheckpoint::V1(_)) | None => (1, [0u8; 32]),
         };
         if cp.counter != want_counter || cp.prev != want_prev {
             return Err(LedgerError::Invalid(
