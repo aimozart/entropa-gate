@@ -798,8 +798,10 @@ pub(crate) fn verify_counting(
             }
         }
     }
+    let signed: BTreeSet<&str> = counted.iter().map(|(k, _, _)| k.as_str()).collect();
     Ok(PinnedReport {
         report,
+        pinned_without_statement: pins.map_or_else(Vec::new, |p| p.silent(&signed)),
         witnesses_pinned: counted.len(),
         witnesses_unknown: unknown,
     })

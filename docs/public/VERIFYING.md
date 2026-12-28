@@ -13,6 +13,8 @@ Three steps. They need no network and no account. The commands below were run on
 2. **Unpack the ledger**: `mkdir led && tar -xf ledger.tar -C led`. The archive holds exactly three files: a marker file, the records and the checkpoints; it never holds a key. [evidence: docs/evidence/ls2/]
 3. **Verify**: `entropa-mockview verify led PUBLIC_KEY_HEX`. It prints `OK records=N checkpoints=N` when every record and every checkpoint signature verifies, followed by `Verified against log key FINGERPRINT`, the fingerprint of the key you gave (compare it with the one you expect), and a short refusal with a non-zero exit status otherwise. [evidence: crates/mockview/src/main.rs, docs/evidence/ls2small/real-1k.txt]
 
+An exported bundle file (one JSON file) is checked the same way, offline: `entropa-mockview verify-bundle FILE --log-key FINGERPRINT`, where the fingerprint is the 16-character name of the log key you expect. Add `--witness-pins FILE` to count the statements of witness keys you trust; without it the witness count is only what the bundle claims. The pin file is `{"witnesses":[{"key_id":"...","pubkey_hex":"..."}]}`, where `key_id` is the BLAKE3 hash of the key bytes in lower-case hex. Exit codes: 0 verified, 1 refused, 2 wrong arguments. [evidence: crates/mockview/tests/verify_bundle.rs]
+
 ## What it checks, and what it does not
 
 - It checks that every record and checkpoint was signed by the key you gave it and that the checkpoints match the records. It refuses a changed byte, a wrong key and a path with no ledger. [evidence: docs/evidence/public/container-verify.txt]

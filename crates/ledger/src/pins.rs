@@ -66,6 +66,18 @@ impl WitnessPins {
     pub(crate) fn has(&self, pubkey_hex: &str) -> bool {
         self.0.contains(pubkey_hex)
     }
+
+    /// Fingerprints of the keys not in `signed`, sorted: the order of the pin file has no meaning.
+    pub(crate) fn silent(&self, signed: &BTreeSet<&str>) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .0
+            .iter()
+            .filter(|k| !signed.contains(k.as_str()))
+            .map(|k| log_id_for(k).chars().take(16).collect())
+            .collect();
+        out.sort();
+        out
+    }
 }
 
 /// What [`verify_bundle_with_witnesses`] found.
@@ -77,6 +89,8 @@ pub struct PinnedReport {
     pub witnesses_pinned: usize,
     /// Statements listed in the bundle that are not counted.
     pub witnesses_unknown: usize,
+    /// Fingerprints (16 lower-case hex digits) of the pinned keys with no counted statement, sorted.
+    pub pinned_without_statement: Vec<String>,
 }
 
 /// Verify a bundle signed by the log key with fingerprint `log_pin`, and count the statements of pinned witnesses. A
