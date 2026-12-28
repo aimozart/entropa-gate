@@ -4,13 +4,14 @@
 //! the protocol layer answers with an error naming `entropa/request_too_large`, so memory stays
 //! bounded and the server keeps working.
 
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::Semaphore;
+use tokio::sync::Notify;
 
 /// Largest accepted request line: 1 MiB.
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -18,37 +19,124 @@ pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// The most requests passed on and not yet answered.
 pub const MAX_IN_FLIGHT: usize = 32;
 
-/// How long a request waits for a free place before it is passed on without one. A request that never gets an answer (a
-/// repeated id, a cancelled one) would otherwise hold its place for good; with no answers at all, one request per wait
-/// still goes through.
+/// How long a request waits for a free place. After that the oldest place is given up to it, so no place is held for good;
+/// with no answers at all, one request per wait still goes through.
 const MAX_WAIT: Duration = Duration::from_secs(1);
 
-/// The places for requests in flight: the line pump takes one per request, [`Paced`] gives one back per line answered.
-pub fn places() -> Arc<Semaphore> {
-    Arc::new(Semaphore::new(MAX_IN_FLIGHT))
+/// The pause after each cancel. A cancelled request's place comes back at once, but the protocol library still holds its
+/// work for a moment, so cancels must not let requests in faster than that work is cleared.
+const CANCEL_PAUSE: Duration = Duration::from_millis(2);
+
+/// The places for requests in flight, each held under its request's id. The line pump takes one per request; it comes back
+/// when [`Paced`] writes the answer under that id, or when the client cancels the request.
+#[derive(Default)]
+pub struct Places {
+    state: Mutex<State>,
+    freed: Notify,
 }
 
-/// Wait for a free place if `line` is a request (it has a method and an id).
-async fn take_place(places: Option<&Semaphore>, line: &[u8]) {
+#[derive(Default)]
+struct State {
+    /// The ids of the requests holding a place, oldest first (an id repeated by the client is here once per request).
+    held: VecDeque<String>,
+    /// The last write to the client is still waiting.
+    blocked: bool,
+}
+
+/// New, empty places.
+pub fn places() -> Arc<Places> {
+    Arc::new(Places::default())
+}
+
+impl Places {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait for a free place and hold it under `id`.
+    async fn take(&self, id: String) {
+        let waited = tokio::time::timeout(MAX_WAIT, async {
+            while self.state().held.len() >= MAX_IN_FLIGHT {
+                self.freed.notified().await;
+            }
+        })
+        .await;
+        let mut state = self.state();
+        if waited.is_err() && state.held.len() >= MAX_IN_FLIGHT {
+            state.held.pop_front();
+        }
+        state.held.push_back(id);
+    }
+
+    /// Give back what is held under `id`: the protocol library sends at most one answer for an id, and none after a cancel.
+    fn release(state: &mut State, id: &str) {
+        state.held.retain(|held| held != id);
+    }
+
+    /// The client cancelled `id`. While a write to the client is waiting this gives nothing back: the answer may already
+    /// be queued behind it, and a client that does not read must not make more of those by cancelling.
+    fn cancelled(&self, id: &str) {
+        let mut state = self.state();
+        if !state.blocked {
+            Places::release(&mut state, id);
+            self.freed.notify_one();
+        }
+    }
+
+    /// A line was written to the client. An answer gives back its id's places; an error answer without an id gives back
+    /// the oldest one; a request or notification of the server's own gives back nothing.
+    fn answered(&self, line: &[u8]) {
+        let Ok(head) = serde_json::from_slice::<Head>(line) else {
+            return;
+        };
+        if head.method.is_some() {
+            return;
+        }
+        let mut state = self.state();
+        match head.id {
+            Some(id) => Places::release(&mut state, &id.to_string()),
+            None => {
+                state.held.pop_front();
+            }
+        }
+        self.freed.notify_one();
+    }
+}
+
+/// Take a place if `line` is a request (it has a method and an id), or give one back if it cancels a request.
+async fn take_place(places: Option<&Places>, line: &[u8]) {
     let Some(places) = places else { return };
-    if !serde_json::from_slice::<Head>(line).is_ok_and(|h| h.id.is_some() && h.method.is_some()) {
+    let Ok(head) = serde_json::from_slice::<Head>(line) else {
         return;
-    }
-    if let Ok(Ok(place)) = tokio::time::timeout(MAX_WAIT, places.acquire()).await {
-        place.forget();
+    };
+    match (head.id, head.method) {
+        (Some(id), Some(_)) => places.take(id.to_string()).await,
+        (None, Some(method)) if method == "notifications/cancelled" => {
+            if let Ok(cancel) = serde_json::from_slice::<Cancel>(line) {
+                places.cancelled(&cancel.params.request_id.to_string());
+                tokio::time::sleep(CANCEL_PAUSE).await;
+            }
+        }
+        _ => {}
     }
 }
 
-/// The server's output: each line written frees a place.
+/// The server's output: each answer written gives its request's place back.
 pub struct Paced<W> {
     inner: W,
-    places: Arc<Semaphore>,
+    places: Arc<Places>,
+    /// The part of the current line written so far.
+    line: Vec<u8>,
 }
 
 impl<W> Paced<W> {
-    /// `inner`, freeing places of `places` as lines are written to it.
-    pub fn new(inner: W, places: Arc<Semaphore>) -> Paced<W> {
-        Paced { inner, places }
+    /// `inner`, giving back places of `places` as answers are written to it.
+    pub fn new(inner: W, places: Arc<Places>) -> Paced<W> {
+        Paced {
+            inner,
+            places,
+            line: Vec::new(),
+        }
     }
 }
 
@@ -59,15 +147,22 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for Paced<W> {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let written = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.places.state().blocked = written.is_pending();
         if let Poll::Ready(Ok(n)) = written {
-            let lines = buf.iter().take(n).filter(|b| **b == b'\n').count();
-            let room = MAX_IN_FLIGHT.saturating_sub(self.places.available_permits());
-            self.places.add_permits(lines.min(room));
+            for part in buf[..n].split_inclusive(|b| *b == b'\n') {
+                self.line.extend_from_slice(part);
+                if part.ends_with(b"\n") {
+                    self.places.answered(&self.line);
+                    self.line = Vec::new();
+                }
+            }
         }
         written
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        let flushed = Pin::new(&mut self.inner).poll_flush(cx);
+        self.places.state().blocked = flushed.is_pending();
+        flushed
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
@@ -99,11 +194,23 @@ fn oversize() -> Vec<u8> {
         .into_bytes()
 }
 
-/// The `id` of a request line, read without judging the rest of it.
+/// The `id` and `method` of a line, read without judging the rest of it.
 #[derive(serde::Deserialize)]
 struct Head {
     id: Option<serde_json::Value>,
-    method: Option<serde::de::IgnoredAny>,
+    method: Option<serde_json::Value>,
+}
+
+/// The request a `notifications/cancelled` line names.
+#[derive(serde::Deserialize)]
+struct Cancel {
+    params: CancelParams,
+}
+
+#[derive(serde::Deserialize)]
+struct CancelParams {
+    #[serde(rename = "requestId")]
+    request_id: serde_json::Value,
 }
 
 /// The request that stands in for a line the protocol layer could not read, under the line's own id when that much can be
@@ -132,7 +239,7 @@ fn unreadable(line: &[u8]) -> Option<Vec<u8>> {
 async fn forward<W: AsyncWrite + Unpin>(
     output: &mut W,
     line: &mut Vec<u8>,
-    places: Option<&Semaphore>,
+    places: Option<&Places>,
 ) -> std::io::Result<()> {
     if let Some(stand_in) = unreadable(line) {
         take_place(places, &stand_in).await;
@@ -159,7 +266,7 @@ pub async fn pump_paced<R, W>(
     input: R,
     output: W,
     max_line_bytes: usize,
-    places: Arc<Semaphore>,
+    places: Arc<Places>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -172,7 +279,7 @@ async fn pump<R, W>(
     input: R,
     mut output: W,
     max_line_bytes: usize,
-    places: Option<&Semaphore>,
+    places: Option<&Places>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -248,6 +355,39 @@ mod tests {
             })
             .copied()
             .collect()
+    }
+
+    async fn holding(ids: &[&str]) -> Arc<Places> {
+        let places = places();
+        for id in ids {
+            places.take((*id).to_string()).await;
+        }
+        places
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_place_comes_back_once() {
+        let places = holding(&["1", "2"]).await;
+        places.cancelled("1");
+        places.answered(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n");
+        assert_eq!(places.state().held, ["2"]);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_gives_nothing_back_while_the_client_is_not_reading() {
+        let places = holding(&["1"]).await;
+        places.state().blocked = true;
+        places.cancelled("1");
+        assert_eq!(places.state().held, ["1"]);
+    }
+
+    #[tokio::test]
+    async fn a_number_and_a_string_id_are_different_and_server_messages_give_nothing_back() {
+        let places = holding(&["7", "\"7\""]).await;
+        places.answered(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n");
+        places.answered(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n");
+        places.cancelled("7");
+        assert_eq!(places.state().held, ["\"7\""]);
     }
 
     #[tokio::test]

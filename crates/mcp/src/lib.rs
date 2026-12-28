@@ -13,7 +13,7 @@ mod source;
 mod verify;
 
 pub use config::Config;
-pub use lines::{places, pump_bounded, pump_paced, Paced, MAX_IN_FLIGHT, MAX_LINE_BYTES};
+pub use lines::{places, pump_bounded, pump_paced, Paced, Places, MAX_IN_FLIGHT, MAX_LINE_BYTES};
 pub use source::{read_export, ExportReadError, FileSource, LogSource};
 pub use verify::key_id;
 
