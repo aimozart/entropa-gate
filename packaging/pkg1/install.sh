@@ -19,6 +19,8 @@ while [ $# -gt 0 ]; do
 done
 [ "$(id -u)" != 0 ] || [ "$allow_root" = 1 ] || die "this is running as root; use an ordinary user account, or pass --allow-root if you really mean it"
 case "$prefix" in /*) ;; *) die "the prefix must be an absolute path (HOME is not set?)" ;; esac
+case "$prefix" in *"
+"*) die "the prefix must not hold a newline" ;; esac
 [ -n "$ms_key$ml_key" ] || die "no trust anchor: pass --minisign-pubkey KEY (preferred) or --pubkey HEX, taken from a second channel and not from this tarball"
 cd "$here"
 for f in entropa-gate entropa-release install.sh uninstall.sh upgrade.sh rollback.sh VERSION MANIFEST.json SHA256SUMS; do [ -f "$f" ] || die "the package is incomplete: $f is missing"; done
@@ -55,7 +57,7 @@ echo "not checked: that the code is safe or reviewed; that the build reproduces 
 
 # 2. install, only under the prefix; a failure removes what this run created
 created=""
-cleanup() { rc=$?; if [ $rc -ne 0 ]; then for p in $created; do rm -f "$p"; done; echo "install failed; files created by this run were removed" >&2; fi; exit $rc; }
+cleanup() { rc=$?; if [ $rc -ne 0 ]; then printf '%s\n' "$created" | while IFS= read -r p; do [ -z "$p" ] || rm -f "$p"; done; echo "install failed; files created by this run were removed" >&2; fi; exit $rc; }
 trap cleanup EXIT
 share="$prefix/share/entropa-gate"; record="$share/install-record"
 old_dirs=""
@@ -67,7 +69,10 @@ $d"; fi
 done
 prev="$share/previous"; saved=""
 put() { # $1 source, $2 destination, $3 mode
-  [ -e "$2" ] || created="$created $2.new.$$"
+  # one path to a line: a prefix with spaces must never split into other paths
+  [ -e "$2" ] || created="$created
+$2.new.$$
+$2"
   cp "$1" "$2.new.$$"; chmod "$3" "$2.new.$$"; mv -f "$2.new.$$" "$2"
 }
 # an earlier install with different binaries is saved first, so that rollback.sh can put it back
