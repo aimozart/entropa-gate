@@ -38,6 +38,19 @@ rec "$N" 1700000003 d; "$GATE" anchor export --dir "$N" --out "$W/newer.anchor" 
 o=$(bk restore "$W/b1.tar" "$W/r4" --sha256 "$H" --anchor "$W/newer.anchor"); [ $? -ne 0 ] && [ ! -e "$W/r4" ] && echo "$o" | grep -q "^refused:" && ok "an older backup is refused against a newer anchor kept elsewhere" || bad "rollback: $o"
 ls -A "$TMPDIR" | grep -q . && bad "the script left files in its temporary directory" || ok "no temporary files left"
 
+echo "== an interrupted backup or restore leaves no copy of the key"
+for sig in INT TERM HUP; do
+  # a stand-in for the program that signals the script while the staged copy exists
+  printf '#!/bin/sh\nkill -%s "$PPID"\n' "$sig" > "$W/gate-$sig"; chmod 700 "$W/gate-$sig"
+  o=$(GATE="$W/gate-$sig" sh "$B" backup "$N" "$W/i-$sig.tar" 2>&1); r=$?
+  left=$(find "$TMPDIR" -name platinum.key | wc -l)
+  [ $r -ne 0 ] && [ "$left" = 0 ] && [ ! -e "$W/i-$sig.tar" ] && ok "backup stopped by $sig leaves no copy" || bad "backup stopped by $sig: exit $r, $left key copies left"
+  mkdir -p "$W/int-$sig"
+  o=$(GATE="$W/gate-$sig" sh "$B" restore "$W/b1.tar" "$W/int-$sig/r" --sha256 "$H" 2>&1); r=$?
+  left=$(find "$W/int-$sig" -name platinum.key | wc -l)
+  [ $r -ne 0 ] && [ "$left" = 0 ] && [ ! -e "$W/int-$sig/r" ] && ok "restore stopped by $sig leaves no copy" || bad "restore stopped by $sig: exit $r, $left key copies left"
+done
+
 echo "== clock jumps"
 C="$W/clock"; "$GATE" init --dir "$C" >/dev/null
 rec "$C" 1700000000 t0 && "$GATE" anchor export --dir "$C" --out "$W/c0.anchor" --signed >/dev/null || bad "setup"
