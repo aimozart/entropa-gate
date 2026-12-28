@@ -292,3 +292,16 @@ fn g6_a_pack_whose_chain_has_more_than_one_stage_is_refused_rather_than_run_in_p
         Some("pack_chain_unsupported")
     );
 }
+
+#[test]
+fn g7_a_pack_of_one_stage_is_not_refused_for_its_chain() {
+    let d = scratch("g7").join("src");
+    let pack_sha = write_pack(&d, &fake(), &sha(MODEL));
+    let pack = verify(&d, &pubkey()).expect("the pack verifies");
+    let pol = policy(&sha(MODEL), &pack_sha);
+    let pin = pol.detector_pin(PTier::T2).unwrap();
+    assert_ne!(
+        SupervisedDetector::from_pack(cfg("g7"), &pack, pin).err(),
+        Some("pack_chain_unsupported")
+    );
+}
