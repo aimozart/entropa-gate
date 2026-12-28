@@ -10,12 +10,15 @@ use entropa_core::anchor::AnyCheckpoint;
 use entropa_core::merkle::verify_consistency;
 use entropa_core::transparency_log::Checkpoint;
 use entropa_core::CheckpointSigner;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// The witness: configured logs, a state store and a signer.
 pub struct Witness<S: StateStore, G: CheckpointSigner> {
     logs: HashMap<String, LogConfig>,
+    /// Per log: the ledger ids (lowercase hex) whose v3 checkpoints are accepted. A log without an entry takes no v3
+    /// checkpoint; a log with one takes nothing else.
+    v3_ledgers: HashMap<String, HashSet<String>>,
     store: S,
     signer: G,
     /// Per configured log: the statement last signed for a checkpoint at the stored state, so an identical replay is
@@ -58,11 +61,39 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
         }
         Ok(Witness {
             logs: map,
+            v3_ledgers: HashMap::new(),
             store,
             signer,
             replays: Mutex::new(HashMap::new()),
             max_future_secs: DEFAULT_MAX_FUTURE_SECS,
         })
+    }
+
+    /// The same witness, accepting v3 checkpoints of exactly these ledgers (64 lowercase hex digits each) for the log
+    /// `log_id`. From then on that log takes no v1 or v2 checkpoint: two versions on one key would let the holder of the
+    /// key show the witness two histories. Refused: a log that is not configured or already listed, an empty list, a
+    /// malformed or repeated ledger id.
+    pub fn with_v3_ledgers(
+        mut self,
+        log_id: &str,
+        ledgers: &[String],
+    ) -> Result<Self, WitnessError> {
+        let bad = |m: &str| Err(WitnessError::Invalid(m.into()));
+        if !self.logs.contains_key(log_id) || self.v3_ledgers.contains_key(log_id) {
+            return bad("the ledger list names a log that is not configured, or names it twice");
+        }
+        let mut set = HashSet::new();
+        for l in ledgers {
+            let hex = l.len() == 64 && l.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if !hex || !set.insert(l.clone()) {
+                return bad("a ledger id is not 64 lowercase hex digits, or is repeated");
+            }
+        }
+        if set.is_empty() {
+            return bad("an empty ledger list");
+        }
+        self.v3_ledgers.insert(log_id.to_string(), set);
+        Ok(self)
     }
 
     /// The same witness with another limit on how far (seconds) a checkpoint's timestamp may be ahead of its clock.
@@ -90,6 +121,16 @@ impl<S: StateStore, G: CheckpointSigner> Witness<S, G> {
         };
         if !signed_ok {
             return Err(WitnessError::BadSignature);
+        }
+        // one log key, one kind of history: listed v3 ledgers, or v1 and v2 (see `with_v3_ledgers`)
+        let accepted = match (self.v3_ledgers.get(&req.log_id), &req.signed) {
+            (None, AnyCheckpoint::V3(_)) => false,
+            (None, _) => true,
+            (Some(listed), AnyCheckpoint::V3(c)) => listed.contains(&hex::encode(c.log_id)),
+            (Some(_), _) => false,
+        };
+        if !accepted {
+            return Err(WitnessError::LedgerNotAccepted);
         }
         // ledgers that share a key keep separate state when their checkpoints name them (v3)
         let key = req.state_key();

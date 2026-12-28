@@ -1,6 +1,6 @@
 //! The plain C interface for WebAssembly (no wasm-bindgen, no JavaScript glue). The page calls, in this order: `input_reserve(n)` (returns the address of an n-byte buffer the module owns), writes the bundle there,
 //! `verify()` (returns the closed code; or, with an expected log key, `pin_reserve(n)`, the fingerprint written there, and
-//! `verify_pinned()`), then reads `output_len()` bytes at `output_ptr()` (a small JSON text). Addresses are only valid until the next call of `input_reserve`.
+//! `verify_pinned()`; with a witness pin file as well, `pins_reserve(n)`, the file written there, and `verify_witnessed()`), then reads `output_len()` bytes at `output_ptr()` (a small JSON text). Addresses are only valid until the next call of `input_reserve`.
 //! The only unsafe-flagged items are the export attributes; there is no unsafe block.
 #![allow(unsafe_code)]
 use std::cell::RefCell;
@@ -9,6 +9,7 @@ thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static PIN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static PINS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OVER_LIMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -73,6 +74,40 @@ pub extern "C" fn verify_pinned() -> i32 {
         too_large()
     } else {
         INPUT.with(|b| crate::verify_bytes_pinned(&b.borrow(), &pin))
+    };
+    OUTPUT.with(|o| *o.borrow_mut() = json.into_bytes());
+    code
+}
+
+/// The longest witness pin file kept.
+const MAX_PINS: usize = 256 * 1024;
+
+/// Make the witness pin buffer `n` bytes (zeroed) and return its address. Over the limit nothing is reserved, the address
+/// is 0, and the empty buffer is then refused as a pin file.
+#[no_mangle]
+pub extern "C" fn pins_reserve(n: usize) -> usize {
+    PINS.with(|b| {
+        let mut b = b.borrow_mut();
+        b.clear();
+        if n > MAX_PINS {
+            b.shrink_to_fit();
+            return 0;
+        }
+        b.resize(n, 0);
+        b.as_ptr() as usize
+    })
+}
+
+/// As `verify_pinned`, and the statements of the witness keys in the pin file buffer are counted.
+#[no_mangle]
+pub extern "C" fn verify_witnessed() -> i32 {
+    let pin = PIN.with(|p| p.borrow().clone());
+    let (code, json) = if OVER_LIMIT.with(std::cell::Cell::get) {
+        too_large()
+    } else {
+        INPUT.with(|b| {
+            PINS.with(|w| crate::verify_bytes_with_witnesses(&b.borrow(), &pin, &w.borrow()))
+        })
     };
     OUTPUT.with(|o| *o.borrow_mut() = json.into_bytes());
     code
@@ -150,5 +185,17 @@ mod tests {
         assert_ne!(input_reserve(10), 0);
         assert_eq!(INPUT.with(|b| b.borrow().len()), 10);
         assert_eq!(verify(), crate::INVALID);
+    }
+
+    #[test]
+    fn ab4_the_witness_pin_buffer_is_bounded() {
+        assert_ne!(pins_reserve(10), 0);
+        assert_eq!(pins_reserve(MAX_PINS + 1), 0, "a pin file over the limit");
+        assert_ne!(input_reserve(2), 0);
+        assert_eq!(
+            verify_witnessed(),
+            crate::INVALID,
+            "a refused pin file leaves no witness to check against"
+        );
     }
 }

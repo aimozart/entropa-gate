@@ -27,6 +27,7 @@ pub mod faults;
 mod generator;
 pub mod header;
 mod keys;
+mod pins;
 mod plain;
 mod platinum;
 mod raw;
@@ -46,6 +47,7 @@ pub use evidence::{evidence_fields, EvidenceRecord};
 #[cfg(feature = "engine")]
 pub use generator::{Generator, RunSummary};
 pub use keys::Keys;
+pub use pins::{verify_bundle_with_witnesses, PinnedReport, WitnessPins, MAX_WITNESS_PINS};
 pub use plain::plain_english;
 pub use platinum::{platinum_fields, PlatinumDecision};
 pub use raw::{

@@ -515,6 +515,39 @@ fn to_value(n: &Node, strings: &[String], keys: &[String]) -> Value {
     }
 }
 
+/// A key and its own string value read in order in the request, so each such pair is scanned as one text. Only a hit
+/// that crosses from the key into the value counts here; hits inside one of them are found by the leaf scan.
+fn scan_pairs(
+    tree: &Node,
+    strings: &[String],
+    keys: &[String],
+    cfg: &DetectCfg,
+    budget: &mut Budget,
+    cross: &mut Vec<(Det, ViewKind)>,
+) -> Result<(), Reason> {
+    let mut stack = vec![tree];
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Arr(v) => stack.extend(v.iter()),
+            Node::Obj(members) => {
+                for (k, value) in members {
+                    stack.push(value);
+                    let Node::Str(i) = value else { continue };
+                    let cut = keys[*k].len();
+                    let pair = format!("{}{}", keys[*k], strings[*i]);
+                    for (det, view, raw, _) in scan_text(&pair, cfg, budget, false, None)? {
+                        if det != Det::D6 && raw.0 < cut && raw.1 > cut {
+                            cross.push((det, view));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 struct Leaf {
     /// Joined into the cross-field view (body fields and attachments; not headers or the destination).
     join: bool,
@@ -1008,10 +1041,15 @@ fn core(
         t[s..].to_string()
     };
     let cfg = policy.detect_cfg();
-    let scan = match scan_all(&leaves, &tail, cfg, &mut budget, fault) {
+    let mut scan = match scan_all(&leaves, &tail, cfg, &mut budget, fault) {
         Ok(s) => s,
         Err(r) => return blk(r),
     };
+    if let Some((tree, b)) = tree.as_ref() {
+        if let Err(r) = scan_pairs(tree, &b.strings, &b.keys, cfg, &mut budget, &mut scan.cross) {
+            return blk(r);
+        }
+    }
     // rules
     let mut dets: BTreeMap<Det, u32> = BTreeMap::new();
     let mut views: BTreeSet<ViewKind> = BTreeSet::new();
