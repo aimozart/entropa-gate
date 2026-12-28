@@ -380,7 +380,15 @@ fn c7_the_directory_is_set_from_a_file_and_a_signed_approval_is_recorded_from_st
         ApprovalEvent::request_for_node(&node, &bob_id, t, ActionClass::Merge, H1, "work", 3600);
     let ok = |k: &Probe, e: &ApprovalEvent| encode_approval(&sign_approval(k, e).unwrap()).unwrap();
     let approve = |s: &str| gate(&["work", "approve", "--dir", &n.dir], s);
-    assert_eq!(approve(&ok(&bob, &ask)).1.trim(), "recorded index=0");
+    let terms = format!(
+        "request={} class=merge subject={H1} ref=work valid_for_secs=3600 expires={}",
+        ask.request_id,
+        t + 3600
+    );
+    assert_eq!(
+        approve(&ok(&bob, &ask)).1.trim(),
+        format!("recorded index=0\n{terms}")
+    );
     let yes = ApprovalEvent::approve(&human_id, t + 1, &ask.request_id, None, None).v2();
     let mut bad = ok(&human, &yes);
     let at = bad.rfind("\"sig\"").unwrap() + 12;
@@ -388,7 +396,10 @@ fn c7_the_directory_is_set_from_a_file_and_a_signed_approval_is_recorded_from_st
     bad.replace_range(at..at + 1, if c == b'0' { "1" } else { "0" });
     let (code, _, err) = approve(&bad);
     assert_eq!((code, err.trim()), (1, "refused: bad_signature"));
-    assert_eq!(approve(&ok(&human, &yes)).1.trim(), "recorded index=1");
+    assert_eq!(
+        approve(&ok(&human, &yes)).1.trim(),
+        format!("recorded index=1\n{terms}")
+    );
 }
 
 // Unix only: makes a node key, and key files are refused off Unix
