@@ -146,3 +146,4 @@ A plain list of what is not done, not tested, or not decided. It is part of the 
 
 ## What the CI run covers
 - The CI debug run uses capped property-test case counts (1,000 to 2,000); the full-size (100,000-case) properties are run in the release builds by the maintainers, and the counts reported in the results are from those runs. Release counts: `cargo test --release --offline --locked` per test binary on the maintainers' workstation (Linux x86_64, 20 CPUs, 64 GB); a binary that exceeds its 30-minute time box is recorded as such. [evidence: TESTING.md]
+- Public CI cannot check that no licensed standards text is in git: that check needs the licensed text, so it runs privately (`scripts/private-checks.sh`). Nor can it check the register quotes against their sources.

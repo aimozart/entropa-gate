@@ -1,5 +1,6 @@
 """R1: the question sets were frozen BEFORE any retrieval code existed, and the plan records the freeze commit. Needs git history (host side:
 git is not usable inside the build container because the repository is a worktree). These tests FAIL, not skip, when the history is missing."""
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -20,6 +21,11 @@ def freeze_commit():
     return commits[-1] if rc == 0 and commits else None
 
 
+# A tree without the plan starts its history after the freeze, so none of these can check what its name says there.
+NO_PRIVATE_HISTORY = os.environ.get("E1_ALLOW_MISSING_SOURCES") == "1" and not (ROOT / "docs" / "plans" / "R1.md").exists()
+
+
+@unittest.skipIf(NO_PRIVATE_HISTORY, "the plan and the history of the freeze are not in this tree")
 class FreezeTests(unittest.TestCase):
     def test_the_freeze_commit_exists(self):
         self.assertIsNotNone(freeze_commit(), f"{FROZEN} has not been committed: the sets are not frozen yet")
