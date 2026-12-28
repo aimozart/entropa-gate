@@ -178,17 +178,22 @@ class LiveQuoteTests(unittest.TestCase):
         rows = register.load_register(REG)
         dirs = register.source_dirs()
         missing_ok = os.environ.get("E1_ALLOW_MISSING_SOURCES") == "1"
-        failures = []
+        failures, unchecked = [], 0
         for r in rows:
             res = quotes.verify_entry(r, dirs, window=register.window_for(r))
             if not res.ok and not (missing_ok and res.missing):
                 failures.append((r["id"], res.why))
+            unchecked += res.missing
         self.assertEqual(failures, [])
+        if unchecked:
+            self.skipTest("source documents of the register are not on this machine")
 
     def test_a_one_word_change_to_a_real_quote_is_caught(self):
         rows = register.load_register(REG)
         dirs = register.source_dirs()
         r = next(x for x in rows if x["id"] == "PCI-10-3-4")
+        if os.environ.get("E1_ALLOW_MISSING_SOURCES") == "1" and quotes.verify_entry(r, dirs, window=register.window_for(r)).missing:
+            self.skipTest("source documents of the register are not on this machine")
         self.assertTrue(quotes.verify_entry(r, dirs, window=register.window_for(r)).ok)
         bad = dict(r, quote=r["quote"].replace("without generating alerts", "without generating reports"))
         self.assertFalse(quotes.verify_entry(bad, dirs, window=register.window_for(bad)).ok)
