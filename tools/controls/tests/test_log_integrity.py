@@ -84,11 +84,11 @@ class DemoTests(unittest.TestCase):
             with self.assertRaises(li.NotADemoCopy):
                 li.tamper_copy(Path(p).expanduser())
 
-    def test_measured_facts_two_ledgers_one_key_no_witness_and_no_separate_storage(self):
+    def test_measured_facts_two_ledgers_own_keys_no_witness_and_no_separate_storage(self):
         f = self.res["facts"]["measured_on_the_demo_node"]
         self.assertEqual(f["ledger_directories"], ["evidence-ledger", "ledger"])
-        self.assertTrue(f["same_key_id_across_both_ledgers"])
-        self.assertEqual(f["signing_key_files"], ["platinum.key"])
+        self.assertFalse(f["same_key_id_across_both_ledgers"])
+        self.assertEqual(f["signing_key_files"], ["decisions.key", "evidence.key"])
         self.assertEqual(f["witnesses"], [])
         self.assertEqual(f["signature_algorithm"], "ML-DSA-65")
         self.assertFalse(f["separate_storage_demonstrated"])
@@ -96,7 +96,7 @@ class DemoTests(unittest.TestCase):
     def test_stated_facts_are_labelled_stated_not_measured_with_their_source(self):
         s = self.res["facts"]["stated_not_measured_by_this_demo"]
         text = json.dumps(s)
-        self.assertIn("three ledgers share one signing key", text)
+        self.assertIn("each ledger has its own signing key by default", text)
         self.assertIn("only the AI ledger is witnessed", text)
         for row in s:
             self.assertIs(row["measured"], False)
