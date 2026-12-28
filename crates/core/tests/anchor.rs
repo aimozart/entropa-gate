@@ -573,3 +573,32 @@ fn h3_a_conflict_at_one_size_is_a_fork_even_when_the_counters_differ_and_a_confl
         Verdict::OkAnchored(3)
     );
 }
+
+/// A ledger whose checkpoints carry no counter cannot satisfy an anchor that has one: the anchor was taken from a ledger
+/// that had reached that counter, so a ledger without it has lost checkpoints (or was signed again in the older form, which
+/// also leaves the clock check with nothing to compare).
+#[test]
+fn ac1_an_anchor_with_a_counter_is_not_met_by_v1_checkpoints_alone() {
+    let h = honest();
+    // the same records under v1 checkpoints only; the last carries an earlier time than the one before it
+    let old = vec![
+        v1(&h.p, &h.recs, 3, 100),
+        v1(&h.p, &h.recs, 6, 200),
+        v1(&h.p, &h.recs, 10, 50),
+    ];
+    // control: an anchor without a counter is met by them
+    let plain = anchor(&old[2], false);
+    assert_eq!(
+        assess(&h.leaves, &old, &[plain], &pk(&h.p), true),
+        Verdict::OkAnchored(10)
+    );
+    for signed in [false, true] {
+        let a = anchor(&h.cps[2], signed);
+        assert_eq!(a.counter, Some(3), "setup");
+        assert_eq!(
+            assess(&h.leaves, &old, &[a], &pk(&h.p), true),
+            Verdict::RolledBack,
+            "signed={signed}"
+        );
+    }
+}
