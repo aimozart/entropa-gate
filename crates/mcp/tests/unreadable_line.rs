@@ -14,7 +14,19 @@ async fn pumped(line: &str) -> Vec<Value> {
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap_or(Value::String(l.into())))
+        .map(plain)
         .collect()
+}
+
+/// An id of our own differs each time: it is written as the fixed word, so the request can be compared.
+fn plain(mut line: Value) -> Value {
+    if line["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("entropa-"))
+    {
+        line["id"] = json!("unreadable_request");
+    }
+    line
 }
 
 fn refusal(id: Value) -> Vec<Value> {

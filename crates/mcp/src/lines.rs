@@ -205,7 +205,23 @@ mod tests {
     async fn run(input: &[u8], max: usize) -> Vec<u8> {
         let mut out = Vec::new();
         pump_bounded(input, &mut out, max).await.unwrap();
-        out
+        plain(&out)
+    }
+
+    /// `out` with each stand-in that carries an id of our own written as [`REPLACEMENT`], so the bytes can be compared.
+    fn plain(out: &[u8]) -> Vec<u8> {
+        out.split_inclusive(|b| *b == b'\n')
+            .flat_map(|line| {
+                let ours = line.starts_with(b"{\"jsonrpc\":\"2.0\",\"id\":\"entropa-")
+                    && line.ends_with(b"\"method\":\"entropa/request_too_large\"}\n");
+                if ours {
+                    REPLACEMENT
+                } else {
+                    line
+                }
+            })
+            .copied()
+            .collect()
     }
 
     #[tokio::test]
