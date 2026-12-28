@@ -158,19 +158,6 @@ async fn post_try(req: Request<Incoming>, peer: IpAddr, sh: &Shared) -> Resp {
         .filter(|o| *o == sh.origin)
         .map(str::to_string);
     let cors = cors.as_deref();
-    let verdict = sh.caps.lock().map_or(Ok(()), |mut c| c.admit(now_secs()));
-    if let Err(c) = verdict {
-        return error(503, c.code, Some(c.retry_after), cors);
-    }
-    let Ok(_permit) = sh.permits.clone().try_acquire_owned() else {
-        return error(503, "busy", Some(1), cors);
-    };
-    if let Some(len) = header(&req, "content-length").and_then(|v| v.parse::<u64>().ok()) {
-        if len > BODY_READ_LIMIT as u64 {
-            return error(413, "too_large", None, cors);
-        }
-    }
-    let content_type = header(&req, "content-type").unwrap_or("").to_string();
     let forwarded: Vec<&str> = req
         .headers()
         .get_all("x-forwarded-for")
@@ -187,6 +174,23 @@ async fn post_try(req: Request<Incoming>, peer: IpAddr, sh: &Shared) -> Resp {
         sh.hops,
         peer,
     );
+    // the client's own limit comes first: a request it refuses spends nothing that the other clients share
+    if let Err(r) = sh.svc.admit_client(&key, now_secs()) {
+        return reply(r.status, r.body, r.retry_after_secs, cors, true);
+    }
+    let verdict = sh.caps.lock().map_or(Ok(()), |mut c| c.admit(now_secs()));
+    if let Err(c) = verdict {
+        return error(503, c.code, Some(c.retry_after), cors);
+    }
+    let Ok(_permit) = sh.permits.clone().try_acquire_owned() else {
+        return error(503, "busy", Some(1), cors);
+    };
+    if let Some(len) = header(&req, "content-length").and_then(|v| v.parse::<u64>().ok()) {
+        if len > BODY_READ_LIMIT as u64 {
+            return error(413, "too_large", None, cors);
+        }
+    }
+    let content_type = header(&req, "content-type").unwrap_or("").to_string();
     let mut body = req.into_body();
     let mut buf: Vec<u8> = Vec::new();
     let deadline = Instant::now() + BODY_TIMEOUT;
@@ -206,7 +210,7 @@ async fn post_try(req: Request<Incoming>, peer: IpAddr, sh: &Shared) -> Resp {
             }
         }
     }
-    let out = sh.svc.handle(
+    let out = sh.svc.handle_admitted(
         &HttpRequest {
             content_type: &content_type,
             client: &key,

@@ -183,11 +183,25 @@ impl Service {
 
     /// Handle one request at time `now` (seconds).
     pub fn handle(&self, req: &HttpRequest<'_>, now: u64) -> Response {
-        if let Err(wait) = self.rate(req.client, now) {
+        match self.admit_client(req.client, now) {
+            Ok(()) => self.handle_admitted(req, now),
+            Err(refused) => refused,
+        }
+    }
+
+    /// Count one request against its client; `Err` is the answer for a client over its limit. A server with limits of its
+    /// own asks this first, so that a client it refuses spends nothing that other clients share, and then calls
+    /// [`Self::handle_admitted`].
+    pub fn admit_client(&self, client: &str, now: u64) -> Result<(), Response> {
+        self.rate(client, now).map_err(|wait| {
             let mut r = error(429, "rate_limited");
             r.retry_after_secs = Some(wait);
-            return r;
-        }
+            r
+        })
+    }
+
+    /// The answer for a request already counted by [`Self::admit_client`].
+    pub fn handle_admitted(&self, req: &HttpRequest<'_>, now: u64) -> Response {
         if req.body.len() > self.cfg.max_body {
             return error(413, "too_large");
         }
