@@ -346,13 +346,10 @@ const NOT_TEXT: &str = "a ledger file is not text";
 
 /// The lines of a ledger file; `read` gets the number of bytes read (0 for a missing file), also when the file is refused. A file
 /// that does not end with a newline is refused as `Partial`, which a read-only open may see while a writer appends.
-fn lines(path: &Path, read: &mut Option<u64>) -> Result<Vec<String>, LoadError> {
+fn file_text(path: &Path, read: &mut Option<u64>) -> Result<String, LoadError> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            *read = Some(0);
-            return Ok(Vec::new());
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         // the same refusal the byte loader gives
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             return Err(LoadError::Fixed(corrupt(NOT_TEXT)))
@@ -360,7 +357,7 @@ fn lines(path: &Path, read: &mut Option<u64>) -> Result<Vec<String>, LoadError> 
         Err(e) => return Err(LoadError::Fixed(io(e))),
     };
     *read = Some(text.len() as u64);
-    text_lines(&text)
+    Ok(text)
 }
 
 /// The lines of a ledger file's text; a text that does not end with a newline is refused as `Partial`.
@@ -702,16 +699,19 @@ impl FileStore {
 
     /// Load the three files in order; `read` gets the byte length read from each (`None` for a file not reached).
     fn load_into(&mut self, read: &mut [Option<u64>; 3]) -> Result<(), LoadError> {
-        let recs = lines(&self.dir.join(LEDGER_FILES[0]), &mut read[0])?;
-        self.core.load_records(recs)?;
-        let cps = lines(&self.dir.join(LEDGER_FILES[1]), &mut read[1])?;
-        self.core.load_checkpoints(cps)?;
+        // the files are read in the reverse of the order they are written in (records, then the checkpoint over them, then what
+        // witnesses say about it), so a line read here never refers to one that a later read of an earlier file misses. They are
+        // still checked records first, so which error is reported does not change.
+        let wits = file_text(&self.dir.join(LEDGER_FILES[2]), &mut read[2]);
+        let cps = file_text(&self.dir.join(LEDGER_FILES[1]), &mut read[1]);
+        let recs = file_text(&self.dir.join(LEDGER_FILES[0]), &mut read[0]);
+        self.core.load_records(text_lines(&recs?)?)?;
+        self.core.load_checkpoints(text_lines(&cps?)?)?;
         // the header is only a label: each v3 line signs its own log id and role, and must name the ledger the header names
         let header = crate::header::read_header(&self.dir).map_err(LoadError::Fixed)?;
         crate::header::check_header(header.as_ref(), &self.core.checkpoints)
             .map_err(LoadError::Fixed)?;
-        let wits = lines(&self.dir.join(LEDGER_FILES[2]), &mut read[2])?;
-        self.core.load_witnesses(wits)
+        self.core.load_witnesses(text_lines(&wits?)?)
     }
 
     fn write_line(&mut self, file: &str, line: &str) -> Result<(), LedgerError> {
