@@ -67,7 +67,7 @@ fn main() {
                         return;
                     }
                     n += 1;
-                    if n % 1000 == 0 {
+                    if n.is_multiple_of(1000) {
                         let _ = log.write_all(b".");
                     }
                 }
