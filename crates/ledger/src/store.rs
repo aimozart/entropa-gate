@@ -914,7 +914,7 @@ fn fingerprint(path: &Path) -> Result<Option<Fingerprint>, LedgerError> {
 /// A writer that keeps only what the next append needs (the Merkle frontier, the record count and the last checkpoint) instead
 /// of the whole ledger, made from a full [`FileStore::open`] by [`FileStore::into_warm`]. Between appends it gives up the lock;
 /// [`WarmWriter::resume`] takes it again and says whether the record and checkpoint files are exactly as this writer left them
-/// (length, file identity, modification time and the last line). Anything else means: open the store in full again.
+/// (length, file identity, modification time and the last line), and the header the same way. Anything else means: open the store in full again.
 /// An older line edited in place to the same length, with its modification time put back, is not seen here; only a full open
 /// sees it, so callers re-open in full every so often.
 #[derive(Debug)]
@@ -927,6 +927,8 @@ pub struct WarmWriter {
     last: Option<AnyCheckpoint>,
     records: Option<Fingerprint>,
     checkpoints: Option<Fingerprint>,
+    /// The header `ledger.id`, which every full open reads: a change to it also means a full open.
+    header: Option<Fingerprint>,
     /// Set when a write failed (see [`FileStore`]): every later write is refused; make the writer again from a full open.
     poisoned: bool,
 }
@@ -966,6 +968,7 @@ impl FileStore {
         Ok(WarmWriter {
             records: fingerprint(&self.dir.join("records.log"))?,
             checkpoints: fingerprint(&self.dir.join("checkpoints.log"))?,
+            header: fingerprint(&self.dir.join(crate::header::HEADER_FILE))?,
             dir: std::mem::take(&mut self.dir),
             lock: self._lock.take(),
             size,
@@ -983,13 +986,14 @@ impl WarmWriter {
     }
 
     /// Take the writer lock again (refused like [`FileStore::open`] while another writer holds it) and say whether the record
-    /// and checkpoint files are exactly as this writer left them. When they are not, the lock is given up again.
+    /// and checkpoint files and the header are exactly as this writer left them. When they are not, the lock is given up again.
     pub fn resume(&mut self) -> Result<bool, LedgerError> {
         if self.lock.is_none() {
             self.lock = Some(take_writer_lock(&self.dir)?);
         }
         let same = fingerprint(&self.dir.join("records.log"))? == self.records
-            && fingerprint(&self.dir.join("checkpoints.log"))? == self.checkpoints;
+            && fingerprint(&self.dir.join("checkpoints.log"))? == self.checkpoints
+            && fingerprint(&self.dir.join(crate::header::HEADER_FILE))? == self.header;
         if !same {
             self.lock = None;
         }
