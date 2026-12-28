@@ -2,7 +2,7 @@
 //! stdout carries only MCP messages; all logging goes to stderr and never includes arguments.
 
 use entropa_mcp::{
-    pump_bounded, Config, FileSource, LogSource, Server, MAX_LINE_BYTES, TOOL_NAMES,
+    places, pump_paced, Config, FileSource, LogSource, Paced, Server, MAX_LINE_BYTES, TOOL_NAMES,
 };
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ErrorData, JsonObject,
@@ -155,10 +155,14 @@ async fn main() -> std::process::ExitCode {
     };
     // stdin goes through a bounded line pump (1 MiB per request line) into the protocol layer.
     let (protocol_in, pump_out) = tokio::io::duplex(64 * 1024);
+    // requests are passed on no faster than they are answered, so a client that floods does not grow the memory
+    let places = places();
+    let pump_places = places.clone();
     tokio::spawn(async move {
-        let _ = pump_bounded(tokio::io::stdin(), pump_out, MAX_LINE_BYTES).await;
+        let _ = pump_paced(tokio::io::stdin(), pump_out, MAX_LINE_BYTES, pump_places).await;
     });
-    match handler.serve((protocol_in, tokio::io::stdout())).await {
+    let out = Paced::new(tokio::io::stdout(), places);
+    match handler.serve((protocol_in, out)).await {
         Ok(running) => {
             let _ = running.waiting().await;
             std::process::ExitCode::SUCCESS
