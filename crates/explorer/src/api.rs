@@ -130,7 +130,7 @@ pub(crate) fn route(d: &Data, limits: &Limits, segs: &[&str], q: &str) -> Answer
         ["receipts", i] => receipt(d, i, q),
         ["consistency"] => consistency(d, q),
         ["witnesses"] => witnesses(d, q),
-        ["actors"] => no_query(q).map_or_else(|e| e, |()| ok(&json!({ "items": d.actors }), Some(Cache::Short))),
+        ["actors"] => no_query(q).map_or_else(|e| e, |()| ok(&json!({ "items": d.actors, "unsigned": UNSIGNED }), Some(Cache::Short))),
         ["actors", h] => no_query(q).map_or_else(|e| e, |()| actor(d, h)),
         ["feeds", t] => no_query(q).map_or_else(|e| e, |()| feed(d, t)),
         _ => not_found(),
@@ -310,6 +310,9 @@ fn witnesses(d: &Data, q: &str) -> Answer {
     ok(&json!({ "items": items }), Some(Cache::Short))
 }
 
+/// The fields of the bundle's actor directory that no signature covers: presentation, never to be trusted.
+const UNSIGNED: [&str; 4] = ["attested_by", "may_approve", "role", "status"];
+
 fn actor(d: &Data, handle: &str) -> Answer {
     if Handle::parse(handle).is_none() {
         return not_found();
@@ -334,7 +337,7 @@ fn actor(d: &Data, handle: &str) -> Answer {
         }
     }
     ok(
-        &json!({ "actor": a, "kinds": kinds, "records": n }),
+        &json!({ "actor": a, "kinds": kinds, "records": n, "unsigned": UNSIGNED }),
         Some(Cache::Short),
     )
 }

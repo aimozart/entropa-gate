@@ -62,7 +62,7 @@ Tenants: `entropa`, `bigironbank`, `hippagrchealthcare`. Ledger size at one even
 | `GET /api/receipts/{index}?size=` | receipt: record, audit path, the checkpoint it is bound to (RFC 6962/9162 bound to index and size, ADR 0016) |
 | `GET /api/consistency?old=&new=` | consistency proof between two sizes |
 | `GET /api/witnesses?size=` | witness statements for a size |
-| `GET /api/actors`, `GET /api/actors/{id}` | identity pages data (section 8) |
+| `GET /api/actors`, `GET /api/actors/{id}` | identity pages data (section 8); the directory fields are unsigned and are listed under `unsigned` |
 | `GET /api/feeds/{tenant}` | the tenant's recent events and counters |
 | `GET /api/healthz` | liveness |
 Contract (same discipline as the MCP server, ARCHITECTURE-MCP): strict query validation (known parameters only, integer bounds, closed value lists), hard response
