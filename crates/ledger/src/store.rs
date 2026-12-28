@@ -419,6 +419,10 @@ impl Core {
     /// Load the checkpoint lines; each must match the records loaded.
     fn load_checkpoints(&mut self, cps: Vec<String>) -> Result<(), LoadError> {
         for line in cps {
+            // the same limit as the bounded reader's, so no two readers disagree about a ledger
+            if line.len() > crate::raw::MAX_CHECKPOINT_LINE {
+                return Err(LoadError::Fixed(corrupt("a line is too long")));
+            }
             let cp = crate::raw::parse_checkpoint_text(&line).map_err(LoadError::Fixed)?;
             let size = match &cp {
                 AnyCheckpoint::V1(c) => c.size,
