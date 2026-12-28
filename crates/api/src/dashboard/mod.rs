@@ -13,6 +13,8 @@ mod store;
 /// `dashboard`) can gate its own export/cancel-and-wipe routes behind the exact
 /// same customer-session check, and read which partner is authenticated.
 pub(crate) use handlers::{require_customer_session, CustomerSlug};
+#[cfg(test)]
+pub(crate) use store::save_login_code;
 
 use axum::routing::{get, post};
 use axum::Router;
