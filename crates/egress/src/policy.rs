@@ -457,8 +457,8 @@ fn host_ok(h: &str) -> bool {
 impl Policy {
     /// Parse, verify the signature, then validate. Any failure is an error; callers must then block (F3).
     pub fn parse(json_text: &str, verifier: &dyn PolicyVerifier) -> Result<Policy, PolicyError> {
-        let v: Value =
-            serde_json::from_str(json_text).map_err(|e| PolicyError::Malformed(e.to_string()))?;
+        // a repeated key would let the signed bytes and a plain reader of the file disagree: it is refused
+        let v: Value = crate::strict_json::from_str(json_text).map_err(PolicyError::Malformed)?;
         let canonical = canonical_of(&v);
         let sig = v.get("signature").and_then(Value::as_str).unwrap_or("");
         if !verifier.verify(&canonical, sig) {
