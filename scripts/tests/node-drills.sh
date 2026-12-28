@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Operator drills on throwaway nodes under DRILL_WORK, with keys made at run time: backup and restore, clock jumps, key
 # rotation. Needs a built entropa-gate (DRILL_GATE, default target/release/entropa-gate).
+# DRILL_BACKUP is for testing this drill only (to run it against another copy of the backup script); no shipped path uses it.
 set -u
 cd "$(dirname "$0")/../.."
 GATE="${DRILL_GATE:-${CARGO_TARGET_DIR:-target}/release/entropa-gate}"
