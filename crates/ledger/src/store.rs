@@ -49,6 +49,15 @@ struct Core {
     witnesses: Vec<String>,
 }
 
+/// Witness statements are JSON kept for display, and only this store reads them: a carriage return is not part of one.
+fn witness_lines(text: &str) -> Result<Vec<String>, LoadError> {
+    let lines = text_lines(text)?;
+    Ok(lines
+        .into_iter()
+        .map(|l| l.strip_suffix('\r').map(str::to_string).unwrap_or(l))
+        .collect())
+}
+
 impl Core {
     fn check_record(rec: &[u8]) -> Result<(), LedgerError> {
         if rec.is_empty() {
@@ -480,7 +489,7 @@ impl MemoryStore {
         let load = |core: &mut Core| -> Result<(), LoadError> {
             core.load_records(text_lines(&text(records).map_err(LoadError::Fixed)?)?)?;
             core.load_checkpoints(text_lines(&text(checkpoints).map_err(LoadError::Fixed)?)?)?;
-            core.load_witnesses(text_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)?;
+            core.load_witnesses(witness_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)?;
             // the header is checked as a file store checks it: strict text, and every v3 checkpoint must name it
             let id = match header {
                 None => None,
@@ -766,7 +775,7 @@ impl FileStore {
         let header = crate::header::read_header(&self.dir).map_err(LoadError::Fixed)?;
         crate::header::check_header(header.as_ref(), &self.core.checkpoints)
             .map_err(LoadError::Fixed)?;
-        self.core.load_witnesses(text_lines(&wits?)?)
+        self.core.load_witnesses(witness_lines(&wits?)?)
     }
 
     fn write_line(&mut self, file: &str, line: &str) -> Result<(), LedgerError> {
