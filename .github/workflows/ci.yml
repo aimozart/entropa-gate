@@ -119,6 +119,14 @@ jobs:
             ${{ runner.temp }}/bv1/entropa_bundle_verify.wasm
             ${{ runner.temp }}/bv1/wasm.sha256
             ${{ runner.temp }}/bv1.log
+  package:
+    # install, upgrade, rollback and uninstall of the Linux package, as far as they run without the static package build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: package tests
+        run: scripts/ci/package-tests.sh
   coverage:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
