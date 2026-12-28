@@ -12,7 +12,7 @@ mod store;
 /// Re-exported so `transparency_proto` (a sibling module, not a descendant of
 /// `dashboard`) can gate its own export/cancel-and-wipe routes behind the exact
 /// same customer-session check, and read which partner is authenticated.
-pub(crate) use handlers::{require_customer_session, CustomerSlug};
+pub(crate) use handlers::{require_customer_session, CustomerSession, CustomerSlug};
 #[cfg(test)]
 pub(crate) use store::save_login_code;
 

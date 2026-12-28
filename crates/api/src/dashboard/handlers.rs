@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::auth::{generate_login_code, new_session_for, verify_session, LOGIN_CODE_TTL_SECS};
 use super::store::{save_login_code, verify_and_consume_login_code};
+use crate::admin::model::PartnerRecord;
 
 /// Unix seconds now; `None` when the clock does not read, and then logins and sessions are refused.
 fn now_secs() -> Option<u64> {
@@ -23,6 +24,28 @@ fn session_secret() -> Option<String> {
 
 #[derive(Clone)]
 pub(crate) struct CustomerSlug(pub String);
+
+#[derive(Clone)]
+pub(crate) struct CustomerSession {
+    slug: String,
+    account: Option<String>,
+}
+
+impl CustomerSession {
+    /// The partner this session was made for, or 401: a session names one account, so it opens nothing once that account
+    /// is gone, even when a later partner has the same slug.
+    pub(crate) async fn partner(&self) -> Result<PartnerRecord, StatusCode> {
+        match crate::admin::store::get_partner_account(&self.slug).await {
+            Some((p, account)) if self.account.as_deref() == Some(account.as_str()) => Ok(p),
+            _ => Err(StatusCode::UNAUTHORIZED),
+        }
+    }
+}
+
+/// What a session signs: the slug and the account it was made for.
+fn subject(slug: &str, account: &str) -> String {
+    format!("{slug}~{account}")
+}
 
 #[derive(Deserialize)]
 pub(crate) struct LoginRequestBody {
@@ -196,10 +219,19 @@ pub(crate) async fn login_verify(
             .into_response();
     };
     match verify_and_consume_login_code(&body.email, &body.code, now).await {
-        Some(slug) => {
-            let token = new_session_for(&slug, now, &secret);
-            Json(json!({"session_token": token})).into_response()
-        }
+        // the account is the one that has this address now: a code sent before a cancel must not open a later partner
+        // that took the same slug
+        Some(slug) => match crate::admin::store::get_partner_account(&slug).await {
+            Some((p, account)) if p.email.trim().eq_ignore_ascii_case(body.email.trim()) => {
+                let token = new_session_for(&subject(&slug, &account), now, &secret);
+                Json(json!({"session_token": token})).into_response()
+            }
+            _ => (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "that code is wrong or has expired"})),
+            )
+                .into_response(),
+        },
         None => (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "that code is wrong or has expired"})),
@@ -229,29 +261,43 @@ pub(crate) async fn require_customer_session(
     let Some(secret) = session_secret() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
     };
-    let Some(slug) = session_slug(&headers, &secret) else {
+    let Some(signed) = session_slug(&headers, &secret) else {
         return (StatusCode::UNAUTHORIZED, "").into_response();
     };
-    request.extensions_mut().insert(CustomerSlug(slug));
+    let session = match signed.split_once('~') {
+        Some((slug, account)) => CustomerSession {
+            slug: slug.to_string(),
+            account: Some(account.to_string()),
+        },
+        None => CustomerSession {
+            slug: signed,
+            account: None,
+        },
+    };
+    request.extensions_mut().insert(session);
     next.run(request).await
 }
 
 pub(crate) async fn me(
-    axum::extract::Extension(CustomerSlug(slug)): axum::extract::Extension<CustomerSlug>,
+    axum::extract::Extension(session): axum::extract::Extension<CustomerSession>,
 ) -> axum::response::Response {
-    match crate::admin::store::get_partner(&slug).await {
-        Some(p) => Json(json!({
+    match session.partner().await {
+        Ok(p) => Json(json!({
             "slug": p.slug,
             "display_name": p.display_name,
         }))
         .into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response(),
+        Err(refused) => refused.into_response(),
     }
 }
 
 pub(crate) async fn regenerate_key(
-    axum::extract::Extension(CustomerSlug(slug)): axum::extract::Extension<CustomerSlug>,
+    axum::extract::Extension(session): axum::extract::Extension<CustomerSession>,
 ) -> axum::response::Response {
+    let slug = match session.partner().await {
+        Ok(p) => p.slug,
+        Err(refused) => return refused.into_response(),
+    };
     match crate::admin::store::regenerate_key_for(&slug).await {
         Some((_, raw_key)) => Json(json!({
             "raw_key": raw_key,
@@ -268,12 +314,14 @@ pub(crate) struct ContactBody {
 }
 
 pub(crate) async fn contact(
-    axum::extract::Extension(CustomerSlug(slug)): axum::extract::Extension<CustomerSlug>,
+    axum::extract::Extension(session): axum::extract::Extension<CustomerSession>,
     crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<ContactBody>,
 ) -> axum::response::Response {
-    let Some(partner) = crate::admin::store::get_partner(&slug).await else {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
+    let partner = match session.partner().await {
+        Ok(p) => p,
+        Err(refused) => return refused.into_response(),
     };
+    let slug = partner.slug.clone();
     let sent = crate::gmail::send_email(
         "aimozart@entropa.space",
         &format!(

@@ -21,6 +21,7 @@ A plain list of what is not done, not tested, or not decided. It is part of the 
 
 ## Product gaps
 
+- **A customer session and a partner name.** Creating a partner whose name gives a slug in use is refused (409). A dashboard session names the partner's account, not only its slug, and every dashboard route reads the record and refuses a session made for another account; sessions made before this change are refused, so every customer logs in once more. A record made before this change has no account id until it is created again. [evidence: crates/api/src/transparency_proto/tenant_tests.rs, crates/api/src/dashboard/handlers.rs]
 - The child-token hole found by the sealed tier round AT4 (a child token presented without its parent was accepted, 38 of 38) is fixed in commit 20b9298: a token that names a parent is refused without it (parent_missing). It is tested against a development replica of the class (38 of 38 refused), not yet against a new sealed round. [evidence: crates/tokens/src/design_a.rs, crates/tiers/tests/child_parent.rs, docs/results/results.json]
 - The egress guard is, by default, a heuristic scanner with known misses; it is not a complete secret filter. A tier of the signed policy can put a word-list gate in front of it, which refuses whole any text that is not made of listed words; that gate has its own limits, listed in the egress section below. [evidence: docs/results/results.json, crates/egress/tests/gate_engine.rs]
 - Retrieval over a sealed corpus does not yet resist all planted instructions. [evidence: docs/results/results.json]

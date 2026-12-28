@@ -282,7 +282,19 @@ async fn handle(
             let Ok(v) = serde_json::from_slice::<Value>(&body) else {
                 return StatusCode::BAD_REQUEST.into_response();
             };
-            let fields = v["fields"].clone();
+            let mut fields = v["fields"].clone();
+            // with an update mask only the named fields are rewritten and the others stay
+            let mask: Vec<&str> = query
+                .split('&')
+                .filter_map(|kv| kv.strip_prefix("updateMask.fieldPaths="))
+                .collect();
+            if !mask.is_empty() {
+                let mut kept = db.docs.get(&rest).cloned().unwrap_or_else(|| json!({}));
+                for name in mask {
+                    kept[name] = fields[name].clone();
+                }
+                fields = kept;
+            }
             db.docs.insert(rest.clone(), fields.clone());
             axum::Json(json!({"name": full_name(&rest), "fields": fields})).into_response()
         }
