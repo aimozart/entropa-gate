@@ -14,4 +14,5 @@ All data here is synthetic. The signing keys used in the examples are throwaway 
 | [RUN-IN-CONTAINER.md](RUN-IN-CONTAINER.md) | Running the checks in a clean container |
 | [RESULTS.md](RESULTS.md) | Measured results of the held-out runs, failures first |
 | [KNOWN-LIMITS.md](KNOWN-LIMITS.md) | What is not done, not tested or not decided |
+| [HOW-TO-ATTACK.md](HOW-TO-ATTACK.md) | How to try to break it, and how findings are handled |
 | [GLOSSARY.md](GLOSSARY.md) | The words used |
