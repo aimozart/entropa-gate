@@ -453,6 +453,21 @@ fn new_file(p: &Path, bytes: &[u8], mode: u32) -> Result<(), PackError> {
     f.write_all(bytes).map_err(|_| PackError::Io)
 }
 
+/// The directory one install copies into before the copy takes the version name.
+#[cfg(unix)]
+fn incoming_dir(parent: &Path, version: &str) -> PathBuf {
+    // the clock alone does not tell two calls apart: threads of one process can read the same value
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    parent.join(format!(
+        ".incoming-{version}-{}-{seq}-{nanos}",
+        std::process::id()
+    ))
+}
+
 /// Verify `src`, then install it under `data/packs/<name>/<version>/` (none of those directories may be a link: `path_escape`). `Ok(false)` when the same pack was already installed. Another
 /// pack under the same name and version is `version_conflict`: nothing is overwritten. Off Unix it refuses (`unsupported`): the
 /// installed files could not be made private.
@@ -476,14 +491,7 @@ fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), 
         };
     }
     private_dir(&parent)?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let tmp = parent.join(format!(
-        ".incoming-{}-{}-{nanos}",
-        p.version,
-        std::process::id()
-    ));
+    let tmp = incoming_dir(&parent, &p.version);
     private_dir(&tmp)?;
     // every file is copied from the bytes that are hashed here, and must hash to its verified entry: a source that changes after
     // the verify above is caught while copying, never after the copy is in place
@@ -518,8 +526,22 @@ fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), 
     if installed.manifest_sha256 != p.manifest_sha256 {
         return Err(PackError::HashMismatch);
     }
-    // the rename fails if another install made the version directory meanwhile: nothing is overwritten
-    std::fs::rename(&tmp, &dest).map_err(|_| PackError::VersionConflict)?;
+    // the rename fails if another install made the version directory meanwhile: nothing is overwritten. The same pack there is
+    // the same answer as finding it installed at the start
+    if std::fs::rename(&tmp, &dest).is_err() {
+        no_linked_dirs(data, &p.name, &p.version)?;
+        // the version directory is not there, so this was not a lost race: the copy stays, listed as unfinished
+        if std::fs::symlink_metadata(&dest).is_err() {
+            return Err(PackError::VersionConflict);
+        }
+        let answer = match verify(&dest, key_hex) {
+            Ok(q) if q.manifest_sha256 == p.manifest_sha256 => Ok((q, false)),
+            _ => Err(PackError::VersionConflict),
+        };
+        // another install won: this call's own copy, under the name only this call has, is not wanted
+        let _ = std::fs::remove_dir_all(&tmp);
+        return answer;
+    }
     Ok((
         Pack {
             dir: dest,
@@ -553,6 +575,7 @@ fn no_linked_dirs(data: &Path, name: &str, version: &str) -> Result<(), PackErro
 
 /// Every installed pack (sorted by name and version): name, version, and the result of a fresh verify of the installed copy.
 /// An install that did not finish (a `.incoming-*` directory under a pack name) is listed as `incomplete_install` and never deleted.
+/// (An install that loses the version name to another one removes its own copy before it returns.)
 pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, PackError>)> {
     let packs = data.join("packs");
     let mut out = Vec::new();
@@ -649,4 +672,35 @@ pub fn load_installed(
         return Err(PackError::PinMismatch);
     }
     Ok(p)
+}
+
+#[cfg(all(test, unix))]
+mod incoming_name_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::incoming_dir;
+
+    /// Installs running in one process may read the same clock value; each still copies into its own directory.
+    #[test]
+    fn in1_installs_starting_at_the_same_moment_get_different_directories() {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    (0..3000)
+                        .map(|_| {
+                            start.wait();
+                            incoming_dir(std::path::Path::new("p"), "1.0.0")
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let names: Vec<_> = threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect();
+        let distinct: std::collections::BTreeSet<_> = names.iter().collect();
+        assert_eq!(names.len() - distinct.len(), 0, "shared directories");
+    }
 }
