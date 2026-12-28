@@ -49,6 +49,15 @@ struct Core {
     witnesses: Vec<String>,
 }
 
+/// Witness statements are JSON kept for display, and only this store reads them: a carriage return is not part of one.
+fn witness_lines(text: &str) -> Result<Vec<String>, LoadError> {
+    let lines = text_lines(text)?;
+    Ok(lines
+        .into_iter()
+        .map(|l| l.strip_suffix('\r').map(str::to_string).unwrap_or(l))
+        .collect())
+}
+
 impl Core {
     fn check_record(rec: &[u8]) -> Result<(), LedgerError> {
         if rec.is_empty() {
@@ -397,7 +406,8 @@ fn text_lines(text: &str) -> Result<Vec<String>, LoadError> {
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(LoadError::Partial(corrupt("file ends with a partial line")));
     }
-    Ok(text.lines().map(str::to_string).collect())
+    // split at the newline only, as the bounded reader does: a carriage return is part of the line
+    Ok(text.split_terminator('\n').map(str::to_string).collect())
 }
 
 impl Core {
@@ -419,6 +429,10 @@ impl Core {
     /// Load the checkpoint lines; each must match the records loaded.
     fn load_checkpoints(&mut self, cps: Vec<String>) -> Result<(), LoadError> {
         for line in cps {
+            // the same limit as the bounded reader's, so no two readers disagree about a ledger
+            if line.len() > crate::raw::MAX_CHECKPOINT_LINE {
+                return Err(LoadError::Fixed(corrupt("a line is too long")));
+            }
             let cp = crate::raw::parse_checkpoint_text(&line).map_err(LoadError::Fixed)?;
             let size = match &cp {
                 AnyCheckpoint::V1(c) => c.size,
@@ -475,7 +489,7 @@ impl MemoryStore {
         let load = |core: &mut Core| -> Result<(), LoadError> {
             core.load_records(text_lines(&text(records).map_err(LoadError::Fixed)?)?)?;
             core.load_checkpoints(text_lines(&text(checkpoints).map_err(LoadError::Fixed)?)?)?;
-            core.load_witnesses(text_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)?;
+            core.load_witnesses(witness_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)?;
             // the header is checked as a file store checks it: strict text, and every v3 checkpoint must name it
             let id = match header {
                 None => None,
@@ -761,7 +775,7 @@ impl FileStore {
         let header = crate::header::read_header(&self.dir).map_err(LoadError::Fixed)?;
         crate::header::check_header(header.as_ref(), &self.core.checkpoints)
             .map_err(LoadError::Fixed)?;
-        self.core.load_witnesses(text_lines(&wits?)?)
+        self.core.load_witnesses(witness_lines(&wits?)?)
     }
 
     fn write_line(&mut self, file: &str, line: &str) -> Result<(), LedgerError> {
