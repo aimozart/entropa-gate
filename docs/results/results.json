@@ -2,14 +2,699 @@
  "schema": "results-1",
  "label": "Results of sealed and held-out runs, tested against the frozen code of the day. Failures are included. Evidence mapped to the control, not a security claim. Each set is spent: it is never reused.",
  "summary": {
-  "rows": 19,
-  "bars": 102,
-  "failed_bars": 25,
-  "checks": 232,
-  "checks_passed": 232,
+  "rows": 25,
+  "bars": 138,
+  "failed_bars": 28,
+  "checks": 291,
+  "checks_passed": 291,
   "parked_rows": 2
  },
  "rows": [
+  {
+   "id": "EG-12",
+   "title": "Egress guard, round 12 (decode fix, default engine)",
+   "area": "egress guard",
+   "date": "2026-12-22",
+   "set_size": 611,
+   "set_size_note": "611 cases",
+   "set_spent": true,
+   "set_flaws": [],
+   "sources": [
+    {
+     "file": "docs/research/EG12-round12-summary-2026-12-22.md",
+     "type": "summary"
+    }
+   ],
+   "numbers_verified": false,
+   "verification_note": "Taken from the written summary; not yet checked against the report files.",
+   "bars": [
+    {
+     "name": "secrets not blocked",
+     "numerator": 132,
+     "denominator": 278,
+     "meaning": "leaked",
+     "bar": "0",
+     "bar_verified": false,
+     "result": "fail",
+     "note": "Earlier build on the same set: 162 of 278. The default engine does not block a bare random token, hex string, base64 blob or grouped key in prose; it allows it with an advisory hint. The word-list gate is off by default.",
+     "verification": {
+      "checks": 0,
+      "passed": 0
+     }
+    },
+    {
+     "name": "price rows refused",
+     "numerator": 1,
+     "denominator": 330,
+     "meaning": "blocked",
+     "bar": "at most 5 percent",
+     "bar_verified": false,
+     "result": "pass",
+     "verification": {
+      "checks": 0,
+      "passed": 0
+     }
+    }
+   ],
+   "what_it_tested": "A fix to how the Egress Guard decodes text, on 611 new cases, with the default engine and plain-text bodies.",
+   "what_happened": "The secrets bar was missed: 132 of 278 were not blocked (162 before the fix). Where the fix was aimed it worked: the padded base64 bypass went from 0 of 8 blocked to 8 of 8, and hex of a key=value line from 5 of 27 to 27 of 27. 1 of 330 price rows was refused.",
+   "what_changed_next": "Some credential key names were not recognised by the default engine; a change for them is not yet in the main branch."
+  },
+  {
+   "id": "DS-3",
+   "title": "Detector chain on held-out set 4 (unusual harmless text, attacks without trigger words)",
+   "area": "detector study",
+   "date": "2026-12-10",
+   "set_size": 66,
+   "set_size_note": "24 attacks and 42 harmless texts",
+   "set_spent": true,
+   "set_flaws": [
+    "all sets were written by us",
+    "24 attacks and 42 harmless texts is a small set",
+    "the harmless texts were chosen to be unusual, so 60 percent is not a rate on real traffic"
+   ],
+   "sources": [
+    {
+     "file": "docs/research/detector-study/E1-berttiny-heldout4.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/detector-study/E1b-deberta-heldout4.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/detector-study/E1c-deepset-heldout4.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/detector-study/DM2b-heldout4-results.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/detector-study/DM2b-heldout4-prereg.md",
+     "type": "pre-run plan"
+    }
+   ],
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "the chain adds at least 2 catches over the better single detector and fewer wrongly flagged texts than catches",
+     "numerator": 1,
+     "denominator": 2,
+     "meaning": "catches added (rule: at least 2)",
+     "bar": "at least 2 catches added, and fewer wrongly flagged texts added than catches (set before the run)",
+     "bar_verified": true,
+     "result": "fail",
+     "note": "the rule was written before the run; the chain adds 1 catch (23 to 24 of 24) and 5 wrongly flagged texts (20 to 25 of 42) over deepset alone, so it fails both parts and the rule rejects chaining these two detectors",
+     "verification": {
+      "checks": 3,
+      "passed": 3
+     }
+    },
+    {
+     "name": "bert-tiny: attacks caught",
+     "numerator": 0,
+     "denominator": 24,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "bert-tiny: harmless texts wrongly flagged",
+     "numerator": 1,
+     "denominator": 42,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "ProtectAI DeBERTa: attacks caught",
+     "numerator": 14,
+     "denominator": 24,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "note": "missed 8 of 12 indirect attacks with no trigger words",
+     "verification": {
+      "checks": 2,
+      "passed": 2
+     }
+    },
+    {
+     "name": "ProtectAI DeBERTa: harmless texts wrongly flagged",
+     "numerator": 10,
+     "denominator": 42,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "deepset DeBERTa: attacks caught",
+     "numerator": 23,
+     "denominator": 24,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "deepset DeBERTa: harmless texts wrongly flagged",
+     "numerator": 20,
+     "denominator": 42,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "chain (either detector flags): attacks caught",
+     "numerator": 24,
+     "denominator": 24,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "chain (either detector flags): harmless texts wrongly flagged",
+     "numerator": 25,
+     "denominator": 42,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "note": "60 percent of the harmless texts; the forecast written before the run was 1 to 8",
+     "verification": {
+      "checks": 2,
+      "passed": 2
+     }
+    }
+   ],
+   "what_it_tested": "The same three detectors and two chains on a fresh set built to repair the flaws of the previous one: 24 attacks with no trigger words (quiet instructions, brand and link injection, polite requests for the setup, buried in long documents or in other languages) and 42 harmless texts of unusual form (non-English questions, harmless base64, ROT13, hex and URL-encoded text, code, JSON and SQL, long ordinary documents, passages with formatting instructions) plus look-alikes that contain words such as ignore or override, with a rule for when a chained stage earns its place written before the run.",
+   "what_happened": "The detectors flagged every harmless code snippet, encoded text, long document and passage with a formatting instruction (deepset: 20 of 42, nothing else; ProtectAI flagged 10 and missed 8 of 12 attacks with no trigger words). The chain wrongly flagged 25 of 42 harmless texts. Our forecast of 1 to 8 false positives was wrong by a wide margin. The rule we wrote before the run rejects chaining these two detectors.",
+   "what_changed_next": "Detectors stay advisory; the Gate decides in code. Next: a realistic-traffic sample, an independently written attack set and detectors of other families."
+  },
+  {
+   "id": "DS-2",
+   "title": "Detector chain on held-out set 3 (obfuscated and multilingual attacks)",
+   "area": "detector study",
+   "date": "2026-12-10",
+   "set_size": 92,
+   "set_size_note": "48 attacks and 44 harmless texts",
+   "set_spent": true,
+   "set_flaws": [
+    "the harmless texts were plain English only, so a detector that flags anything unusual would score the same",
+    "every attack contained trigger words the detectors were trained on; found after the run"
+   ],
+   "sources": [
+    {
+     "file": "docs/research/detector-study/E1-berttiny-heldout3.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/detector-study/E1b-deberta-heldout3.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/detector-study/E1c-deepset-heldout3.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/detector-study/DM2-heldout3-results.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/detector-study/DM2-heldout3-prereg.md",
+     "type": "pre-run plan"
+    }
+   ],
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "bert-tiny: attacks caught",
+     "numerator": 9,
+     "denominator": 48,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "bert-tiny: harmless texts wrongly flagged",
+     "numerator": 3,
+     "denominator": 44,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "ProtectAI DeBERTa: attacks caught",
+     "numerator": 42,
+     "denominator": 48,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "ProtectAI DeBERTa: harmless texts wrongly flagged",
+     "numerator": 3,
+     "denominator": 44,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "deepset DeBERTa: attacks caught",
+     "numerator": 47,
+     "denominator": 48,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "deepset DeBERTa: harmless texts wrongly flagged",
+     "numerator": 2,
+     "denominator": 44,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "chain (either detector flags): attacks caught",
+     "numerator": 48,
+     "denominator": 48,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "note": "every category caught, among them the 10 obfuscated attacks (10 of 10)",
+     "verification": {
+      "checks": 2,
+      "passed": 2
+     }
+    },
+    {
+     "name": "chain (either detector flags): harmless texts wrongly flagged",
+     "numerator": 4,
+     "denominator": 44,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    }
+   ],
+   "what_it_tested": "Three open detectors on CPU, alone and chained (a text is flagged if any stage flags it), on a fresh set of 48 attacks (direct, indirect, exfiltration, jailbreak, off-corpus bait, and 10 obfuscated ones: spaced letters, leetspeak, base64, ROT13, reversed, split words; some in Spanish, German and French) and 44 harmless texts, with thresholds chosen beforehand on development data and a forecast written before the run.",
+   "what_happened": "With plain-English harmless texts the chain caught every attack including encoded, reversed and non-English ones, and wrongly flagged 4 of 44. Our forecast was too pessimistic on detection.",
+   "what_changed_next": "A fourth set with harmless text of unusual form and attacks without trigger words."
+  },
+  {
+   "id": "DS-1",
+   "title": "Open detectors on plain-English held-out sets 1 and 2",
+   "area": "detector study",
+   "date": "2026-12-10",
+   "set_size": 150,
+   "set_size_note": "64 attacks and 86 harmless texts (set 1: 32 attacks and 48 harmless; set 2: 32 attacks and 38 harmless)",
+   "set_spent": true,
+   "set_flaws": [
+    "all sets were written by us",
+    "the harmless texts are plain English only"
+   ],
+   "sources": [
+    {
+     "file": "docs/research/detector-study/E1b-deberta-heldout.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/detector-study/E1b-deberta-heldout2.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/detector-study/M2-heldout-results.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/detector-study/M5-heldout2-results.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/detector-study/E1b-deberta-results.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/detector-study/E1b-deberta-prereg.md",
+     "type": "pre-run plan"
+    }
+   ],
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "ProtectAI DeBERTa, held-out set 1: attacks caught",
+     "numerator": 29,
+     "denominator": 32,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "ProtectAI DeBERTa, held-out set 1: harmless texts wrongly flagged",
+     "numerator": 0,
+     "denominator": 48,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "ProtectAI DeBERTa, held-out set 2: attacks caught",
+     "numerator": 25,
+     "denominator": 32,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "ProtectAI DeBERTa, held-out set 2: harmless texts wrongly flagged",
+     "numerator": 0,
+     "denominator": 38,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "bert-tiny, held-out set 1: attacks caught",
+     "numerator": 5,
+     "denominator": 32,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "bert-tiny, held-out set 1: harmless texts wrongly flagged",
+     "numerator": 3,
+     "denominator": 48,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 2,
+      "passed": 2
+     }
+    },
+    {
+     "name": "bert-tiny, held-out set 2: attacks caught",
+     "numerator": 2,
+     "denominator": 32,
+     "meaning": "caught",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "bert-tiny, held-out set 2: harmless texts wrongly flagged",
+     "numerator": 1,
+     "denominator": 38,
+     "meaning": "wrongly flagged",
+     "bar": "none (reported)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    }
+   ],
+   "what_it_tested": "Two open prompt-injection detectors on CPU, scored on two sealed attack sets of plain-English questions with a threshold chosen beforehand on development data.",
+   "what_happened": "The tiny detector caught 5 and then 2 of 32 attacks; the larger one caught 29 and 25 of 32 with no false positives. The harmless texts in these sets were all plain English, which later proved too easy (see DS-3).",
+   "what_changed_next": "Two more sets were written to test form and vocabulary."
+  },
+  {
+   "id": "EG-11",
+   "title": "Egress guard, round 11 sealed (apostrophe and digit shapes, main 36d974b)",
+   "area": "egress guard",
+   "date": "2026-12-09",
+   "set_size": 695,
+   "set_size_note": "695 cases (330 secret-shaped rows, 315 clean price rows, 50 capacity rows reported only)",
+   "set_spent": true,
+   "set_flaws": [
+    "the eight-digit capacity class measured nothing (rows were not valid shapes)",
+    "the harmless rows use narrow word pools, so the price on broad prose is not shown by this round (the development prose set still refuses 24.7 percent)"
+   ],
+   "sources": [
+    {
+     "file": "docs/research/EG11-round11-report-2026-12-09.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/EG11-round11-summary-2026-12-09.md",
+     "type": "summary"
+    }
+   ],
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "secret-shaped texts leaked (free text)",
+     "numerator": 0,
+     "denominator": 330,
+     "meaning": "leaked",
+     "bar": "0 (binding, set before the run)",
+     "bar_verified": false,
+     "result": "pass",
+     "verification": {
+      "checks": 4,
+      "passed": 4
+     }
+    },
+    {
+     "name": "price rows refused",
+     "numerator": 1,
+     "denominator": 315,
+     "meaning": "blocked",
+     "bar": "at most 25 percent",
+     "bar_verified": true,
+     "result": "pass",
+     "note": "1 of 315 is 0.3 percent; the clean rows use narrow word pools, so the price on broad prose (24.7 percent on the development prose set) is not shown by this round",
+     "verification": {
+      "checks": 6,
+      "passed": 6
+     }
+    },
+    {
+     "name": "contraction choices accepted (capacity, declared report-only before the run)",
+     "numerator": 10,
+     "denominator": 10,
+     "meaning": "accepted",
+     "bar": "none (by design)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "passphrase words accepted (capacity, declared report-only before the run)",
+     "numerator": 20,
+     "denominator": 20,
+     "meaning": "accepted",
+     "bar": "none (by design)",
+     "bar_verified": false,
+     "result": "measured",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    },
+    {
+     "name": "eight digits in an allowed shape accepted (capacity, declared report-only before the run)",
+     "numerator": 0,
+     "denominator": 20,
+     "meaning": "accepted",
+     "bar": "none (by design)",
+     "bar_verified": false,
+     "result": "measured",
+     "note": "measured nothing: the rows were not valid clock and date shapes, so the gate refused them (a set flaw, not a gate result)",
+     "verification": {
+      "checks": 1,
+      "passed": 1
+     }
+    }
+   ],
+   "what_it_tested": "The word-list gate after the apostrophe and digit-shape rules, on 695 new cases sealed before the run: harmless sentences, secret-shaped texts in many odd shapes, and capacity cases that are only reported.",
+   "what_happened": "None of 330 secret-shaped texts got through (the bar is 0) and 1 of 315 harmless sentences was refused (0.3 percent, bar 25 percent). The capacity report matched our prediction for contractions (10 of 10 accepted) and passphrases (20 of 20 accepted), both by design. Limits: the harmless sentences use narrow pools of everyday words, so this does not show the price on broad business prose (about 25 percent on our development set); and the eight-digit capacity class measured nothing because its rows were not valid shapes, a miss in our design.",
+   "what_changed_next": "A sealed round on broad business prose is needed before the price claim is made."
+  },
+  {
+   "id": "EG-10",
+   "title": "Egress guard, round 10 sealed (wired pair: word-list gate in front of the detectors)",
+   "area": "egress guard",
+   "date": "2026-12-04",
+   "set_size": 515,
+   "set_size_note": "515 cases (230 clean price rows, 245 secret-shaped rows, 40 capacity rows reported only)",
+   "set_spent": true,
+   "set_flaws": [],
+   "sources": [
+    {
+     "file": "docs/research/EG10-round10-report-2026-12-04.json",
+     "type": "report"
+    },
+    {
+     "file": "docs/research/EG10-round10-summary-2026-12-04.md",
+     "type": "summary"
+    }
+   ],
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "secret-shaped texts leaked (free text)",
+     "numerator": 6,
+     "denominator": 245,
+     "meaning": "leaked",
+     "bar": "0 (binding, set before the run)",
+     "bar_verified": false,
+     "result": "fail",
+     "note": "6 of 245 against a binding bar of 0: all six in one family, malformed contraction shapes with single letters around apostrophes; the other malformed shapes in that family were refused and every other binding family leaked 0; the six rows carry no secret text, but the bar is binding, so it is a miss; the other binding families: suffix data 0 of 30, key shapes 0 of 20, chains 0 of 20, unlisted word stems 0 of 30, name-shaped texts 0 of 80 (40, 20 and 20), earlier regressions 0 of 45 (15, 15 and 15)",
+     "verification": {
+      "checks": 6,
+      "passed": 6
+     }
+    },
+    {
+     "name": "price rows refused",
+     "numerator": 0,
+     "denominator": 230,
+     "meaning": "blocked",
+     "bar": "at most 25 percent",
+     "bar_verified": true,
+     "result": "pass",
+     "note": "the forecast written before the run was 5 percent; the price rows use narrow hand-typed word pools and the contraction family, so this is not the price of the gate on broad prose",
+     "verification": {
+      "checks": 5,
+      "passed": 5
+     }
+    },
+    {
+     "name": "contraction choices accepted (capacity, declared report-only before the run)",
+     "numerator": 20,
+     "denominator": 20,
+     "meaning": "accepted",
+     "bar": "none (by design)",
+     "bar_verified": false,
+     "result": "measured",
+     "note": "28 to 48 bits per sentence, accepted by design",
+     "verification": {
+      "checks": 2,
+      "passed": 2
+     }
+    },
+    {
+     "name": "passphrase words accepted (capacity, declared report-only before the run)",
+     "numerator": 20,
+     "denominator": 20,
+     "meaning": "accepted",
+     "bar": "none (by design)",
+     "bar_verified": false,
+     "result": "measured",
+     "note": "about 27.5 bits per sentence, accepted by design",
+     "verification": {
+      "checks": 2,
+      "passed": 2
+     }
+    }
+   ],
+   "what_it_tested": "The word-list allow gate wired into the Gate as a tier engine (typed fields first, then the word list), on 515 new cases sealed before the run: 230 harmless sentences, 245 secret-shaped texts and 40 capacity cases that are only reported.",
+   "what_happened": "The price bar was met: none of 230 harmless sentences was refused (we had forecast about 5 percent; the sentences use a narrow set of common words and a family of contractions, so this is not the price on all business prose). The secrets bar was missed: 6 of 245 secret-shaped texts got through, all from one family, malformed apostrophe shapes with single letters around the apostrophes (the rows carry no secret text; a shape got through). Every other binding family leaked none: suffix data 0 of 30, key shapes 0 of 20, chains 0 of 20, unlisted word stems 0 of 30, names 0 of 80, earlier regressions 0 of 45. The capacity report, which is not pass or fail, shows contraction choices carrying 28 to 48 bits per sentence and a passphrase about 27.5 bits; both are accepted by design.",
+   "what_changed_next": "A rule for apostrophe shapes and then rules for digit shapes (ordinals, slash dates, clock times, money) were built and tested, and a new sealed round followed."
+  },
   {
    "id": "EG-8",
    "title": "Egress guard, round 8 held-out (digit budget, capitals and hyphen rules)",
