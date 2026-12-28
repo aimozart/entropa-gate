@@ -36,6 +36,7 @@ ins "$p" && bad "installed under a prefix with a newline, which the install reco
 [ -z "$(find "$W/nl" -type f)" ] && ok "nothing was written" || bad "files were written"
 echo "== upgrade then rollback under a prefix holding pattern characters"
 P2="$W/pkg2"; cp -r "$P" "$P2"; echo 2.0 > "$P2/VERSION"
+for f in entropa-gate entropa-release; do echo "# 2.0" >> "$P2/$f"; done
 p="$W/y[/.local"; mkdir -p "$W/y["
 ins "$p" || bad "setup"
 sh "$P2/upgrade.sh" --pubkey ab --prefix "$p" >/dev/null 2>&1 || bad "setup: upgrade failed"
