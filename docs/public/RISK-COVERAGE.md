@@ -3,9 +3,9 @@
 One table: each risk, the control on the main branch, the tests that attack it and what was measured. Nothing here says the
 project meets a standard; rows are **mapped to** the lists below and **tested against** the named tests and runs.
 
-- OWASP Top 10 for LLM Applications (LLM01:2026 to LLM10:2026), as numbered on the OWASP page read 2026-12-28; the edition is not marked final there.
-- OWASP Top 10 for Agentic Applications 2026 (ASI01 to ASI10).
-- MITRE ATLAS technique IDs, data release 2026.12; two of them moved in the changelog entry 2026.10.
+The lists are the OWASP Top 10 for LLM Applications (LLM01:2026 to LLM10:2026, as numbered on the OWASP page read
+2026-12-28; the edition is not marked final there), the OWASP Top 10 for Agentic Applications 2026 (ASI01 to ASI10) and
+MITRE ATLAS technique IDs from data release 2026.12 (two of them moved in the changelog entry 2026.10).
 
 The mapping of a row to an ID is our own reading. A measured number comes from the code of the day of that run and was **not**
 measured again on later code. Read the run's entry, with its listed flaws, before relying on it. No row is a complete control.
