@@ -5,7 +5,7 @@ set -u
 cd "$(dirname "$0")/../.."
 GATE="${DRILL_GATE:-${CARGO_TARGET_DIR:-target}/release/entropa-gate}"
 W="${DRILL_WORK:-$(mktemp -d)}"
-B=scripts/node-backup.sh
+B="${DRILL_BACKUP:-scripts/node-backup.sh}"
 fail=0
 ok()  { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
@@ -39,16 +39,20 @@ o=$(bk restore "$W/b1.tar" "$W/r4" --sha256 "$H" --anchor "$W/newer.anchor"); [ 
 ls -A "$TMPDIR" | grep -q . && bad "the script left files in its temporary directory" || ok "no temporary files left"
 
 echo "== an interrupted backup or restore leaves no copy of the key"
-for sig in INT TERM HUP; do
-  # a stand-in for the program that signals the script while the staged copy exists
-  printf '#!/bin/sh\nkill -%s "$PPID"\n' "$sig" > "$W/gate-$sig"; chmod 700 "$W/gate-$sig"
-  o=$(GATE="$W/gate-$sig" sh "$B" backup "$N" "$W/i-$sig.tar" 2>&1); r=$?
-  left=$(find "$TMPDIR" -name platinum.key | wc -l)
-  [ $r -ne 0 ] && [ "$left" = 0 ] && [ ! -e "$W/i-$sig.tar" ] && ok "backup stopped by $sig leaves no copy" || bad "backup stopped by $sig: exit $r, $left key copies left"
-  mkdir -p "$W/int-$sig"
-  o=$(GATE="$W/gate-$sig" sh "$B" restore "$W/b1.tar" "$W/int-$sig/r" --sha256 "$H" 2>&1); r=$?
-  left=$(find "$W/int-$sig" -name platinum.key | wc -l)
-  [ $r -ne 0 ] && [ "$left" = 0 ] && [ ! -e "$W/int-$sig/r" ] && ok "restore stopped by $sig leaves no copy" || bad "restore stopped by $sig: exit $r, $left key copies left"
+# /bin/sh and bash differ in what runs when a signal ends a script, so both are tried
+for shell in /bin/sh "$(command -v bash)"; do
+  for sig in INT TERM HUP; do
+    t="$(basename "$shell")-$sig"; d="$W/int-$t"; mkdir -p "$d/tmp"
+    # a stand-in for the program: it notes how many staged key copies exist, then signals the script
+    printf '#!/bin/sh\nfind "%s" -name platinum.key | wc -l > "%s/seen"\nkill -%s "$PPID"\n' "$d" "$d" "$sig" > "$d/gate"; chmod 700 "$d/gate"
+    for what in backup restore; do
+      : > "$d/seen"
+      if [ $what = backup ]; then o=$(TMPDIR="$d/tmp" GATE="$d/gate" "$shell" "$B" backup "$N" "$d/a.tar" 2>&1); r=$?; made="$d/a.tar"
+      else o=$(GATE="$d/gate" "$shell" "$B" restore "$W/b1.tar" "$d/r" --sha256 "$H" 2>&1); r=$?; made="$d/r"; fi
+      seen=$(cat "$d/seen"); left=$(find "$d" -name platinum.key | wc -l)
+      [ "${seen:-0}" -ge 1 ] && [ $r -ne 0 ] && [ "$left" = 0 ] && [ ! -e "$made" ] && ok "$what under $(basename "$shell") stopped by $sig leaves no copy" || bad "$what under $(basename "$shell") stopped by $sig: seen ${seen:-0}, exit $r, $left key copies left"
+    done
+  done
 done
 
 echo "== clock jumps"

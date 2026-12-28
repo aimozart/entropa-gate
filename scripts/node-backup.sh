@@ -20,6 +20,8 @@ while [ $# -gt 0 ]; do
 done
 stage=""
 trap '[ -z "$stage" ] || rm -rf "$stage"' EXIT
+# a signal must end in that cleanup too: some shells do not run the EXIT trap when a signal kills them
+trap 'exit 1' INT TERM HUP
 case "$cmd" in
   backup)
     [ -d "$a/ledger" ] || die "not a node directory: $a"
