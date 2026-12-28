@@ -13,6 +13,8 @@ const PLAIN: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
 </svg>
 "##;
 
+// Unix only: loads the node key
+#[cfg(unix)]
 #[test]
 fn ls1_an_svg_logo_with_script_or_an_event_handler_is_refused() {
     let t = tempfile::tempdir().unwrap();
