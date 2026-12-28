@@ -807,6 +807,8 @@ fn k17_a_duplicated_or_unknown_key_in_a_checkpoint_line_is_a_format_error_for_ch
     }
 }
 
+// Unix only: loads the node key
+#[cfg(unix)]
 #[test]
 fn k18_a_signed_anchor_whose_signed_fields_were_altered_is_refused_with_exit_3() {
     let root =
