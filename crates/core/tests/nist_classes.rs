@@ -7,8 +7,8 @@
 #![allow(deprecated)]
 
 use ml_dsa::{
-    EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa65,
-    Signature, VerifyingKey, B32,
+    EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, ExpandedSigningKeyBytes, Keypair,
+    MlDsa65, Signature, SigningKey, VerifyingKey, B32,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -202,4 +202,56 @@ fn nc4_every_case_of_the_full_files() {
     println!("sigGen: {} cases {gen:?}", gen.values().sum::<usize>());
     assert_eq!(ver.values().sum::<usize>(), 45);
     assert_eq!(gen.values().sum::<usize>(), 75);
+}
+
+/// Key generation: the seed expands to NIST's public and expanded secret key. Returns how many cases were checked.
+fn check_key_gen(file: &Value) -> usize {
+    let mut n = 0;
+    for g in file["testGroups"].as_array().unwrap() {
+        if g["parameterSet"] != "ML-DSA-65" {
+            continue;
+        }
+        for c in g["tests"].as_array().unwrap() {
+            let seed = B32::try_from(&bytes(c, "seed")[..]).unwrap();
+            let sk = SigningKey::<MlDsa65>::from_seed(&seed);
+            assert_eq!(
+                hex::encode(sk.verifying_key().encode()),
+                c["pk"].as_str().unwrap().to_lowercase(),
+                "keyGen tcId {}",
+                c["tcId"]
+            );
+            assert_eq!(
+                hex::encode(sk.expanded_key().to_expanded()),
+                c["sk"].as_str().unwrap().to_lowercase(),
+                "keyGen tcId {}",
+                c["tcId"]
+            );
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The same classes as `nist_kat.rs`, from NIST's later release of the sample vectors.
+#[test]
+fn nc5_key_generation_and_deterministic_signing_of_the_later_release() {
+    let file: Value =
+        serde_json::from_str(include_str!("vectors/ml_dsa_65_acvp_v1_1_0_44.json")).unwrap();
+    assert_eq!(check_key_gen(&file["keyGen"]), 12);
+    assert_eq!(
+        check_sig_gen(&file["sigGen"]),
+        BTreeMap::from([
+            ((Class::ExternalPure, true), 8),
+            ((Class::Internal, true), 8)
+        ])
+    );
+}
+
+#[test]
+#[ignore = "needs NIST's full files: set ENTROPA_ACVP_DIR"]
+fn nc6_every_key_generation_case_of_the_full_file() {
+    let dir =
+        std::path::PathBuf::from(std::env::var_os("ENTROPA_ACVP_DIR").expect("the directory"));
+    let text = std::fs::read(dir.join("ML-DSA-keyGen-FIPS204.json")).unwrap();
+    assert_eq!(check_key_gen(&serde_json::from_slice(&text).unwrap()), 25);
 }
