@@ -65,6 +65,8 @@ pub enum WitnessError {
     Store(String),
     /// The signer failed.
     Sign(String),
+    /// The checkpoint version or the ledger is not one this witness accepts for the log.
+    LedgerNotAccepted,
 }
 
 /// A log the witness is configured to watch.
@@ -254,6 +256,12 @@ impl std::fmt::Display for WitnessError {
                 write!(f, "no stored state and the first checkpoint is not allowed")
             }
             WitnessError::Rollback => write!(f, "checkpoint is older than the stored one"),
+            WitnessError::LedgerNotAccepted => {
+                write!(
+                    f,
+                    "this checkpoint version or ledger is not accepted for the log"
+                )
+            }
             WitnessError::Equivocation => write!(f, "same size with a different root"),
             WitnessError::BadConsistency => {
                 write!(f, "consistency proof does not connect the checkpoints")

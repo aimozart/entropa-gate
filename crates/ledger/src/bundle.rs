@@ -779,6 +779,14 @@ pub(crate) fn verify_counting(
         };
         let st = entropa_witness::verify_statement(line, &key)
             .map_err(|_| verify_err("witness statement"))?;
+        // a statement that names a ledger is for that ledger only; one that names none (v1 and v2 history) matches on size and root
+        if st.ledger.as_ref().is_some_and(|l| {
+            ledger
+                .as_ref()
+                .is_none_or(|(id, role)| l.ledger_id != hex::encode(id) || l.role != *role)
+        }) {
+            return Err(verify_err("witness statement names another ledger"));
+        }
         if !cps
             .iter()
             .any(|c| c.size as u64 == st.fields.size && hex::encode(c.root) == st.fields.root)

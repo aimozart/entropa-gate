@@ -6,7 +6,7 @@
 //! key instead of a key file) and `WITNESS_S3_BUCKET` (+ optional `WITNESS_S3_PREFIX`, `AWS_REGION`) for S3-backed state.
 //! `WITNESS_REQUIRE_TIME=1` refuses to start with a state store that keeps no checkpoint times.
 use entropa_core::Probe;
-use entropa_witnessd::{app, FileStateStore, WitnessConfig};
+use entropa_witnessd::{app_with_ledgers, FileStateStore, WitnessConfig};
 use serde_json::Value;
 use std::path::Path;
 
@@ -84,6 +84,27 @@ fn main() {
     };
     let v: Value =
         serde_json::from_str(&logs_json).unwrap_or_else(|_| die("WITNESS_LOGS is not JSON"));
+    // the v3 ledgers a log key may show: `"v3_ledgers": ["<64 hex>", ..]` beside its pubkey_hex
+    let v3_ledgers: Vec<(String, Vec<String>)> = v
+        .as_array()
+        .unwrap_or_else(|| die("WITNESS_LOGS must be an array"))
+        .iter()
+        .filter_map(|l| {
+            let list = l.get("v3_ledgers")?;
+            let ids = list
+                .as_array()
+                .and_then(|a| {
+                    a.iter()
+                        .map(|x| x.as_str().map(str::to_string))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .unwrap_or_else(|| die("v3_ledgers must be an array of ledger ids"));
+            let pubkey = l["pubkey_hex"]
+                .as_str()
+                .unwrap_or_else(|| die("a log needs pubkey_hex"));
+            Some((pubkey.to_string(), ids))
+        })
+        .collect();
     let logs = v
         .as_array()
         .unwrap_or_else(|| die("WITNESS_LOGS must be an array"))
@@ -120,19 +141,22 @@ fn main() {
                 .filter(|e| !e.is_empty()),
         })
         .unwrap_or_else(|e| die(&e));
-        app(WitnessConfig { logs }, store, signer).unwrap_or_else(|e| die(&e))
+        app_with_ledgers(WitnessConfig { logs }, v3_ledgers, store, signer)
+            .unwrap_or_else(|e| die(&e))
     } else {
         let dir =
             std::env::var("WITNESS_STATE_DIR").unwrap_or_else(|_| "/data/witness".to_string());
         let store = FileStateStore::open(Path::new(&dir)).unwrap_or_else(|e| die(&e));
-        app(WitnessConfig { logs }, store, signer).unwrap_or_else(|e| die(&e))
+        app_with_ledgers(WitnessConfig { logs }, v3_ledgers, store, signer)
+            .unwrap_or_else(|e| die(&e))
     };
     #[cfg(not(feature = "aws"))]
     let router = {
         let dir =
             std::env::var("WITNESS_STATE_DIR").unwrap_or_else(|_| "/data/witness".to_string());
         let store = FileStateStore::open(Path::new(&dir)).unwrap_or_else(|e| die(&e));
-        app(WitnessConfig { logs }, store, signer).unwrap_or_else(|e| die(&e))
+        app_with_ledgers(WitnessConfig { logs }, v3_ledgers, store, signer)
+            .unwrap_or_else(|e| die(&e))
     };
     let port = std::env::var("PORT")
         .ok()
