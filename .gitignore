@@ -1,4 +1,7 @@
 # build output and local state
+# generated bills of materials are not tracked, apart from the dated evidence
+*.cdx.json
+!docs/evidence/e1/*.cdx.json
 /target/
 **/target/
 node_modules/
