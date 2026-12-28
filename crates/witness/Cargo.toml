@@ -5,7 +5,13 @@ edition.workspace = true
 authors.workspace = true
 license = "Apache-2.0"
 publish = false
-description = "Checkpoint witness core (docs/ARCHITECTURE-WITNESS.md)."
+description = "Checkpoint witness core: checks that a log's signed checkpoint extends the last one accepted, then signs a statement."
+repository = "https://github.com/aimozart/entropa-gate"
+documentation = "https://docs.rs/entropa-witness"
+readme = "README.md"
+keywords = ["witness", "transparency-log", "merkle", "ml-dsa"]
+categories = ["cryptography"]
+include = ["/src/**", "/README.md", "/LICENSE", "/Cargo.toml"]
 
 [dependencies]
 entropa-core = { path = "../core", version = "0.2.0", default-features = false }

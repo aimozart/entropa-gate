@@ -6,6 +6,11 @@
 //! gate. The ledger records approvals; it is never the authority for hard-rule actions until
 //! The owner holds a key.
 
+// compiles and runs the README example as a doctest (it signs, so only with `signing`)
+#[cfg(all(doctest, feature = "signing"))]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 use std::collections::BTreeMap;
 
 mod codec;

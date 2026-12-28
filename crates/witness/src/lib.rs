@@ -5,6 +5,11 @@
 //! statement, stores the new state with compare-and-swap, and only then returns the statement. No
 //! cloud types and no I/O live here: state comes from a [`StateStore`], time from the caller.
 
+// compiles and runs the README example as a doctest
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 use entropa_core::anchor::AnyCheckpoint;
 use entropa_core::transparency_log::Checkpoint;
 
