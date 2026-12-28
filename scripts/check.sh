@@ -29,6 +29,7 @@ scripts/tests/no-urandom.sh
 scripts/tests/no-unsafe-outside-winsec.sh
 scripts/tests/winsec-publishable.sh
 scripts/tests/crates-publishable.sh
+scripts/tests/crates-batch2-ready.sh
 scripts/tests/ci-platforms.sh
 scripts/tests/keys-unix-tests.sh
 scripts/tests/no-faults-in-release.sh
