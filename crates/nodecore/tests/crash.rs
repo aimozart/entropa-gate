@@ -203,6 +203,7 @@ fn after_crash(tag: &str, d: &Path, acked: &[u64]) {
                 let covered = match entropa_ledger::LedgerStore::any_checkpoints(&store).last() {
                     Some(entropa_core::anchor::AnyCheckpoint::V1(c)) => c.size,
                     Some(entropa_core::anchor::AnyCheckpoint::V2(c)) => c.size,
+                    Some(entropa_core::anchor::AnyCheckpoint::V3(c)) => c.size,
                     None => 0,
                 };
                 drop(store);
