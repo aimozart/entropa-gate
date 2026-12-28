@@ -54,13 +54,28 @@ fn healthy(port: u16) -> bool {
 
 /// Start `serve` with extra settings on a free loopback port (BIND=127.0.0.1 unless `bind` says otherwise).
 fn start(tag: &str, env: &[(&str, &str)], bind: Option<&str>) -> (Server, u16) {
+    start_on(tag, env, bind, free_port)
+}
+
+/// A port that nothing listens on at this moment (another server may take it before ours does).
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// `start`, with the ports to try taken from `next_port`.
+fn start_on(
+    tag: &str,
+    env: &[(&str, &str)],
+    bind: Option<&str>,
+    mut next_port: impl FnMut() -> u16,
+) -> (Server, u16) {
     let d = node(tag);
     for _ in 0..10 {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = next_port();
         let mut c = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"));
         c.args(["serve", d.to_str().unwrap()])
             .env("PORT", port.to_string())
@@ -104,6 +119,21 @@ fn closed_within(s: &mut TcpStream, within: Duration) -> bool {
             Err(_) => return true,
         }
     }
+}
+
+#[test]
+fn l0_another_server_on_the_port_is_not_taken_for_ours() {
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = other.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in other.incoming().flatten() {
+            let _ = s.read(&mut [0u8; 512]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let mut first = Some(taken);
+    let (_srv, port) = start_on("l0", &[], None, || first.take().unwrap_or_else(free_port));
+    assert_ne!(port, taken, "another server's answer was taken for ours");
 }
 
 #[test]
