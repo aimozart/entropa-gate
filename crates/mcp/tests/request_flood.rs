@@ -151,3 +151,49 @@ fn rf4_every_oversize_line_is_answered_under_its_own_id() {
     });
     assert!(all, "{} of {OVERSIZE} answered", ids.len());
 }
+
+/// A cancelled request gets no answer, so its place has to come back with the cancellation.
+#[test]
+fn rf5_cancelled_requests_do_not_hold_up_the_ones_behind_them() {
+    const PAIRS: usize = 200;
+    let mut lines = Vec::new();
+    for id in 1..=PAIRS {
+        lines.push(format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#
+        ));
+        lines.push(format!(
+            r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{id}}}}}"#
+        ));
+    }
+    lines.push(r#"{"jsonrpc":"2.0","id":"last","method":"tools/list"}"#.to_string());
+    let start = Instant::now();
+    assert!(
+        answers_to(lines, |a| a["id"] == "last"),
+        "the request behind them was not answered"
+    );
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(5), "answered after {took:?}");
+}
+
+/// The places taken under a repeated id come back with the one answer the library sends for it.
+#[test]
+fn rf6_repeated_ids_do_not_leave_the_server_slow() {
+    const NEXT: usize = 100;
+    let mut lines = vec![r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#.to_string(); 40];
+    for n in 0..NEXT {
+        lines.push(format!(
+            r#"{{"jsonrpc":"2.0","id":"n{n}","method":"tools/list"}}"#
+        ));
+    }
+    let mut left = NEXT;
+    let start = Instant::now();
+    assert!(
+        answers_to(lines, |a| {
+            left -= usize::from(a["id"].as_str().is_some_and(|i| i.starts_with('n')));
+            left == 0
+        }),
+        "{left} of {NEXT} not answered"
+    );
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(8), "answered after {took:?}");
+}
