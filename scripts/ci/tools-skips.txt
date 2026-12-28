@@ -1,0 +1,18 @@
+# Tests of tools/ and scripts/tests that are skipped in CI (.github/workflows/ci.yml, job tools-tests). One per line:
+# TEST<TAB>REASON, both as the run prints them. tools/ci/run_tests.py fails on a skip that is not here, on another reason,
+# and on a listed test that ran. scripts/private-checks.sh runs the ones whose inputs are not in this tree.
+tools.controls.tests.test_gitleaks_ignore.GitleaksIgnoreTests.test_a_full_history_scan_of_this_repository_is_clean	gitleaks is not installed
+tools.controls.tests.test_gitleaks_ignore.GitleaksIgnoreTests.test_the_ignore_file_has_exactly_the_one_fingerprint_and_a_reason	gitleaks is not installed
+tools.controls.tests.test_gitleaks_ignore.GitleaksIgnoreTests.test_the_ignore_is_narrow_the_same_path_and_rule_in_another_commit_is_still_found	gitleaks is not installed
+tools.controls.tests.test_gitleaks_ignore.GitleaksIgnoreTests.test_the_toml_allowlist_was_not_widened	gitleaks is not installed
+tools.controls.tests.test_r1_citations.RegisterQuotesInSealedCorpus.test_each_register_quote_is_inside_its_cited_clause	the sealed store is not on this machine
+tools.controls.tests.test_r1_freeze.FreezeTests.test_no_retrieval_code_existed_at_the_freeze_commit	the plan and the history of the freeze are not in this tree
+tools.controls.tests.test_r1_freeze.FreezeTests.test_the_freeze_commit_exists	the plan and the history of the freeze are not in this tree
+tools.controls.tests.test_r1_freeze.FreezeTests.test_the_frozen_files_are_unchanged_since_the_freeze_commit	the plan and the history of the freeze are not in this tree
+tools.controls.tests.test_r1_freeze.FreezeTests.test_the_plan_records_the_freeze_commit	the plan and the history of the freeze are not in this tree
+tools.controls.tests.test_r1_no_licensed_text_in_git.NoLicensedTextInGit.test_no_licensed_window_appears_in_any_tracked_file	the sealed store is not on this machine
+tools.controls.tests.test_r1_no_licensed_text_in_git.NoLicensedTextInGit.test_the_detector_bites_a_planted_copy_is_found	the sealed store is not on this machine
+tools.controls.tests.test_register.LiveQuoteTests.test_a_one_word_change_to_a_real_quote_is_caught	source documents of the register are not on this machine
+tools.controls.tests.test_register.LiveQuoteTests.test_every_quote_is_machine_verified_against_its_source	source documents of the register are not on this machine
+tools.controls.tests.test_register.VerifyTests.test_pdf_source_goes_through_pdftotext	ps2pdf is not available to build a test PDF
+tools.controls.tests.test_report.RealEvidenceTests.test_the_measured_statuses	the real E1 evidence and scratch node are not here
