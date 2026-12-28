@@ -596,3 +596,74 @@ fn pi1_the_same_pack_installed_at_the_same_moment_is_never_a_conflict() {
         assert_eq!(fresh, 1, "round {round}");
     }
 }
+
+/// What `list` shows for a node: every entry with its result.
+fn listed(data: &Path) -> Vec<(String, &'static str)> {
+    list(data, &pubkey())
+        .into_iter()
+        .map(|(_, version, r)| (version, code(r)))
+        .collect()
+}
+
+/// An install that lost the race removes its own working directory: the node shows the installed pack and nothing else.
+#[test]
+fn pi2_a_lost_race_leaves_no_unfinished_install() {
+    let t = tempfile::tempdir().unwrap();
+    let src = good(&t.path().join("src"));
+    for round in 0..20 {
+        let data = t.path().join(format!("node{round}"));
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    start.wait();
+                    install(&src, &pubkey(), &data).unwrap();
+                });
+            }
+        });
+        assert_eq!(listed(&data), [("1.0.0".into(), "ok")], "round {round}");
+    }
+}
+
+/// Two different packs under one name and version: one is installed, the other is a conflict, also when both start at once.
+#[test]
+fn pi3_another_pack_of_the_same_version_at_the_same_moment_is_still_a_conflict() {
+    let t = tempfile::tempdir().unwrap();
+    let a = good(&t.path().join("a"));
+    let b = with(&t.path().join("b"), |v| {
+        v["matrix"]["set_sha256"] = json!("cc".repeat(32));
+    });
+    for round in 0..20 {
+        let data = t.path().join(format!("node{round}"));
+        let start = std::sync::Barrier::new(8);
+        let results: Vec<_> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|i| {
+                    let src = if i % 2 == 0 { &a } else { &b };
+                    let (start, data) = (&start, &data);
+                    s.spawn(move || {
+                        start.wait();
+                        (i % 2, install(src, &pubkey(), data))
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let winners: Vec<usize> = results
+            .iter()
+            .filter(|(_, r)| matches!(r, Ok((_, true))))
+            .map(|(which, _)| *which)
+            .collect();
+        assert_eq!(winners.len(), 1, "round {round}");
+        for (which, r) in &results {
+            match r {
+                Ok(_) => assert_eq!(*which, winners[0], "round {round}: another pack accepted"),
+                Err(e) => {
+                    assert_ne!(*which, winners[0], "round {round}: {e:?}");
+                    assert_eq!(*e, PackError::VersionConflict, "round {round}");
+                }
+            }
+        }
+        assert_eq!(listed(&data), [("1.0.0".into(), "ok")], "round {round}");
+    }
+}
