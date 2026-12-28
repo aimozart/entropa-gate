@@ -4,7 +4,7 @@
 //! `docs/ARCHITECTURE-APPROVALS.md`: data-minimal events (request, approve, deny, consume) signed
 //! with ML-DSA-65, an actor directory, a deterministic replay with the validity rules, and a pure
 //! gate. The ledger records approvals; it is never the authority for hard-rule actions until
-//! The owner holds a key.
+//! an approver key is held by the operator.
 
 // compiles and runs the README example as a doctest (it signs, so only with `signing`)
 #[cfg(all(doctest, feature = "signing"))]
@@ -22,8 +22,7 @@ pub use codec::{
 };
 pub use replay::{check, replay, MAX_SKEW_SECS};
 
-/// The marker the S3b stubs answered with. Kept so the S3b test helpers still compile; the
-/// finished crate never produces it.
+/// A marker no code path returns. Kept so that existing test helpers still compile.
 pub const NOT_IMPLEMENTED: &str = "not yet implemented";
 
 /// What kind of action needs a human decision (fixed vocabulary, doc section 3).
@@ -284,7 +283,7 @@ pub struct SignedEvent {
 /// Errors from encoding, decoding and signing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalError {
-    /// Never produced by the finished crate (kept for the S3b test helpers).
+    /// Never produced by the crate (kept for test helpers).
     NotImplemented,
     /// The event or payload is malformed; `0` names the field, never the value.
     Invalid(String),
