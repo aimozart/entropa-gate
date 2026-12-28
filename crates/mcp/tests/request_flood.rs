@@ -197,3 +197,61 @@ fn rf6_repeated_ids_do_not_leave_the_server_slow() {
     let took = start.elapsed();
     assert!(took < Duration::from_secs(8), "answered after {took:?}");
 }
+
+/// Cancelling is not a way to get requests in faster than the server is done with them.
+#[test]
+fn rf7_a_flood_of_cancelled_requests_does_not_grow_the_memory() {
+    const PAIRS: usize = 8_000;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_entropa-mcp"))
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        writeln!(input, "{INIT}").unwrap();
+        writeln!(
+            input,
+            r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+        )
+        .unwrap();
+        for id in 1..=PAIRS {
+            writeln!(
+                input,
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#
+            )
+            .unwrap();
+            writeln!(
+                input,
+                r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{id}}}}}"#
+            )
+            .unwrap();
+        }
+        writeln!(
+            input,
+            r#"{{"jsonrpc":"2.0","id":"last","method":"tools/list"}}"#
+        )
+        .unwrap();
+        input
+    });
+    let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(out.any(|l| l.is_ok_and(|l| l.contains(r#""id":"last""#))));
+    });
+    let answered = rx.recv_timeout(Duration::from_secs(120));
+    let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(writer.join());
+    assert_eq!(answered, Ok(true), "the last request was not answered");
+    let peak: u64 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|v| v.trim().strip_suffix("kB"))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap();
+    assert!(peak < PEAK_KB, "peak memory {peak} kB");
+}
