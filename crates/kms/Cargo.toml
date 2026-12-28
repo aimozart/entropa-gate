@@ -12,7 +12,7 @@ documentation = "https://docs.rs/entropa-kms"
 rust-version = "1.99"
 keywords = ["kms", "aws", "ml-dsa", "post-quantum", "signing"]
 categories = ["cryptography"]
-include = ["src/**", "tests/**", "README.md", "LICENSE-MIT", "Cargo.toml"]
+include = ["src/**", "tests/**", "README.md", "LICENSE", "Cargo.toml"]
 
 [dependencies]
 entropa-core = { path = "../core", version = "0.2.0" }
