@@ -1,6 +1,6 @@
 # Verifying a ledger yourself
 
-Three steps. They need no network and no account. The commands below were run on a local build; **no public release exists yet**, so a published program, a signed manifest and a key fingerprint are placeholders until the project publishes them. [evidence: stage record, not published]
+Three steps. They need no network and no account. The commands below were run on a local build; **no signed release exists yet**, so a published program, a signed manifest and a key fingerprint are placeholders until the project publishes them. An early node build (0.2.0, 2026-11-18, node and witness, with checksums) is on GitHub; it is not signed with a release key and does not contain the verify program described here. [evidence: stage record, not published]
 
 ## What you need
 

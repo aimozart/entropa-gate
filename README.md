@@ -21,6 +21,8 @@ A post-quantum signed Merkle transparency log for the decisions of AI agents and
 
 ## What is measured, and where it fails (summary; the full tables are in `docs/public/RESULTS.md`)
 - **Egress guard, sealed rounds 5 and 6: FAILED.** The product's guard is the pipeline sealed in round 5: 293 of 1,113 secret-bearing requests leaked. Round 6 measured a variant with a context detector (pipeline v2): 468 of 1,042 leaked (44.9 percent), against our forecast of 2 to 10 percent; that variant exists as evaluation code and the product does not call it. The guard is a heuristic with known misses and must not be used as a complete secret filter.
+- **Egress guard, later rounds:** round 12, on the default engine, did not block 132 of 278 secrets (the bar was 0). Rounds 10 and 11 measured an optional word-list gate that is off by default: 6 of 245 and 0 of 330 leaked.
+- **Retrieval, later safety round:** a planted instruction was followed in 15 of 150 cases (the bar was at most 1).
 - **Retrieval, sealed round 3:** one of 24 planted-instruction cases was obeyed (the bar was none); description-only questions were answered correctly in 7 of 39.
 - **"Try the gate" HTTP service, sealed round:** 442 of 448 scenarios passed; five of the six failures were flaws in the test set and one is a real minor gap (a request without a `Host` header is answered).
 - Tokens and tiers: 2,090 attack scenarios in 13 classes; one real hole was found: a child token presented without its parent was accepted. It is fixed in commit 20b9298 (a token that names a parent is now refused without it, reason `parent_missing`) and tested against a development replica of the class (38 of 38 refused); the sealed re-run is pending.
@@ -36,7 +38,7 @@ Short quotations of PCI DSS v4.0.1 requirement text identify the requirements ma
 Contributions are not open yet; see `CONTRIBUTING.md`. To report a security problem privately, use the contact form at https://entropa.space/contact; see `SECURITY.md`.
 
 ## Credits
-Built with AI engineering co-authors **Mr. Spock**, **Mr. Scotty** and **Mr. Sulu**, who wrote, checked and tested this code alongside the maintainer. Their work is credited in the commit trailers.
+Built with AI engineering co-authors **Mr. Spock**, **Mr. Scotty**, **Mr. Sulu** and **Uhura**, who wrote, checked and tested this code alongside the maintainer. Their work is credited in the commit trailers.
 
 ## Licence
 **Apache-2.0** for the code and **CC-BY-4.0** for the documentation: a full giveaway. Use it, change it, sell it; keep the copyright notice; provided as is, no warranty, use at your own risk (Apache-2.0 sections 7 and 8). `entropa-core` and `entropa-node` were published earlier under MIT and stay MIT (`LICENSE-MIT`). The name "Entropa" is not licensed: forks must rename. Contributions (DCO sign-off, no CLA) open after the first full release; forks are welcome now (see `CONTRIBUTING.md`). The project is paid for by custom work: setup, architecture review, attack tests and training (https://entropa.space/contact).
