@@ -4,7 +4,7 @@
 #[cfg(unix)]
 use entropa_platinum::{init, load_probe_for, Ledger};
 #[cfg(unix)]
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::net::TcpStream;
 #[cfg(unix)]
@@ -133,35 +133,34 @@ const REQ: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_pass
 #[cfg(unix)]
 fn k4_a_running_server_keeps_the_key_it_loaded_at_start() {
     let d = node("k4");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
+        .args(["serve", d.to_str().unwrap()])
+        // port 0: the server gets a free port by binding it, so no other test can have it
+        .env("PORT", "0")
+        .env("BIND", "127.0.0.1")
+        .env_remove("ENTROPA_GCP_KMS_KEY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let srv = Server(child);
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    // read on, so that the server is never stopped by a full or closed pipe
+    std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+    let port: u16 = line
+        .trim()
+        .strip_prefix("listening on 127.0.0.1:")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("server did not start: {line}"));
     let mut started = None;
-    for _ in 0..10 {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let child = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
-            .args(["serve", d.to_str().unwrap()])
-            .env("PORT", port.to_string())
-            .env("BIND", "127.0.0.1")
-            .env_remove("ENTROPA_GCP_KMS_KEY")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let srv = Server(child);
-        let mut up = None;
-        for _ in 0..100 {
-            if let Some((200, key)) = http(port, "GET", "/v1/pubkey", "") {
-                up = Some(key);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if let Some(key) = up {
+    for _ in 0..100 {
+        if let Some((200, key)) = http(port, "GET", "/v1/pubkey", "") {
             started = Some((srv, port, key));
             break;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
     let (_srv, port, key) = started.expect("server did not start");
     // the key file goes away after start: the server keeps signing with the key it loaded

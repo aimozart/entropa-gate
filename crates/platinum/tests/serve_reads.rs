@@ -8,7 +8,7 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use entropa_platinum::serve::{router_with_read_pause, ReadPause};
 use entropa_platinum::{init, shared_signer_for, Ledger};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -266,14 +266,10 @@ fn start_with(tag: &str, value: &std::ffi::OsStr) -> Result<Server, String> {
         .unwrap()
         .success();
     assert!(ok);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let child = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
         .args(["serve", d.to_str().unwrap()])
-        .env("PORT", port.to_string())
+        // port 0: the server gets a free port by binding it, so no other test can have it
+        .env("PORT", "0")
         .env("BIND", "127.0.0.1")
         .env_remove("ENTROPA_GCP_KMS_KEY")
         .env_remove("PLATINUM_LEASE_BUCKET")
@@ -282,18 +278,22 @@ fn start_with(tag: &str, value: &std::ffi::OsStr) -> Result<Server, String> {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
     let mut srv = Server(child);
+    let mut first = String::new();
+    stderr.read_line(&mut first).unwrap();
+    let Some(port) = first
+        .trim()
+        .strip_prefix("listening on 127.0.0.1:")
+        .and_then(|p| p.parse::<u16>().ok())
+    else {
+        stderr.read_to_string(&mut first).unwrap();
+        let _ = srv.0.wait();
+        return Err(first);
+    };
+    // read on, so that the server is never stopped by a full or closed pipe
+    std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
     for _ in 0..200 {
-        if let Some(_status) = srv.0.try_wait().unwrap() {
-            let mut err = String::new();
-            srv.0
-                .stderr
-                .take()
-                .unwrap()
-                .read_to_string(&mut err)
-                .unwrap();
-            return Err(err);
-        }
         if healthy(port) {
             return Ok(srv);
         }

@@ -214,12 +214,8 @@ fn g4_the_loopback_store_never_sends_a_token_even_when_one_is_set() {
 
 #[test]
 fn g5_a_store_that_is_down_is_an_error_never_a_lease() {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let s = GcsStore::loopback(&format!("http://127.0.0.1:{port}"), "lease-test").unwrap();
+    // port 1: nothing listens there, and it is outside the range the system hands out, so no other test can get it
+    let s = GcsStore::loopback("http://127.0.0.1:1", "lease-test").unwrap();
     assert!(matches!(s.read(NAME), Err(StoreError::Other(_))));
     assert!(matches!(
         s.write_if(NAME, b"x", 0),
