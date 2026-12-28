@@ -54,6 +54,28 @@ mod linux {
     }
 
     #[test]
+    fn r1c_unasked_replies_are_not_stored_up_between_calls() {
+        let s = sup();
+        let count =
+            std::env::temp_dir().join(format!("detector-stream-{}.count", std::process::id()));
+        let _ = std::fs::remove_file(&count);
+        let (o, _) = timed(&s, &format!("stream:{}", count.display()), 2000);
+        assert_eq!(scored(&o), Some(1), "{o:?}");
+        std::thread::sleep(Duration::from_secs(1));
+        // the child can only have written what the pipe and a bounded queue hold; more means the parent kept it all
+        let written = 1000 * std::fs::metadata(&count).map_or(0, |m| m.len());
+        assert!(
+            written < 100_000,
+            "the parent took {written} unasked replies"
+        );
+        // and the next call still sees that the child does not follow the wire
+        assert_eq!(
+            timed(&s, "answer:7", 2000).0,
+            DetectorOutcome::Error("bad_frame")
+        );
+    }
+
+    #[test]
     fn r1b_a_reply_that_is_not_a_score_from_0_to_1000_is_bad_frame_and_the_worker_is_replaced() {
         let s = sup();
         for bad in ["junk", "answer:1001", "answer:-1", "answer:", "short"] {

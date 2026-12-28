@@ -1,7 +1,8 @@
 //! A FAKE detector child for the supervisor's tests: no model. It reads request frames (4-byte big-endian length, then the bytes) from
 //! stdin and acts on the request text: `answer:N` replies N; `junk` replies a non-number; `double` replies twice; `hang` never replies;
 //! `slow:MS` sleeps MS then replies 1; `boom` aborts; `exit7` exits with code 7; `flood` writes an endless reply; `short` writes half a
-//! reply and exits; `mem:MB` touches MB megabytes and then hangs; `env` replies the number of environment variables it was given.
+//! reply and exits; `stream:PATH` answers 1 and then writes unasked replies
+//! forever, adding a byte to PATH for every 1000; `mem:MB` touches MB megabytes and then hangs; `env` replies the number of environment variables it was given.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use std::io::{Read, Write};
 
@@ -49,6 +50,25 @@ fn main() {
                 loop {
                     if out.write_all(&[b'9'; 4096]).is_err() {
                         return;
+                    }
+                }
+            }
+            "stream" => {
+                reply(&mut out, b"1");
+                let mut log = std::fs::File::create(arg).unwrap();
+                let mut n = 0u64;
+                loop {
+                    let len = 1u32.to_be_bytes();
+                    if out
+                        .write_all(&len)
+                        .and_then(|()| out.write_all(b"1"))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    n += 1;
+                    if n % 1000 == 0 {
+                        let _ = log.write_all(b".");
                     }
                 }
             }
