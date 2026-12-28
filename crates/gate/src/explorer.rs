@@ -121,7 +121,8 @@ fn svg_may_run_script(bytes: &[u8]) -> bool {
     });
     let b = s.as_bytes();
     let handler = s.match_indices("on").any(|(i, _)| {
-        let starts = i > 0 && (b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b'/' | b'"' | b'\''));
+        let starts =
+            i > 0 && (b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b'/' | b'"' | b'\''));
         let rest = s[i + 2..].trim_start_matches(|c: char| c.is_ascii_alphanumeric());
         starts && rest.len() < s.len() - i - 2 && rest.trim_start().starts_with('=')
     });
