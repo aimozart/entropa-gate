@@ -458,7 +458,9 @@ pub fn assess(
     let last_counter = checkpoints.iter().rev().find_map(AnyCheckpoint::counter);
     for a in anchors {
         let shorter = leaves.len() < a.size;
-        let older = matches!((a.counter, last_counter), (Some(ac), Some(lc)) if lc < ac);
+        let older = a
+            .counter
+            .is_some_and(|ac| last_counter.is_none_or(|lc| lc < ac));
         if shorter || older {
             return Verdict::RolledBack;
         }
