@@ -81,7 +81,7 @@ fn start_on(
             .env("PORT", port.to_string())
             .env_remove("ENTROPA_GCP_KMS_KEY")
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         match bind {
             Some(b) => c.env("BIND", b),
             None => c.env_remove("BIND"),
@@ -89,7 +89,11 @@ fn start_on(
         for (k, v) in env {
             c.env(k, v);
         }
-        let srv = Server(c.spawn().unwrap());
+        let mut srv = Server(c.spawn().unwrap());
+        // an answer on the port alone could come from another server that got the port first
+        if !first_line(&mut srv).ends_with(&format!(":{port}")) {
+            continue;
+        }
         for _ in 0..100 {
             if healthy(port) {
                 return (srv, port);
@@ -98,6 +102,22 @@ fn start_on(
         }
     }
     panic!("server did not start");
+}
+
+/// The server's first stderr line (it names the address once the port is bound), or an empty string if none came within
+/// 10 s. Read on a thread, which goes on reading so that the server is never stopped by a full or closed pipe.
+fn first_line(srv: &mut Server) -> String {
+    let stderr = srv.0.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stderr);
+        let mut line = String::new();
+        let _ = lines.read_line(&mut line);
+        let _ = tx.send(line);
+        let _ = std::io::copy(&mut lines, &mut std::io::sink());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .map_or_else(|_| String::new(), |line| line.trim().to_string())
 }
 
 /// True when the server closed the connection within `within` (a read returns end of file or a reset).
@@ -188,33 +208,27 @@ fn l3_open_connections_are_capped_and_a_slot_frees_when_one_closes() {
 #[test]
 fn l4_with_no_bind_setting_the_server_listens_on_loopback_only() {
     let d = node("l4");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let child = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
-        .args(["serve", d.to_str().unwrap()])
-        .env("PORT", port.to_string())
-        .env_remove("BIND")
-        .env_remove("ENTROPA_GCP_KMS_KEY")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut srv = Server(child);
-    // the first stderr line names the address, read on a thread so a silent server fails the test instead of hanging it
-    let stderr = srv.0.stderr.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let _ = BufReader::new(stderr).read_line(&mut line);
-        let _ = tx.send(line);
-    });
-    let line = rx
-        .recv_timeout(Duration::from_secs(10))
-        .unwrap_or_else(|_| "(no line within 10 s)".to_string());
-    assert_eq!(line.trim(), format!("listening on 127.0.0.1:{port}"));
+    let mut got = (String::new(), 0);
+    for _ in 0..10 {
+        let port = free_port();
+        let child = Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
+            .args(["serve", d.to_str().unwrap()])
+            .env("PORT", port.to_string())
+            .env_remove("BIND")
+            .env_remove("ENTROPA_GCP_KMS_KEY")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut srv = Server(child);
+        got = (first_line(&mut srv), port);
+        // another server got the port between picking it and binding it: take another one
+        if got.0 != "error: cannot bind" {
+            break;
+        }
+    }
+    let (line, port) = got;
+    assert_eq!(line, format!("listening on 127.0.0.1:{port}"));
 }
 
 #[test]
