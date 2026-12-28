@@ -570,3 +570,29 @@ fn p16_list_names_an_install_that_did_not_finish() {
         "it is named, never deleted"
     );
 }
+
+/// Installs of one pack that run at the same moment all succeed, and exactly one of them is the fresh one.
+#[test]
+fn pi1_the_same_pack_installed_at_the_same_moment_is_never_a_conflict() {
+    let t = tempfile::tempdir().unwrap();
+    let src = good(&t.path().join("src"));
+    for round in 0..20 {
+        let data = t.path().join(format!("node{round}"));
+        let start = std::sync::Barrier::new(8);
+        let results: Vec<_> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        install(&src, &pubkey(), &data).map(|(_, fresh)| fresh)
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let refused: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert!(refused.is_empty(), "round {round}: {refused:?}");
+        let fresh = results.iter().filter(|r| matches!(r, Ok(true))).count();
+        assert_eq!(fresh, 1, "round {round}");
+    }
+}
