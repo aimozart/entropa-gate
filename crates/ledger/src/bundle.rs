@@ -10,8 +10,8 @@ use crate::{LedgerError, MAX_BUNDLE_BYTES};
 use entropa_approvals::{self as ap, Body};
 use entropa_core::anchor::AnyCheckpoint;
 #[cfg(feature = "engine")]
-use entropa_core::merkle::{consistency_proof, leaf_hash};
-use entropa_core::merkle::{verify_consistency, verify_inclusion_at, Hash};
+use entropa_core::merkle::consistency_proof;
+use entropa_core::merkle::{leaf_hash, verify_consistency, verify_inclusion_at, Hash};
 #[cfg(feature = "engine")]
 use entropa_core::transparency_log::TransparencyLog;
 use entropa_core::transparency_log::{decode_record, Checkpoint, Receipt};
