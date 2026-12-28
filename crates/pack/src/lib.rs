@@ -527,13 +527,20 @@ fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), 
         return Err(PackError::HashMismatch);
     }
     // the rename fails if another install made the version directory meanwhile: nothing is overwritten. The same pack there is
-    // the same answer as finding it installed at the start; this copy stays under its .incoming name
+    // the same answer as finding it installed at the start
     if std::fs::rename(&tmp, &dest).is_err() {
         no_linked_dirs(data, &p.name, &p.version)?;
-        return match verify(&dest, key_hex) {
+        // the version directory is not there, so this was not a lost race: the copy stays, listed as unfinished
+        if std::fs::symlink_metadata(&dest).is_err() {
+            return Err(PackError::VersionConflict);
+        }
+        let answer = match verify(&dest, key_hex) {
             Ok(q) if q.manifest_sha256 == p.manifest_sha256 => Ok((q, false)),
             _ => Err(PackError::VersionConflict),
         };
+        // another install won: this call's own copy, under the name only this call has, is not wanted
+        let _ = std::fs::remove_dir_all(&tmp);
+        return answer;
     }
     Ok((
         Pack {
@@ -568,6 +575,7 @@ fn no_linked_dirs(data: &Path, name: &str, version: &str) -> Result<(), PackErro
 
 /// Every installed pack (sorted by name and version): name, version, and the result of a fresh verify of the installed copy.
 /// An install that did not finish (a `.incoming-*` directory under a pack name) is listed as `incomplete_install` and never deleted.
+/// (An install that loses the version name to another one removes its own copy before it returns.)
 pub fn list(data: &Path, key_hex: &str) -> Vec<(String, String, Result<Pack, PackError>)> {
     let packs = data.join("packs");
     let mut out = Vec::new();
