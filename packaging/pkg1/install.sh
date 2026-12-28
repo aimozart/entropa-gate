@@ -21,7 +21,7 @@ done
 case "$prefix" in /*) ;; *) die "the prefix must be an absolute path (HOME is not set?)" ;; esac
 [ -n "$ms_key$ml_key" ] || die "no trust anchor: pass --minisign-pubkey KEY (preferred) or --pubkey HEX, taken from a second channel and not from this tarball"
 cd "$here"
-for f in entropa-gate entropa-release install.sh uninstall.sh VERSION MANIFEST.json SHA256SUMS; do [ -f "$f" ] || die "the package is incomplete: $f is missing"; done
+for f in entropa-gate entropa-release install.sh uninstall.sh upgrade.sh rollback.sh VERSION MANIFEST.json SHA256SUMS; do [ -f "$f" ] || die "the package is incomplete: $f is missing"; done
 
 # 1. verify, with the strongest verifier available. Nothing has been written yet.
 mode=""
@@ -65,13 +65,27 @@ for d in "$prefix" "$prefix/bin" "$prefix/share" "$share"; do
   if [ ! -d "$d" ]; then mkdir "$d"; new_dirs="$new_dirs
 $d"; fi
 done
+prev="$share/previous"; saved=""
 put() { # $1 source, $2 destination, $3 mode
   [ -e "$2" ] || created="$created $2.new.$$"
   cp "$1" "$2.new.$$"; chmod "$3" "$2.new.$$"; mv -f "$2.new.$$" "$2"
 }
+# an earlier install with different binaries is saved first, so that rollback.sh can put it back
+if [ -f "$record" ] && [ -f "$prefix/bin/entropa-gate" ] && [ -f "$prefix/bin/entropa-release" ] &&
+   { ! cmp -s entropa-gate "$prefix/bin/entropa-gate" || ! cmp -s entropa-release "$prefix/bin/entropa-release"; }; then
+  command -v sha256sum >/dev/null 2>&1 || die "sha256sum is not installed (needed to save the installed version)"
+  if [ ! -d "$prev" ]; then mkdir "$prev"; new_dirs="$new_dirs
+$prev"; fi
+  put "$prefix/bin/entropa-gate" "$prev/entropa-gate" 755
+  put "$prefix/bin/entropa-release" "$prev/entropa-release" 755
+  sed -n 's/^version //p' "$record" | head -1 > "$prev/VERSION.new.$$"; mv -f "$prev/VERSION.new.$$" "$prev/VERSION"
+  (cd "$prev" && sha256sum entropa-gate entropa-release VERSION > SHA256SUMS.new.$$ && mv -f SHA256SUMS.new.$$ SHA256SUMS)
+fi
+[ -f "$prev/SHA256SUMS" ] && saved=1
 put entropa-gate "$prefix/bin/entropa-gate" 755
 put entropa-release "$prefix/bin/entropa-release" 755
 put uninstall.sh "$share/uninstall.sh" 755
+put rollback.sh "$share/rollback.sh" 755
 {
   echo "entropa-gate install record v1"
   echo "prefix $prefix"
@@ -80,6 +94,8 @@ put uninstall.sh "$share/uninstall.sh" 755
   echo "file $prefix/bin/entropa-gate"
   echo "file $prefix/bin/entropa-release"
   echo "file $share/uninstall.sh"
+  echo "file $share/rollback.sh"
+  if [ -n "$saved" ]; then for f in entropa-gate entropa-release VERSION SHA256SUMS; do echo "file $prev/$f"; done; fi
   { printf '%s\n' "$old_dirs"; printf '%s\n' "$new_dirs"; } | sed '/^$/d' | LC_ALL=C sort -u | sed 's/^/dir /'
 } > "$record.new.$$"
 mv -f "$record.new.$$" "$record"
