@@ -39,11 +39,16 @@ struct PrivateCopy {
 impl PrivateCopy {
     fn new(target: &Path, bytes: &[u8]) -> Result<PrivateCopy, Refusal> {
         let fail = || Refusal::new("a private copy of the target cannot be made");
+        // the clock alone does not tell two calls apart: threads of one process can read the same value
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("entropa-check-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "entropa-check-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
         // create_dir fails if the name exists, so the directory is ours and new
         std::fs::create_dir(&dir).map_err(|_| fail())?;
         let copy = PrivateCopy {
@@ -185,4 +190,32 @@ pub fn run(o: &Options) -> Result<String, Refusal> {
     f.write_all(text.as_bytes())
         .map_err(|_| Refusal::new("the report could not be written"))?;
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::PrivateCopy;
+
+    /// Runs in one process may start at the same clock reading; each still gets its own private copy.
+    #[test]
+    fn pc1_private_copies_made_at_the_same_moment_all_succeed() {
+        let target = std::path::Path::new("guard");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    (0..3000)
+                        .filter(|_| {
+                            start.wait();
+                            PrivateCopy::new(target, b"x").is_err()
+                        })
+                        .count()
+                })
+            })
+            .collect();
+        let failed: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
+        assert_eq!(failed, 0, "copies refused");
+    }
 }
