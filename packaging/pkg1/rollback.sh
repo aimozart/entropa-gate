@@ -15,7 +15,7 @@ version=$(head -1 "$prev/VERSION" | tr -cd '0-9A-Za-z._+-' | cut -c1-40)
 for f in entropa-gate entropa-release; do
   cp "$prev/$f" "$prefix/bin/$f.new.$$"; chmod 755 "$prefix/bin/$f.new.$$"; mv -f "$prefix/bin/$f.new.$$" "$prefix/bin/$f"
 done
-sed "s/^version .*/version $version/" "$record" | grep -v "^file $prev/" > "$record.new.$$"
+sed "s/^version .*/version $version/" "$record" | SKIP="file $prev/" awk 'index($0, ENVIRON["SKIP"]) != 1' > "$record.new.$$"
 mv -f "$record.new.$$" "$record"
 rm -f "$prev/entropa-gate" "$prev/entropa-release" "$prev/VERSION" "$prev/SHA256SUMS"
 echo "rolled back to entropa-gate $version (your keys and ledgers were not touched)"
