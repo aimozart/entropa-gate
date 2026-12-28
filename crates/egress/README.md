@@ -43,10 +43,19 @@ assert_eq!(decision.action(), Action::Block);
 
 ## Limits
 
-- It is a heuristic scanner with known misses. It is not a complete filter for secrets or personal data.
-- Some encodings and splits are not seen; an example is an encoded credential split across several fields.
-- Results in the repository are "tested against" the listed sets and nothing more. The measured misses are in
-  [KNOWN-LIMITS](https://github.com/aimozart/entropa-gate/blob/main/docs/public/KNOWN-LIMITS.md).
+These are limits of this engine. They are not a measurement of any product or deployment built on it.
+
+- **It misses many secrets.** In the latest sealed round on the default engine (round 12, 611 cases), 132 of 278
+  secrets were not blocked (the bar was 0), among them bare random tokens, hex strings, base64 blobs and grouped keys in
+  prose; 1 of 330 price rows was refused. Do not treat it as a complete secret filter.
+- A credential cut between a JSON field name and a field value can be allowed, and so can an encoded credential cut
+  across two fields.
+- Some credential key names are not recognised: a random value assigned to one of them is allowed with an advisory hint.
+- A value written after a placeholder (`password=<your-password> VALUE`) or after a `->` arrow is allowed.
+
+The other measured results and known misses are in
+[KNOWN-LIMITS](https://github.com/aimozart/entropa-gate/blob/main/docs/public/KNOWN-LIMITS.md) and
+[RESULTS](https://github.com/aimozart/entropa-gate/blob/main/docs/public/RESULTS.md).
 
 ## Word list
 
