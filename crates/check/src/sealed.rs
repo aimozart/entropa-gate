@@ -186,3 +186,31 @@ pub fn run(o: &Options) -> Result<String, Refusal> {
         .map_err(|_| Refusal::new("the report could not be written"))?;
     Ok(text)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::PrivateCopy;
+
+    /// Runs in one process may start at the same clock reading; each still gets its own private copy.
+    #[test]
+    fn pc1_private_copies_made_at_the_same_moment_all_succeed() {
+        let target = std::path::Path::new("guard");
+        let start = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    (0..3000)
+                        .filter(|_| {
+                            start.wait();
+                            PrivateCopy::new(target, b"x").is_err()
+                        })
+                        .count()
+                })
+            })
+            .collect();
+        let failed: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
+        assert_eq!(failed, 0, "copies refused");
+    }
+}
