@@ -5,7 +5,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
-const REQUESTS: usize = 5000;
+const REQUESTS: usize = 20_000;
 /// The largest resident memory the server may reach (kB). Idle it uses under 10,000.
 const PEAK_KB: u64 = 100_000;
 
@@ -37,11 +37,19 @@ fn rf1_a_flood_of_requests_is_all_answered_in_bounded_memory() {
         input
     });
     let mut answers = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut seen = vec![false; REQUESTS + 1];
     for n in 0..=REQUESTS {
-        answers
+        let line = answers
             .next()
             .unwrap_or_else(|| panic!("only {n} answers"))
             .unwrap();
+        let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+        // the handshake is answered under id 0
+        let id = usize::try_from(answer["id"].as_u64().unwrap()).unwrap();
+        assert!(
+            !std::mem::replace(&mut seen[id], true),
+            "answered twice: {id}"
+        );
     }
     // the server is still running: its input is open
     let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
