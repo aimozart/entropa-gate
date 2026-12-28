@@ -58,6 +58,21 @@ class RunnerTests(unittest.TestCase):
     def test_a_file_outside_the_tree_is_run_too(self):
         self.assertEqual(run(PASSES, extra=FAILS).returncode, 1)
 
+    def test_a_test_file_that_discovery_passes_over_fails_unless_it_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "tree" / "loose").mkdir(parents=True)
+            body = "import unittest\n\n\nclass T(unittest.TestCase):\n" + PASSES
+            (d / "tree" / "test_fx.py").write_text(body)
+            (d / "tree" / "loose" / "test_loose.py").write_text(body)  # no __init__.py: discovery does not go in
+            (d / "skips.txt").write_text("")
+            args = [sys.executable, "-B", str(RUNNER), "--start", str(d / "tree"), "--top", str(d / "tree"), "--skips", str(d / "skips.txt")]
+            r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("test file not loaded: loose/test_loose.py", r.stdout)
+            r = subprocess.run(args + ["--also", str(d / "tree" / "loose" / "test_loose.py")], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
