@@ -9,13 +9,16 @@ data you made yourself: this page does not cover any running service.
 - [THREAT-MODEL.md](THREAT-MODEL.md): what the design tries to hold against, and what it does not. [evidence: docs/public/THREAT-MODEL.md]
 
 ## The sealed-set method
-The measured results come from rounds run like this:
-1. A set of cases is written, with the bars it must meet, before the run.
-2. The file's SHA-256 is recorded, and the runner refuses a file with another hash.
-3. The set is run once against frozen code. Nothing is tuned after the run.
-4. The counts are reported, failed bars included. A used set is spent and is never measured again. [evidence: docs/results/results.json, crates/egress/src/bin/eg1g-eval.rs]
+The general method of the measured rounds: a set of cases and its bars are written before the run, the file's SHA-256 is
+recorded where the round has one, the set is run once, and the counts are published, failed bars included. A used set is not
+reused. [evidence: docs/results/results.json, crates/egress/src/bin/eg1g-eval.rs]
 
-The limit that matters most: those sets were written by us. A set written by somebody else is worth more than another of ours.
+Rounds differ, and there are exceptions. In one (INS-3) a fault in our own harness made 90 of 205 cases fail in setup, and
+those 90 were run once afterwards through the same binary. Not every round's entry records a hash or says when its bars were
+set. Read the entry of the round in [RESULTS.md](RESULTS.md), with its listed flaws, before relying on its numbers.
+
+The limit that matters most: the sets were written inside this project. A set written by somebody else is worth more than
+another of ours.
 
 To try your own egress cases, write a JSON file with schema `eg-devg-v1` (the fields are read in
 `crates/egress/src/bin/eg1g-eval.rs`) and run it. The output is counts and case ids:
@@ -43,7 +46,7 @@ in a way not already listed; a changed ledger, bundle or token that still verifi
 a reproduction but is not a new finding.
 
 ## How findings are handled
-A report from outside is treated like one we find ourselves: it is reproduced as a failing test before anything is changed, then
+Our rule is that a report from outside is treated like one we find ourselves: it is reproduced as a failing test before anything is changed, then
 fixed, or written into KNOWN-LIMITS.md if it is not fixed. A failed bar stays in the published results. Fixing a case does not
 change what an earlier run measured, and a bar is not lowered to make a result pass.
 
