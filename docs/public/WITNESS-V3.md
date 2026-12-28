@@ -3,6 +3,11 @@
 A witness accepts v3 checkpoints only for the ledger ids listed for the log's key. A key with a list takes nothing else:
 its v1 and v2 checkpoints are refused from then on. No tool of this version writes v3 checkpoints yet.
 
+## Rule
+List a ledger id only after the witness has cosigned that ledger's v1 or v2 history up to the size you move at: once the
+key has a list the older versions are refused, and the witness cannot catch up on them. The list is a change to the
+witness's configuration, made by the witness's owner.
+
 ## Step
 1. Read the ledger id: `log_id` in the ledger's `ledger.id` file (64 hex digits).
 2. Before the changeover, note the last statement the witness signed for this key (size and root).
