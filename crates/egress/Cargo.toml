@@ -10,7 +10,8 @@ documentation = "https://docs.rs/entropa-egress"
 readme = "README.md"
 keywords = ["egress", "redaction", "guardrail", "llm", "secrets"]
 categories = ["text-processing"]
-include = ["src/**", "vocab/**", "README.md", "LICENSE", "Cargo.toml"]
+# the two evaluation programs stay in the repository; the published crate is the library
+include = ["src/**", "!src/bin/**", "vocab/**", "README.md", "LICENSE", "Cargo.toml"]
 
 [dependencies]
 sha2 = "0.10"

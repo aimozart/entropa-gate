@@ -126,11 +126,9 @@ mod tests {
         assert!(!verify_hex(&b.pubkey_hex(), b"hello", &sig));
     }
 
-    /// Load-bearing for the planned VRF-style selection proof (see
-    /// docs/plans — "Real Quorum Consensus"): a signature can only double as a
-    /// deterministic selection input if signing itself is deterministic. This
-    /// test is the single source of truth for that fact — don't assume either
-    /// way, and don't build selection logic on top of this until it's green.
+    /// A signature can only serve as a deterministic input to something else if signing
+    /// itself is deterministic. This test is the single source of truth for that fact:
+    /// don't assume either way, and don't build on it unless this is green.
     #[test]
     fn sign_hex_determinism_check() {
         let probe = Probe::spawn();
