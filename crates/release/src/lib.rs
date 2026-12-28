@@ -534,6 +534,12 @@ pub mod cli {
                         .into(),
                 );
             }
+            #[cfg(unix)]
+            if std::os::unix::fs::PermissionsExt::mode(&md.permissions()) & 0o6000 != 0 {
+                return Err(
+                    "the release directory may hold no set-user-id or set-group-id file".into(),
+                );
+            }
             if skip.is_some() && std::fs::canonicalize(&path).ok() == skip {
                 continue;
             }

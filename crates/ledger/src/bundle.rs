@@ -453,8 +453,16 @@ fn text(v: &Value) -> Result<&str, LedgerError> {
     v.as_str().ok_or_else(|| invalid("expected a string"))
 }
 
+/// Every writer of a bundle writes hex in lower case; any other spelling of the same bytes is refused.
+fn lower_hex(s: &str) -> Result<Vec<u8>, LedgerError> {
+    if s.bytes().any(|c| c.is_ascii_uppercase()) {
+        return Err(invalid("hex must be lower case"));
+    }
+    hex::decode(s).map_err(|_| invalid("expected hex"))
+}
+
 fn hash_of(v: &Value) -> Result<Hash, LedgerError> {
-    let b = hex::decode(text(v)?).map_err(|_| invalid("expected hex"))?;
+    let b = lower_hex(text(v)?)?;
     Hash::try_from(b.as_slice()).map_err(|_| invalid("expected 32 bytes"))
 }
 
@@ -566,6 +574,9 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
             text(&m["key_id"])?.to_string(),
             text(&m["pubkey_hex"])?.to_string(),
         );
+        if !pk.is_empty() {
+            lower_hex(&pk)?;
+        }
         if id.len() != 16
             || text(&m["fingerprint"])? != id
             || (!pk.is_empty() && ap::key_id(&pk) != id)
@@ -642,7 +653,7 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         if m["index"].as_u64() != Some(i as u64) {
             return Err(invalid("record index"));
         }
-        let bytes = hex::decode(text(&m["record_hex"])?).map_err(|_| invalid("record hex"))?;
+        let bytes = lower_hex(text(&m["record_hex"])?)?;
         let (payload, label) = decode_record(&bytes).map_err(|_| invalid("record"))?;
         let d = describe(&label.unwrap_or_default(), &payload, &handles, &mut ctx)?;
         if text(&m["kind"])? != d.label
@@ -681,6 +692,9 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         let m = object(r, &["index", "proof"])?;
         if m["index"].as_u64() != Some(i as u64) {
             return Err(verify_err("receipt index"));
+        }
+        for step in array(&m["proof"])? {
+            hash_of(&step["sibling"])?;
         }
         let proof =
             serde_json::from_value(m["proof"].clone()).map_err(|_| invalid("receipt proof"))?;

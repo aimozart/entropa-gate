@@ -155,9 +155,15 @@ fn apply(
                     if !signer.may_attest_for.contains(target) {
                         return Err(RejectReason::AttestationNotPermitted);
                     }
-                    dir.actors
+                    let principal = dir
+                        .actors
                         .get(target)
-                        .ok_or(RejectReason::AttestationNotPermitted)?
+                        .ok_or(RejectReason::AttestationNotPermitted)?;
+                    // the attestation speaks in the principal's name: a revoked principal gives nothing to speak for
+                    if principal.revoked_at.is_some_and(|at| at <= index) {
+                        return Err(RejectReason::RevokedKey);
+                    }
+                    principal
                 }
                 None => signer,
             };
