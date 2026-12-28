@@ -46,6 +46,7 @@ scripts/preflight-if-vendored.sh
 scripts/tests/public-gitignore.sh
 scripts/tests/vendor-optional.sh
 scripts/tests/ci-case-caps.sh
+scripts/tests/verify-only-build.sh
 scripts/tests/ci-quality.sh
 scripts/tests/ci-triggers.sh
 scripts/tests/ci-deps-opt.sh

@@ -16,6 +16,7 @@ fn le1_a_ledger_file_that_is_not_text_is_corrupt_to_both_loaders() {
             &part("records.log"),
             &part("checkpoints.log"),
             &part("witnesses.log"),
+            None,
         );
         assert!(
             matches!(from_bytes, Err(LedgerError::Corrupt(_))),

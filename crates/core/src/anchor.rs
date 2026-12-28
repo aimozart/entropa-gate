@@ -35,6 +35,8 @@ pub enum AnyCheckpoint {
     V1(Checkpoint),
     /// Signs a domain tag, a counter, the previous digest, root, size and time.
     V2(CheckpointV2),
+    /// The v2 fields plus the ledger's log id and role, under the v3 domain tag.
+    V3(CheckpointV3),
 }
 
 /// The bytes a v2 checkpoint signs: domain tag, counter, previous digest, root, size, time (big-endian integers).
@@ -93,6 +95,138 @@ pub fn sign_v2<S: CheckpointSigner>(
         ));
     }
     Ok(CheckpointV2 {
+        counter,
+        prev: *prev,
+        root: *root,
+        size,
+        timestamp,
+        proposer_pubkey: pubkey,
+        signature,
+    })
+}
+
+/// The domain tag at the start of every v3 checkpoint digest (differs from v2's, so a signature of one never verifies as the other).
+pub const V3_DOMAIN: &[u8] = b"entropa-checkpoint-v3\0";
+
+/// A v3 checkpoint: the v2 fields plus the ledger's identity (a log id chosen once when the ledger is made, and its role), so a
+/// checkpoint of one ledger never verifies as one of another ledger signed by the same key.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckpointV3 {
+    /// The ledger's log id: 32 bytes chosen once when the ledger is made.
+    #[serde(with = "crate::merkle::hex_hash")]
+    pub log_id: Hash,
+    /// The ledger's role (see [`role_ok`]).
+    pub role: String,
+    /// 1 for the first v3 checkpoint, then +1 for each.
+    pub counter: u64,
+    /// `chain_digest` of the previous checkpoint; zero for the first.
+    #[serde(with = "crate::merkle::hex_hash")]
+    pub prev: Hash,
+    /// Merkle root at `size`.
+    #[serde(with = "crate::merkle::hex_hash")]
+    pub root: Hash,
+    /// Records covered.
+    pub size: usize,
+    /// Caller-supplied time, signed.
+    pub timestamp: u64,
+    /// Hex ML-DSA verifying key of the signer.
+    pub proposer_pubkey: String,
+    /// Hex ML-DSA signature over [`digest_v3`].
+    pub signature: String,
+}
+
+/// A role name a v3 checkpoint may carry: 1 to 32 bytes of lower-case ASCII letters.
+pub fn role_ok(role: &str) -> bool {
+    (1..=32).contains(&role.len()) && role.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// The bytes a v3 checkpoint signs: domain tag, log id, role length (one byte) and role, counter, previous digest, root, size,
+/// time (big-endian integers). `None` for a role that [`role_ok`] refuses.
+pub fn digest_v3(
+    log_id: &Hash,
+    role: &str,
+    counter: u64,
+    prev: &Hash,
+    root: &Hash,
+    size: usize,
+    timestamp: u64,
+) -> Option<Vec<u8>> {
+    if !role_ok(role) {
+        return None;
+    }
+    let mut d = Vec::with_capacity(V3_DOMAIN.len() + 32 + 1 + role.len() + 8 + 32 + 32 + 8 + 8);
+    d.extend_from_slice(V3_DOMAIN);
+    d.extend_from_slice(log_id);
+    // role_ok bounds the length to 32, so it fits one byte
+    d.push(role.len() as u8);
+    d.extend_from_slice(role.as_bytes());
+    d.extend_from_slice(&counter.to_be_bytes());
+    d.extend_from_slice(prev);
+    d.extend_from_slice(root);
+    d.extend_from_slice(&(size as u64).to_be_bytes());
+    d.extend_from_slice(&timestamp.to_be_bytes());
+    Some(d)
+}
+
+impl CheckpointV3 {
+    /// The digest that this checkpoint's signature covers (`None` for a role [`role_ok`] refuses).
+    pub fn digest(&self) -> Option<Vec<u8>> {
+        digest_v3(
+            &self.log_id,
+            &self.role,
+            self.counter,
+            &self.prev,
+            &self.root,
+            self.size,
+            self.timestamp,
+        )
+    }
+    /// The hash the NEXT checkpoint carries as `prev`: it covers the signed bytes and the signature.
+    pub fn chain_digest(&self) -> Hash {
+        let mut h = blake3::Hasher::new();
+        h.update(b"entropa-checkpoint-chain-v3\0");
+        // a refused role has no signed bytes; its chain digest still differs from any valid one (the role is hashed instead)
+        match self.digest() {
+            Some(d) => h.update(&d),
+            None => h.update(self.role.as_bytes()),
+        };
+        h.update(self.signature.as_bytes());
+        *h.finalize().as_bytes()
+    }
+    /// Does the signature verify under `expected_pubkey_hex`, is that the key the checkpoint claims, and is the role valid?
+    pub fn verify_signature(&self, expected_pubkey_hex: &str) -> bool {
+        let Some(digest) = self.digest() else {
+            return false;
+        };
+        self.proposer_pubkey == expected_pubkey_hex
+            && crate::pqc::verify_hex(expected_pubkey_hex, &digest, &self.signature)
+    }
+}
+
+/// Sign a v3 checkpoint through any signer. The signature is checked under the signer's own key before it is returned.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_v3<S: CheckpointSigner>(
+    signer: &S,
+    log_id: &Hash,
+    role: &str,
+    counter: u64,
+    prev: &Hash,
+    root: &Hash,
+    size: usize,
+    timestamp: u64,
+) -> Result<CheckpointV3, SignError> {
+    let digest = digest_v3(log_id, role, counter, prev, root, size, timestamp)
+        .ok_or_else(|| SignError::Backend("the checkpoint role is not valid".into()))?;
+    let signature = signer.try_sign_hex(&digest)?;
+    let pubkey = signer.pubkey_hex();
+    if !crate::pqc::verify_hex(&pubkey, &digest, &signature) {
+        return Err(SignError::Backend(
+            "signature does not verify under the signer's public key".into(),
+        ));
+    }
+    Ok(CheckpointV3 {
+        log_id: *log_id,
+        role: role.to_string(),
         counter,
         prev: *prev,
         root: *root,
@@ -167,18 +301,21 @@ impl AnyCheckpoint {
         match self {
             AnyCheckpoint::V1(c) => c.size,
             AnyCheckpoint::V2(c) => c.size,
+            AnyCheckpoint::V3(c) => c.size,
         }
     }
     fn root(&self) -> Hash {
         match self {
             AnyCheckpoint::V1(c) => c.root,
             AnyCheckpoint::V2(c) => c.root,
+            AnyCheckpoint::V3(c) => c.root,
         }
     }
     fn pubkey(&self) -> &str {
         match self {
             AnyCheckpoint::V1(c) => &c.proposer_pubkey,
             AnyCheckpoint::V2(c) => &c.proposer_pubkey,
+            AnyCheckpoint::V3(c) => &c.proposer_pubkey,
         }
     }
     /// The signature verifies under the key the checkpoint itself claims.
@@ -186,12 +323,14 @@ impl AnyCheckpoint {
         match self {
             AnyCheckpoint::V1(c) => c.verify_signature(&c.proposer_pubkey),
             AnyCheckpoint::V2(c) => c.verify_signature(&c.proposer_pubkey),
+            AnyCheckpoint::V3(c) => c.verify_signature(&c.proposer_pubkey),
         }
     }
     fn counter(&self) -> Option<u64> {
         match self {
             AnyCheckpoint::V1(_) => None,
             AnyCheckpoint::V2(c) => Some(c.counter),
+            AnyCheckpoint::V3(c) => Some(c.counter),
         }
     }
 }
@@ -204,28 +343,46 @@ fn root_at(leaves: &[Hash], size: usize) -> Option<Hash> {
     Some(crate::merkle::root(&leaves[..size]).unwrap_or_else(|| crate::merkle::leaf_hash(b"")))
 }
 
-/// The v2 checkpoints form one chain: counters 1, 2, 3.. with each `prev` equal to the chain digest of the one before (zero for the first).
+/// The v2 and v3 checkpoints form one chain: counters 1, 2, 3.. with each `prev` equal to the chain digest of the one before (zero
+/// for the first). A ledger may start v1, continue v2 and then v3; nothing older may follow a newer one (a downgrade), and every v3
+/// checkpoint names the same log id and role.
 fn chain_ok(cps: &[AnyCheckpoint]) -> bool {
-    // a ledger may start v1 and continue v2 (the v2 chain starts at the switch: counter 1, previous digest zero); once a v2 checkpoint exists a v1 one may not follow (a downgrade)
-    let mut last: Option<&CheckpointV2> = None;
+    // the chain position after the last v2 or v3 checkpoint: (counter, chain digest, it was v3)
+    let mut last: Option<(u64, Hash, bool)> = None;
+    let mut ledger: Option<(&Hash, &str)> = None;
     for c in cps {
-        match c {
+        let (counter, prev, v3) = match c {
             AnyCheckpoint::V1(_) => {
                 if last.is_some() {
                     return false;
                 }
+                continue;
             }
-            AnyCheckpoint::V2(c) => {
-                let (want_counter, want_prev) = match last {
-                    None => (1, [0u8; 32]),
-                    Some(p) => (p.counter + 1, p.chain_digest()),
-                };
-                if c.counter != want_counter || c.prev != want_prev {
+            AnyCheckpoint::V2(c) => (c.counter, c.prev, false),
+            AnyCheckpoint::V3(c) => {
+                if ledger.is_some_and(|(l, r)| *l != c.log_id || r != c.role) {
                     return false;
                 }
-                last = Some(c);
+                ledger = Some((&c.log_id, &c.role));
+                (c.counter, c.prev, true)
             }
+        };
+        if !v3 && last.is_some_and(|(_, _, was_v3)| was_v3) {
+            return false;
         }
+        let (want_counter, want_prev) = match last {
+            None => (1, [0u8; 32]),
+            Some((n, d, _)) => (n + 1, d),
+        };
+        if counter != want_counter || prev != want_prev {
+            return false;
+        }
+        let digest = match c {
+            AnyCheckpoint::V2(c) => c.chain_digest(),
+            AnyCheckpoint::V3(c) => c.chain_digest(),
+            AnyCheckpoint::V1(_) => return false,
+        };
+        last = Some((counter, digest, v3));
     }
     true
 }
@@ -233,12 +390,15 @@ fn chain_ok(cps: &[AnyCheckpoint]) -> bool {
 fn clock_ok(cps: &[AnyCheckpoint]) -> bool {
     let mut last = 0u64;
     for c in cps {
-        if let AnyCheckpoint::V2(c) = c {
-            if c.timestamp < last {
-                return false;
-            }
-            last = c.timestamp;
+        let ts = match c {
+            AnyCheckpoint::V1(_) => continue,
+            AnyCheckpoint::V2(c) => c.timestamp,
+            AnyCheckpoint::V3(c) => c.timestamp,
+        };
+        if ts < last {
+            return false;
         }
+        last = ts;
     }
     true
 }

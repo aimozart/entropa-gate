@@ -1,0 +1,104 @@
+//! The ledger header `ledger.id`: the ledger's log id (32 bytes, chosen once when the ledger is made) and its role, as strict
+//! JSON `{"log_id":"<64 lower-case hex>","role":"<role>","format":3}`. It is only a label: every v3 checkpoint line signs the log
+//! id and role itself, and each must equal the header. A ledger without v3 lines may have no header; a header that is present
+//! must be valid whatever the lines are.
+use crate::LedgerError;
+use entropa_core::anchor::{role_ok, AnyCheckpoint};
+use entropa_core::merkle::Hash;
+use std::io::Read;
+use std::path::Path;
+
+/// The header's file name in the ledger directory.
+pub const HEADER_FILE: &str = "ledger.id";
+/// The only header format there is.
+pub const HEADER_FORMAT: u64 = 3;
+/// A header longer than this is refused unread.
+pub(crate) const MAX_HEADER_BYTES: u64 = 1024;
+
+/// What the header says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerId {
+    /// The ledger's log id.
+    pub log_id: Hash,
+    /// The ledger's role.
+    pub role: String,
+}
+
+fn bad() -> LedgerError {
+    LedgerError::Corrupt("the ledger header is not valid".into())
+}
+
+/// The header of the ledger in `dir`: `None` when there is no header file; refused when it is not exactly the strict shape.
+pub fn read_header(dir: &Path) -> Result<Option<LedgerId>, LedgerError> {
+    let f = match std::fs::File::open(dir.join(HEADER_FILE)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(LedgerError::Io("the ledger header cannot be read".into())),
+    };
+    let mut text = String::new();
+    f.take(MAX_HEADER_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| bad())?;
+    if text.len() as u64 > MAX_HEADER_BYTES {
+        return Err(bad());
+    }
+    parse_header(&text).map(Some)
+}
+
+/// The header text in its strict shape: a repeated key, another key, a format other than the number 3, a log id that is not 64
+/// lower-case hex digits, or a role outside the closed shape is refused.
+pub fn parse_header(text: &str) -> Result<LedgerId, LedgerError> {
+    let v = entropa_witness::strict_json::from_str(text).map_err(|_| bad())?;
+    let obj = v.as_object().ok_or_else(bad)?;
+    if obj.len() != 3
+        || !["log_id", "role", "format"]
+            .iter()
+            .all(|k| obj.contains_key(*k))
+    {
+        return Err(bad());
+    }
+    if obj["format"].as_u64() != Some(HEADER_FORMAT) {
+        return Err(bad());
+    }
+    let hex_id = obj["log_id"].as_str().ok_or_else(bad)?;
+    if hex_id.len() != 64
+        || !hex_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(bad());
+    }
+    let mut log_id = [0u8; 32];
+    hex::decode_to_slice(hex_id, &mut log_id).map_err(|_| bad())?;
+    let role = obj["role"].as_str().ok_or_else(bad)?;
+    if !role_ok(role) {
+        return Err(bad());
+    }
+    Ok(LedgerId {
+        log_id,
+        role: role.to_string(),
+    })
+}
+
+/// The v3 checkpoints agree with the header: if there is any v3 checkpoint, there is a header, and every v3 checkpoint names its
+/// log id and role.
+pub fn check_header(
+    header: Option<&LedgerId>,
+    checkpoints: &[AnyCheckpoint],
+) -> Result<(), LedgerError> {
+    for cp in checkpoints {
+        if let AnyCheckpoint::V3(c) = cp {
+            let Some(h) = header else {
+                return Err(LedgerError::Corrupt(
+                    "a v3 checkpoint without the ledger header".into(),
+                ));
+            };
+            if c.log_id != h.log_id || c.role != h.role {
+                return Err(LedgerError::Corrupt(
+                    "a v3 checkpoint names another ledger than the header".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}

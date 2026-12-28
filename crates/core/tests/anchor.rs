@@ -41,6 +41,7 @@ fn anchor(cp: &AnyCheckpoint, signed: bool) -> Anchor {
     let (size, root, counter) = match cp {
         AnyCheckpoint::V1(c) => (c.size, c.root, None),
         AnyCheckpoint::V2(c) => (c.size, c.root, Some(c.counter)),
+        AnyCheckpoint::V3(c) => (c.size, c.root, Some(c.counter)),
     };
     Anchor {
         size,

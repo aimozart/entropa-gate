@@ -102,15 +102,18 @@ fn judge(
     })
 }
 
-/// `v1`, `v2` or `v1+v2` (v1 first, then v2); `none` when the ledger has no checkpoint.
-fn format_name(cps: &[AnyCheckpoint]) -> &'static str {
-    let v1 = cps.iter().any(|c| matches!(c, AnyCheckpoint::V1(_)));
-    let v2 = cps.iter().any(|c| matches!(c, AnyCheckpoint::V2(_)));
-    match (v1, v2) {
-        (true, true) => "v1+v2",
-        (true, false) => "v1",
-        (false, true) => "v2",
-        (false, false) => "none",
+/// The checkpoint versions present, oldest first, joined by `+` (`v1`, `v2`, `v1+v2`, `v2+v3`, ..); `none` when the ledger has no checkpoint.
+fn format_name(cps: &[AnyCheckpoint]) -> String {
+    let has = [
+        ("v1", cps.iter().any(|c| matches!(c, AnyCheckpoint::V1(_)))),
+        ("v2", cps.iter().any(|c| matches!(c, AnyCheckpoint::V2(_)))),
+        ("v3", cps.iter().any(|c| matches!(c, AnyCheckpoint::V3(_)))),
+    ];
+    let names: Vec<&str> = has.iter().filter(|(_, h)| *h).map(|(n, _)| *n).collect();
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join("+")
     }
 }
 
@@ -233,6 +236,14 @@ fn run_export(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 
     let (size, root, counter) = match cp {
         AnyCheckpoint::V1(c) => (c.size, c.root, None),
         AnyCheckpoint::V2(c) => (c.size, c.root, Some(c.counter)),
+        AnyCheckpoint::V3(_) => {
+            // this anchor format cannot name the ledger a v3 checkpoint signs; refused rather than written without it
+            let _ = writeln!(
+                err,
+                "refused: the ledger has v3 checkpoints, which this version does not export as an anchor"
+            );
+            return 1;
+        }
     };
     let anchor = Anchor {
         size,
