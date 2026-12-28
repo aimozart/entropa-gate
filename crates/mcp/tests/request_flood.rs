@@ -136,3 +136,18 @@ fn rf3_requests_that_are_never_answered_do_not_wedge_the_server() {
         "the request behind them was not answered"
     );
 }
+
+#[test]
+fn rf4_every_oversize_line_is_answered_under_its_own_id() {
+    const OVERSIZE: usize = 3;
+    let mut ids = HashSet::new();
+    let all = answers_to(vec!["x".repeat(2 * 1024 * 1024); OVERSIZE], |a| {
+        assert!(
+            ids.insert(a["id"].to_string()),
+            "an id used twice: {}",
+            a["id"]
+        );
+        ids.len() == OVERSIZE
+    });
+    assert!(all, "{} of {OVERSIZE} answered", ids.len());
+}
