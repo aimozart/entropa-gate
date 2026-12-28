@@ -5,7 +5,7 @@ use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
 use entropa_core::merkle::{leaf_hash, node_hash, Hash};
 use entropa_core::transparency_log::Checkpoint;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAX_RECORD_BYTES: usize = 64 * 1024;
@@ -344,20 +344,52 @@ fn corrupt(what: &str) -> LedgerError {
 /// Why a ledger file that is not UTF-8 is refused, by both loaders.
 const NOT_TEXT: &str = "a ledger file is not text";
 
-/// The lines of a ledger file; `read` gets the number of bytes read (0 for a missing file), also when the file is refused. A file
-/// that does not end with a newline is refused as `Partial`, which a read-only open may see while a writer appends.
-fn file_text(path: &Path, read: &mut Option<u64>) -> Result<String, LoadError> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        // the same refusal the byte loader gives
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            return Err(LoadError::Fixed(corrupt(NOT_TEXT)))
+/// The text of a ledger file (empty for a missing one); `read` gets the number of bytes read, also when the file is refused. With
+/// `wait` (a read-only open) a last line without its newline is given time to be finished, see `finish_line`.
+fn file_text(path: &Path, read: &mut Option<u64>, wait: bool) -> Result<String, LoadError> {
+    let failed = |e| LoadError::Fixed(io(e));
+    let mut bytes = Vec::new();
+    match fs::File::open(path) {
+        Ok(mut f) => {
+            f.read_to_end(&mut bytes).map_err(failed)?;
+            if wait && !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                finish_line(path, &mut f, &mut bytes).map_err(failed)?;
+            }
         }
-        Err(e) => return Err(LoadError::Fixed(io(e))),
-    };
-    *read = Some(text.len() as u64);
-    Ok(text)
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(e)),
+    }
+    *read = Some(bytes.len() as u64);
+    // the same refusal the byte loader gives
+    String::from_utf8(bytes).map_err(|_| LoadError::Fixed(corrupt(NOT_TEXT)))
+}
+
+/// `bytes` (read from `f`) end inside a line, which is what a read sees while a writer appends it. Read what is added and, once
+/// that line has its newline, cut `bytes` right after it. The result is used only if the file read again from its start still
+/// begins with it, so that a file cut and written anew in between never joins two lines. Otherwise `bytes` still end inside the
+/// line (and are refused). Gives up after `LINE_IDLE_WAITS` waits with nothing added, or `LINE_WAITS` in all.
+fn finish_line(path: &Path, f: &mut fs::File, bytes: &mut Vec<u8>) -> std::io::Result<()> {
+    let cut = bytes.len();
+    let mut idle = 0;
+    for _ in 0..LINE_WAITS {
+        std::thread::sleep(LINE_WAIT);
+        let seen = bytes.len();
+        f.read_to_end(bytes)?;
+        if let Some(i) = bytes[seen..].iter().position(|b| *b == b'\n') {
+            let end = seen + i + 1;
+            if fs::read(path)?.get(..end) == Some(&bytes[..end]) {
+                bytes.truncate(end);
+            } else {
+                bytes.truncate(cut);
+            }
+            return Ok(());
+        }
+        idle = if bytes.len() == seen { idle + 1 } else { 0 };
+        if idle == LINE_IDLE_WAITS {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The lines of a ledger file's text; a text that does not end with a newline is refused as `Partial`.
@@ -484,6 +516,12 @@ const READ_ATTEMPTS: u32 = 3;
 /// ...this long apart, and only when a file has changed since it was read (a writer is appending): a ledger whose files stay as
 /// they were read is refused at once, with the same error.
 const REREAD_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+/// How long a read-only open waits for a half-written last line: this long between looks,
+const LINE_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+/// giving up after this many looks with nothing added,
+const LINE_IDLE_WAITS: u32 = 20;
+/// or this many looks in all.
+const LINE_WAITS: u32 = 200;
 
 /// Whether every ledger file a load read still has the length it had when read (0 when missing); files it did not reach are not looked at.
 fn unchanged_since(dir: &Path, read: &[Option<u64>; 3]) -> bool {
@@ -514,7 +552,7 @@ impl FileStore {
     }
 
     /// Open an EXISTING store for reading only: no directory is created, no lock file is written or removed, and every write is refused. It works on read-only
-    /// media and while a writer holds the store (a reader sees the files as they were when it loaded; a half-written last line is refused like in `open`).
+    /// media and while a writer holds the store (a reader sees the files as they were when it loaded). A half-written last line is given a short time to be finished; one that stays is refused like in `open`.
     pub fn open_read_only(dir: &Path) -> Result<FileStore, LedgerError> {
         if !dir.is_dir() {
             return Err(LedgerError::Io("the store directory does not exist".into()));
@@ -702,9 +740,21 @@ impl FileStore {
         // the files are read in the reverse of the order they are written in (records, then the checkpoint over them, then what
         // witnesses say about it), so a line read here never refers to one that a later read of an earlier file misses. They are
         // still checked records first, so which error is reported does not change.
-        let wits = file_text(&self.dir.join(LEDGER_FILES[2]), &mut read[2]);
-        let cps = file_text(&self.dir.join(LEDGER_FILES[1]), &mut read[1]);
-        let recs = file_text(&self.dir.join(LEDGER_FILES[0]), &mut read[0]);
+        let wits = file_text(
+            &self.dir.join(LEDGER_FILES[2]),
+            &mut read[2],
+            self.read_only,
+        );
+        let cps = file_text(
+            &self.dir.join(LEDGER_FILES[1]),
+            &mut read[1],
+            self.read_only,
+        );
+        let recs = file_text(
+            &self.dir.join(LEDGER_FILES[0]),
+            &mut read[0],
+            self.read_only,
+        );
         self.core.load_records(text_lines(&recs?)?)?;
         self.core.load_checkpoints(text_lines(&cps?)?)?;
         // the header is only a label: each v3 line signs its own log id and role, and must name the ledger the header names
