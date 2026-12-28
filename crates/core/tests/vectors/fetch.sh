@@ -19,8 +19,9 @@ for f in ML-DSA-keyGen-FIPS204 ML-DSA-sigGen-FIPS204 ML-DSA-sigVer-FIPS204; do
 done
 
 echo
+# the files come from the branch head, which moves: say which commit that is, to record with any result
+echo "upstream master: $(git ls-remote https://github.com/usnistgov/ACVP-Server refs/heads/master 2>/dev/null | cut -f1)"
 echo "Fetched into $OUT:"
 ls -lh "$OUT"
 echo
-echo "These are NIST's files, unmodified. The committed subset in"
-echo "ml_dsa_65_acvp.json was extracted from the first two, verbatim."
+echo "These are NIST's files, unmodified. README.md says which release each committed subset came from."
