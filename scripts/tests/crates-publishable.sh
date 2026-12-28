@@ -58,6 +58,54 @@ check(path_deps({"dev-dependencies": {"x": {"path": "../x"}}}) == ["x"], "self-t
 check(path_deps({"target": {"cfg(windows)": {"dependencies": {"y": {"path": "../y"}}}}}) == ["y"], "self-test: a path target dependency is found")
 check(stray(["src/a.rs", "eval_dev/x.jsonl"], ("src/",)) == ["eval_dev/x.jsonl"], "self-test: a file outside the allowed paths is found")
 
+# what the five packages would ship: no machine paths, mail addresses, deployment forms, pointers to documents the
+# repository does not hold, or private names. The names are kept as SHA-256 of the lower-case word, so this file does not
+# spell them out (a short name can still be found by guessing it; the hash only keeps it off the page).
+import hashlib
+PRIVATE = {
+    "21dc7ed225f7447f8b9012d011225376ac6dc581a35cbd00e1820e8db9037736",
+    "22830e31fa7eab7e62237e1b95a3fb7ada7f01915815580a35e5ffba4abe5c8e",
+    "4fb5d1aa57dc9b88b7e1aac084e906d692a1341495530b2280a4cd191a6e58b0",
+    "53ddafee31895d3f881928b0f32b7ce540bae7932dcbf0eb610ec068892856f2",
+    "6830ae2854afffd179e90799ceeb6cc821c8afcc5bf2c9ac70142487fce4926b",
+    "7ef3056f77c71073d4bb896d8d62268cf260f1f4d1d265021b27e34a151e0a43",
+    "cf143b354f08f1cadf4d2dce1636caf8f08d702a32c3b5034b17e6f21ae07695",
+    "ec50c7d9244a11bb7153b024a382c13f1465cff12d86e4e3c988c561cd9f2244",
+}
+FORMS = {"machine path": r"/home/[a-z0-9_]|/mnt/[a-z]/|[A-Z]:\\\\Users",
+         "mail address": r"[A-Za-z0-9._%+-]+@(?!example\.)[A-Za-z0-9-]+\.[A-Za-z]{2,}",
+         "deployment form": r"run\.googleapis|resource\.labels\.|--project=|\bprojects/[a-z][a-z0-9-]{4,}/|\.run\.app\b|\blive chain\b",
+         "eval program": r"^src/bin/"}
+tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True).stdout.split()
+
+def held(ref):
+    ref = ref.rstrip("./-")
+    return any(t == ref or t.startswith(ref + "/") or t.startswith(ref + "-") or t.startswith(ref + ".") for t in tracked)
+
+def private_in(text, private):
+    found = [what for what, rx in FORMS.items() if what != "eval program" and re.search(rx, text)]
+    found += ["a document the repository does not hold: " + r for r in re.findall(r"\bdocs/[A-Za-z0-9_./-]+", text) if not held(r)]
+    words = {w.strip("-") for w in re.findall(r"[a-z0-9-]+", text.lower())}
+    if any(hashlib.sha256(w.encode()).hexdigest() in private for w in words):
+        found.append("a private name")
+    return found
+
+probe = {hashlib.sha256(b"zzprivate").hexdigest()}
+check(private_in("see /home/x/y and me@host.org", probe) == ["machine path", "mail address"], "self-test: a path and an address are found")
+check(private_in("ran by ZZprivate.", probe) == ["a private name"], "self-test: a private name is found by its hash")
+check(private_in("see docs/nowhere/NOTE.md", probe) != [] and private_in("see docs/public/RESULTS.md.", probe) == [], "self-test: a pointer to a missing document is found")
+for d in ("winsec", "core", "egress", "witness", "approvals"):
+    r = subprocess.run(["cargo", "package", "-p", "entropa-" + d, "--list", "--locked", "--allow-dirty"], capture_output=True, text=True)
+    bad = []
+    for rel in r.stdout.split():
+        path = os.path.join("crates", d, rel)
+        if re.search(FORMS["eval program"], rel):
+            bad.append(rel + ": a program that is not for the package")
+        # the word lists are a dictionary: every short name is in one
+        elif os.path.isfile(path) and not rel.startswith("vocab/"):
+            bad += [f"{rel}: {what}" for what in private_in(open(path, errors="replace").read(), PRIVATE)]
+    check(r.returncode == 0 and not bad, f"entropa-{d} ships nothing private: {bad[:8]}")
+
 w = ".github/workflows/publish.yml"
 if os.path.isfile(w):
     text = open(w).read()
