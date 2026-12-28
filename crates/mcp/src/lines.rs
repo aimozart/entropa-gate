@@ -11,7 +11,45 @@ pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 const REPLACEMENT: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":\"request_too_large\",\"method\":\"entropa/request_too_large\"}\n";
 
-/// Copy `input` to `output` line by line, replacing any line longer than `max_line_bytes`.
+/// The `id` of a request line, read without judging the rest of it.
+#[derive(serde::Deserialize)]
+struct Head {
+    id: Option<serde_json::Value>,
+}
+
+/// The request that stands in for a line the protocol layer could not read, under the line's own id when that much can be
+/// read. `None` for a line to pass on as it is: a readable one, a blank one, or a notification (it has no id to answer).
+fn unreadable(line: &[u8]) -> Option<Vec<u8>> {
+    if line.iter().all(u8::is_ascii_whitespace)
+        || serde_json::from_slice::<serde_json::Value>(line).is_ok()
+    {
+        return None;
+    }
+    // only a line that sets out to be a request object is answered; anything else goes on as before
+    if line.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return None;
+    }
+    let id = match serde_json::from_slice::<Head>(line) {
+        Ok(Head { id: None }) => return None,
+        Ok(Head { id: Some(id) }) if id.is_string() || id.is_number() => id,
+        _ => serde_json::Value::from("unreadable_request"),
+    };
+    let request =
+        format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"entropa/unreadable_request\"}}\n");
+    Some(request.into_bytes())
+}
+
+/// Write one complete request line, or what stands in for it.
+async fn forward<W: AsyncWrite + Unpin>(output: &mut W, line: &mut Vec<u8>) -> std::io::Result<()> {
+    if let Some(stand_in) = unreadable(line) {
+        return output.write_all(&stand_in).await;
+    }
+    line.push(b'\n');
+    output.write_all(line).await
+}
+
+/// Copy `input` to `output` line by line, replacing any line longer than `max_line_bytes` (and any line that cannot be
+/// read as JSON).
 /// Returns when `input` ends (the caller then drops `output`, which ends the protocol session).
 pub async fn pump_bounded<R, W>(
     input: R,
@@ -32,8 +70,7 @@ where
             if too_long {
                 output.write_all(REPLACEMENT).await?;
             } else if !line.is_empty() {
-                line.push(b'\n');
-                output.write_all(&line).await?;
+                forward(&mut output, &mut line).await?;
             }
             output.flush().await?;
             return Ok(());
@@ -56,8 +93,7 @@ where
             if too_long {
                 output.write_all(REPLACEMENT).await?;
             } else {
-                line.push(b'\n');
-                output.write_all(&line).await?;
+                forward(&mut output, &mut line).await?;
             }
             output.flush().await?;
             line.clear();
