@@ -39,11 +39,16 @@ struct PrivateCopy {
 impl PrivateCopy {
     fn new(target: &Path, bytes: &[u8]) -> Result<PrivateCopy, Refusal> {
         let fail = || Refusal::new("a private copy of the target cannot be made");
+        // the clock alone does not tell two calls apart: threads of one process can read the same value
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("entropa-check-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "entropa-check-{}-{seq}-{nanos}",
+            std::process::id()
+        ));
         // create_dir fails if the name exists, so the directory is ours and new
         std::fs::create_dir(&dir).map_err(|_| fail())?;
         let copy = PrivateCopy {
