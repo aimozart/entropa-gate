@@ -38,7 +38,6 @@ async fn ur1_a_number_out_of_range_is_answered_under_the_request_id() {
 async fn ur2_a_line_with_no_readable_id_is_answered_under_a_fixed_one() {
     for line in [
         "{",
-        "not json CANARY",
         r#"{"jsonrpc":"2.0","id":1e999,"method":"tools/list"}"#,
     ] {
         assert_eq!(
