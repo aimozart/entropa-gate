@@ -1164,6 +1164,7 @@ name = "entropa-bundle-verify"
 version = "0.2.0"
 dependencies = [
  "entropa-ledger",
+ "entropa-witness",
  "serde_json",
 ]
 

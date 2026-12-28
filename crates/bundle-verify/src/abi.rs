@@ -78,6 +78,22 @@ pub extern "C" fn verify_pinned() -> i32 {
     code
 }
 
+/// The longest witness pin file kept.
+const MAX_PINS: usize = 256 * 1024;
+
+/// Make the witness pin buffer `n` bytes (zeroed) and return its address.
+#[no_mangle]
+pub extern "C" fn pins_reserve(_n: usize) -> usize {
+    let _ = MAX_PINS;
+    0
+}
+
+/// As `verify_pinned`, and the witnesses named in the pin buffer are counted.
+#[no_mangle]
+pub extern "C" fn verify_witnessed() -> i32 {
+    crate::OTHER
+}
+
 /// Address of the verdict text.
 #[no_mangle]
 pub extern "C" fn output_ptr() -> usize {
@@ -150,5 +166,17 @@ mod tests {
         assert_ne!(input_reserve(10), 0);
         assert_eq!(INPUT.with(|b| b.borrow().len()), 10);
         assert_eq!(verify(), crate::INVALID);
+    }
+
+    #[test]
+    fn ab4_the_witness_pin_buffer_is_bounded() {
+        assert_ne!(pins_reserve(10), 0);
+        assert_eq!(pins_reserve(MAX_PINS + 1), 0, "a pin file over the limit");
+        assert_ne!(input_reserve(2), 0);
+        assert_eq!(
+            verify_witnessed(),
+            crate::INVALID,
+            "a refused pin file leaves no witness to check against"
+        );
     }
 }

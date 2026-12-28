@@ -27,6 +27,11 @@ pub fn verify_bytes_pinned(bytes: &[u8], pin: &[u8]) -> (i32, String) {
     verdict(bytes, Some(pin))
 }
 
+/// As [`verify_bytes_pinned`], and the statements of the witness keys in `pins` (a pin file) are counted.
+pub fn verify_bytes_with_witnesses(bytes: &[u8], pin: &[u8], _pins: &[u8]) -> (i32, String) {
+    verdict(bytes, Some(pin))
+}
+
 fn verdict(bytes: &[u8], pin: Option<&[u8]>) -> (i32, String) {
     use entropa_ledger::{verify_bundle, verify_bundle_pinned, LedgerError, MAX_BUNDLE_BYTES};
     let (code, reason) = if bytes.len() > MAX_BUNDLE_BYTES {

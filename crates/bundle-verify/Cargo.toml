@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 entropa-ledger = { path = "../ledger", default-features = false }
 
 [dev-dependencies]
+entropa-witness = { path = "../witness", default-features = false }
 serde_json = { workspace = true }
 
 [lints.rust]
