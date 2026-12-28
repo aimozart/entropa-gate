@@ -22,7 +22,7 @@ The verifier answers with one closed code. "Outside copy" means an **anchor** he
 |---|---|---|---|
 | A1 | Rewrite all records, sign again with the same key | `ok_unanchored` (undetectable, section 1) | signed anchor: `fork_detected` (the key signed two roots for one size); hash-only anchor: `rewritten_since_anchor` |
 | A2 | Cut off the end (drop the newest records) | `format_error` if cut inside a record; `checkpoint_mismatch` if whole records were cut but the newest checkpoint was kept; `ok_unanchored` if the checkpoints beyond the cut were removed too | `rolled_back` (the ledger is shorter than the anchor; the same observation as A3) |
-| A3 | Restore an older complete copy (backup rollback) | `ok_unanchored` | `rolled_back` (shorter than the anchor, or a lower v2 counter at the anchored size) |
+| A3 | Restore an older complete copy (backup rollback) | `ok_unanchored` | `rolled_back` (shorter than the anchor, a lower v2 counter at the anchored size, or no counter at all where the anchor has one) |
 | A4 | Copy the signing key out and sign elsewhere | `ok_unanchored` | `fork_detected` only when a signed anchor and a validly signed checkpoint disagree at one size; otherwise undetectable. A key that cannot be exported prevents the attack instead (section 7) |
 | A5 | Set the clock back | v1: `ok_unanchored` (no counter to compare). v2: `clock_regression` when a higher counter carries an earlier time | a signed time stamp of an anchor adds a lower bound (later step, off by default) |
 | A6 | Replace the program | undetectable by the ledger; only checking the program's own signature and hash against the published one catches it | same |

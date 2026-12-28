@@ -22,7 +22,7 @@ default = ["signing"]
 signing = ["ml-dsa/getrandom"]
 
 [dependencies]
-ml-dsa = { version = "0.1.1", default-features = false, features = ["alloc"] }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc"] }
 blake3 = { workspace = true }
 serde = { workspace = true }
 hex = { workspace = true }

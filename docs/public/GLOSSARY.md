@@ -10,7 +10,8 @@
 - **Set spent**: a held-out set that has been run once and is never run again, so it cannot be tuned against.
 - **Set flaw**: a mistake in a test set (not in the code under test), listed with the results and not counted against the code.
 - **Merkle tree**: a tree of hashes whose root commits to every record under it.
-- **ML-DSA-65**: a post-quantum digital signature scheme (a NIST standard); used for checkpoints, tokens and release manifests.
+- **Post-quantum cryptography (PQC)**: algorithms designed to resist attacks by a future quantum computer. A large enough quantum computer could break the classical RSA and elliptic-curve (ECC) signatures most systems use today. This project signs its records and checkpoints with ML-DSA-65, the NIST standard for signatures (FIPS 204). This is about the signatures only; it is not a claim that the software cannot be broken.
+- **ML-DSA-65**: a post-quantum (PQC) digital signature scheme (NIST FIPS 204, a NIST standard); used for checkpoints, tokens and release manifests.
 - **Mock data, real signed records**: the label on the explorer pages; the traffic is generated, the code that decided, signed and stored it is the real code.
 - **Mutation testing**: changing the code on purpose (for example flipping a comparison) to see whether the tests notice.
 - **not_allowlisted**: the closed reason code of a request that the word-list gate refused; the record holds the code only, never the text.

@@ -1,16 +1,18 @@
 # Entropa Gate
 
-### Verify, don't trust. Free, open AI security and post-quantum audit trails, for public safety.
+### Verify, don't trust. Free, open AI security and post-quantum (PQC) audit trails, for public safety.
 
 **Our mission.** AI systems are being trusted with decisions about people's money, health, work and safety, and almost no one outside the vendor can check what they did or why. We think that is dangerous. Entropa exists to make AI and LLM security, and tamper-evident, post-quantum-signed audit trails, free and open for everyone: tools that limit what an AI can read and send, and a signed record of every decision that anyone can verify for themselves, today and after quantum computers. We publish our results, including every failure, because public safety needs proof, not promises.
 
-A post-quantum signed Merkle transparency log for the decisions of AI agents and people, with an egress guard in front of model calls (a closed list of destinations per tier and a heuristic scanner for secrets and personal data), access tokens, tiers and change control around it, and a way for a reader to check all of it offline. Written in Rust.
+A Merkle transparency log, post-quantum (PQC) signed with ML-DSA-65 (NIST FIPS 204), for the decisions of AI agents and people, with an egress guard in front of model calls (a closed list of destinations per tier and a heuristic scanner for secrets and personal data), access tokens, tiers and change control around it, and a way for a reader to check all of it offline. Written in Rust.
 
 **Status: a research prototype, published in full.** Nothing here has had an independent review. Every number below is our own measurement, or a re-run by a second reviewer, and failures are reported next to successes. Do not rely on it to protect real data.
 
 - Results of the sealed and held-out runs, failures first: https://results.entropa.space (also in `docs/public/RESULTS.md`)
 - Documentation, threat model and how to verify a ledger yourself: https://docs.entropa.space (also in `docs/public/`)
 - What is not done, not tested or not decided: `docs/public/KNOWN-LIMITS.md`
+
+**Published on crates.io with Trusted Publishing (GitHub OIDC, no stored tokens):** [`entropa-core`](https://crates.io/crates/entropa-core) and [`entropa-node`](https://crates.io/crates/entropa-node). They are the early library crates, published from [entropa-public](https://github.com/aimozart/entropa-public), not from this repository.
 
 ## What is built
 - **Ledger and verifier**: signed, append-only, hash-chained records with ML-DSA-65 signatures and Merkle checkpoints; an offline verifier; a witness that cosigns checkpoints (`crates/core`, `ledger`, `witness`, `nodecore`, `platinum`, `gate`).
@@ -30,6 +32,8 @@ Each set is spent after one run and is never reused as a bar. The sealed sets th
 
 ## Building and testing
 `cargo build --release --offline` and `cargo test --release --offline` from a clean clone (the toolchain is pinned in `rust-toolchain.toml`; dependencies must be available offline or fetched once). Some tests start local servers on the loopback interface. The admin UI crate needs its UI built first (`scripts/build-admin-ui.sh`).
+
+A committed Nix flake and lock give the pinned development toolchain on x86_64 Linux. With Nix installed and flakes enabled, run `nix develop` in the clone to get it.
 
 ## Third-party text
 Short quotations of PCI DSS v4.0.1 requirement text identify the requirements mapped; copyright PCI SSC; no other third-party standards text is included.
