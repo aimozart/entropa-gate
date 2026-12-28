@@ -1,7 +1,8 @@
 """Run the Python tests of this repository and hold their skips to a list: python3 tools/ci/run_tests.py
 
 It fails on a failing test, on a skip that is not in the list (or is there with another reason), on a listed test that ran or is
-gone, and on a run with no tests. So no test stops running without the list saying which and why."""
+gone, on a test file under the start directory that gave no test (discovery passes over a directory that is not a package), and
+on a run with no tests. So no test stops running without the list saying which and why."""
 import argparse
 import importlib.util
 import sys
@@ -32,6 +33,20 @@ def load_file(path: Path) -> unittest.TestSuite:
     return unittest.defaultTestLoader.loadTestsFromModule(module)
 
 
+def tests_of(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from tests_of(item)
+        else:
+            yield item
+
+
+def not_loaded(start: Path, suite: unittest.TestSuite) -> list:
+    """The test_*.py files under `start` that no test of `suite` comes from."""
+    loaded = {Path(sys.modules[type(t).__module__].__file__).resolve() for t in tests_of(suite) if type(t).__module__ in sys.modules}
+    return [p.relative_to(start).as_posix() for p in sorted(start.rglob("test_*.py")) if p.resolve() not in loaded]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--start", type=Path, default=ROOT / "tools")
@@ -42,9 +57,11 @@ def main() -> int:
     listed = read_list(a.skips)
     suite = unittest.TestLoader().discover(str(a.start), top_level_dir=str(a.top))
     suite.addTests(load_file(p) for p in a.also)
+    # before the run: a suite lets go of its tests as it runs them
+    missed = not_loaded(a.start, suite)
     result = unittest.TextTestRunner(stream=sys.stdout, verbosity=1).run(suite)
     skipped = {test.id(): reason for test, reason in result.skipped}
-    bad = []
+    bad = [f"test file not loaded: {name}" for name in missed]
     for test, reason in sorted(skipped.items()):
         print(f"SKIPPED {test}: {reason}")
         if test not in listed:
