@@ -1,13 +1,17 @@
 //! An anchor export that stops half way (a full disk, a killed process) leaves nothing under the anchor's name, so the
 //! same export can be run again. Unix only: the stop is made with the shell's file size limit.
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 
+#[cfg(unix)]
 const GATE: &str = env!("CARGO_BIN_EXE_entropa-gate");
 
+#[cfg(unix)]
 fn ledger(tag: &str) -> PathBuf {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("anchor-partial-{tag}-{}", std::process::id()));
@@ -23,6 +27,7 @@ fn ledger(tag: &str) -> PathBuf {
 }
 
 /// `anchor export --signed` under `limit`, a shell prefix.
+#[cfg(unix)]
 fn export(limit: &str, dir: &Path, out: &Path) -> std::process::Output {
     Command::new("sh")
         .arg("-c")
@@ -37,6 +42,7 @@ fn export(limit: &str, dir: &Path, out: &Path) -> std::process::Output {
         .unwrap()
 }
 
+#[cfg(unix)]
 fn runs_again(dir: &Path, out: &Path) {
     assert!(!out.exists(), "a cut file holds the anchor's name");
     let again = export("", dir, out);
@@ -45,6 +51,8 @@ fn runs_again(dir: &Path, out: &Path) {
     assert!(entropa_witness::anchor_file::decode_anchor(&text).is_ok());
 }
 
+// Unix only: loads the node key, and the export runs through sh
+#[cfg(unix)]
 #[test]
 fn ap1_an_export_killed_while_writing_can_be_run_again() {
     let d = ledger("ap1");
@@ -54,6 +62,8 @@ fn ap1_an_export_killed_while_writing_can_be_run_again() {
     runs_again(&d, &out);
 }
 
+// Unix only: loads the node key, and the export runs through sh
+#[cfg(unix)]
 #[test]
 fn ap2_an_export_that_fails_to_write_leaves_no_file_behind() {
     let d = ledger("ap2");
@@ -63,6 +73,8 @@ fn ap2_an_export_that_fails_to_write_leaves_no_file_behind() {
     runs_again(&d, &out);
 }
 
+// Unix only: loads the node key, and the export runs through sh
+#[cfg(unix)]
 #[test]
 fn ap3_a_name_near_the_file_system_limit_is_still_written() {
     let d = ledger("ap3");
@@ -73,6 +85,8 @@ fn ap3_a_name_near_the_file_system_limit_is_still_written() {
     assert!(entropa_witness::anchor_file::decode_anchor(&text).is_ok());
 }
 
+// Unix only: loads the node key, and the export runs through sh
+#[cfg(unix)]
 #[test]
 fn ap4_names_of_240_and_255_bytes_are_still_written() {
     let d = ledger("ap4");
