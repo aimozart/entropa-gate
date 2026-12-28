@@ -284,7 +284,16 @@ pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
             // the line is synced, and a new statements file has its name made durable, before the state moves on
             let (mut f, was_empty) = entropa_ledger::durable::open_append(&stmts_path)
                 .map_err(|_| "cannot save the statement".to_string())?;
-            writeln!(f, "{}", r.statement).map_err(|_| "cannot save the statement".to_string())?;
+            // a line cut off by a crash or a full disk is closed first, so it does not swallow this one
+            let start = if !was_empty
+                && cut_off(&stmts_path).map_err(|_| "cannot save the statement".to_string())?
+            {
+                "\n"
+            } else {
+                ""
+            };
+            writeln!(f, "{start}{}", r.statement)
+                .map_err(|_| "cannot save the statement".to_string())?;
             entropa_ledger::durable::finish_append(ledger, &f, was_empty)
                 .map_err(|_| "cannot save the statement".to_string())?;
             state.insert(
@@ -294,6 +303,16 @@ pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
             save_state(&state_path, &state)
         })
         .collect()
+}
+
+/// True when the file at `p`, which is not empty, does not end with a newline.
+fn cut_off(p: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(p)?;
+    f.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    f.read_exact(&mut last)?;
+    Ok(last != *b"\n")
 }
 
 /// The kept statements of the ledger in `dir/sub`, newest last, each with the witness key that signed it.
