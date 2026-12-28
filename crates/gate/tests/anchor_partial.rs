@@ -1,0 +1,64 @@
+//! An anchor export that stops half way (a full disk, a killed process) leaves nothing under the anchor's name, so the
+//! same export can be run again. Unix only: the stop is made with the shell's file size limit.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const GATE: &str = env!("CARGO_BIN_EXE_entropa-gate");
+
+fn ledger(tag: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("anchor-partial-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("ledger")).unwrap();
+    let k = d.join("platinum.key");
+    std::fs::write(&k, format!("{}\n", "05".repeat(32))).unwrap();
+    std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let req = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic q","output":"SELECT 1","run_id":"run-1","provider":"vertex","model_id":"gemini-3.8-flash","input_tokens":1,"output_tokens":4,"cost_micro_usd":9,"ts":1700000001}"#;
+    entropa_gate::node::record(&d, req).unwrap();
+    d
+}
+
+/// `anchor export --signed` under `limit`, a shell prefix.
+fn export(limit: &str, dir: &Path, out: &Path) -> std::process::Output {
+    Command::new("sh")
+        .arg("-c")
+        .arg(format!(r#"{limit} exec "$@""#))
+        .arg("sh")
+        .arg(GATE)
+        .args(["anchor", "export", "--signed", "--dir"])
+        .arg(dir)
+        .arg("--out")
+        .arg(out)
+        .output()
+        .unwrap()
+}
+
+fn runs_again(dir: &Path, out: &Path) {
+    assert!(!out.exists(), "a cut file holds the anchor's name");
+    let again = export("", dir, out);
+    assert!(again.status.success(), "{again:?}");
+    let text = std::fs::read_to_string(out).unwrap();
+    assert!(entropa_witness::anchor_file::decode_anchor(&text).is_ok());
+}
+
+#[test]
+fn ap1_an_export_killed_while_writing_can_be_run_again() {
+    let d = ledger("ap1");
+    let out = d.join("anchor.json");
+    let cut = export("ulimit -f 1;", &d, &out);
+    assert!(!cut.status.success(), "control: the write was cut");
+    runs_again(&d, &out);
+}
+
+#[test]
+fn ap2_an_export_that_fails_to_write_leaves_no_file_behind() {
+    let d = ledger("ap2");
+    let out = d.join("anchor.json");
+    let cut = export(r#"trap "" XFSZ; ulimit -f 1;"#, &d, &out);
+    assert_eq!(cut.status.code(), Some(1), "control: the write failed");
+    runs_again(&d, &out);
+}
