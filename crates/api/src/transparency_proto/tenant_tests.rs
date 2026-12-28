@@ -88,3 +88,39 @@ async fn tn2_an_old_session_opens_nothing_of_a_later_partner_with_the_same_name(
     }
     assert_eq!(stored_email(&f, "acme-corp"), "third@example.test");
 }
+
+#[tokio::test]
+async fn tn3_a_login_code_sent_before_a_cancel_does_not_open_a_later_partner_with_the_same_name() {
+    let (_f, s) = start().await;
+    assert_eq!(create(&s, "Acme Corp", "first@example.test").await, 200);
+    let now = crate::clock::wall_secs().unwrap();
+    let hash = crate::admin::crypto::hash_key("123456");
+    assert!(crate::dashboard::save_login_code("first@example.test", &hash, "acme-corp", now).await);
+    let cancel = "/api/admin/partners/acme-corp/cancel";
+    assert_eq!(send(&s, "POST", cancel, ADMIN, Value::Null).await.0, 200);
+    assert_eq!(create(&s, "Acme Corp", "third@example.test").await, 200);
+    let body = json!({"email": "first@example.test", "code": "123456"});
+    let (code, _) = send(&s, "POST", "/api/dashboard/login/verify", "", body).await;
+    assert_eq!(code, 401);
+}
+
+#[tokio::test]
+async fn tn4_a_session_still_works_after_the_key_and_the_record_are_rewritten() {
+    let (_f, s) = start().await;
+    assert_eq!(create(&s, "Acme Corp", "first@example.test").await, 200);
+    let session = log_in(&s, "first@example.test", "acme-corp").await;
+    let regenerate = "/api/dashboard/regenerate-key";
+    assert_eq!(
+        send(&s, "POST", regenerate, &session, Value::Null).await.0,
+        200
+    );
+    let update = json!({"display_name": "Acme", "email": "first@example.test", "notes": ""});
+    let (code, _) = send(&s, "POST", "/api/admin/partners/acme-corp", ADMIN, update).await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        send(&s, "GET", "/api/dashboard/me", &session, Value::Null)
+            .await
+            .0,
+        200
+    );
+}
