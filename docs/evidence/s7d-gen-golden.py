@@ -51,12 +51,13 @@ out[f"/api/consistency?old={c['old_size']}&new={c['new_size']}"] = canon(c)
 out["/api/witnesses"] = canon({"items": [json.loads(w) for w in b["witnesses"]]})
 last = b["head"]["size"]
 out[f"/api/witnesses?size={last}"] = canon({"items": [json.loads(w) for w in b["witnesses"] if json.loads(w)["size"] == last]})
-out["/api/actors"] = canon({"items": b["actors"]})
+UNSIGNED = ["attested_by", "may_approve", "role", "status"]  # covered by no signature
+out["/api/actors"] = canon({"items": b["actors"], "unsigned": UNSIGNED})
 for a in b["actors"]:
     mine = [r for r in b["records"] if r["handle"] == a["handle"]]
     kinds = {}
     for r in mine:
         kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
-    out[f"/api/actors/{a['handle']}"] = canon({"actor": a, "kinds": kinds, "records": len(mine)})
+    out[f"/api/actors/{a['handle']}"] = canon({"actor": a, "kinds": kinds, "records": len(mine), "unsigned": UNSIGNED})
 (root / "responses.json").write_text(canon(out))
 print(len(out), "golden responses")
