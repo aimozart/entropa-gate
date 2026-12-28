@@ -86,9 +86,9 @@ for name, (d, allowed) in CRATES.items():
     r = subprocess.run(["cargo", "package", "-p", name, "--locked", "--allow-dirty"], capture_output=True, text=True)
     check(r.returncode == 0, f"cargo package succeeds for {name}" + ("" if r.returncode == 0 else ": " + r.stderr[-400:]))
 
-# one licence for the five crates offered to crates.io: the manifest, the LICENSE file beside it and what the package holds
+# one licence for the crates that go to crates.io (the five offered, and entropa-kms, which release-publish.sh publishes): the manifest, the LICENSE file beside it and what the package holds
 FIVE = {"entropa-winsec": "winsec", "entropa-core": "core", "entropa-egress": "egress", "entropa-witness": "witness",
-        "entropa-approvals": "approvals"}
+        "entropa-approvals": "approvals", "entropa-kms": "kms"}
 
 def licence_ok(declared, text, listed):
     return declared == "Apache-2.0" and text == root_license and "LICENSE" in listed and "LICENSE-MIT" not in listed
