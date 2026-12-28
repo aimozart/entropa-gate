@@ -171,7 +171,7 @@ proptest! {
             prop_assert!(r1.is_err(), "random bytes verified");
             let c1 = verify_c(&bytes, &w.trust, &policy(), Some(&w.rev));
             prop_assert_eq!(&c1, &verify_c(&bytes, &w.trust, &policy(), Some(&w.rev)));
-            prop_assert!(c1.is_err());
+            prop_assert!(!matches!(c1, Ok(_) | Err(Deny::DesignCDisabled)), "random bytes passed every check");
             if let Err(d) = r1 { prop_assert!(!d.as_str().is_empty()); }
             let _ = parse(&bytes);
         }
@@ -200,8 +200,12 @@ proptest! {
         let w = world();
         let mut m = apply(base_c().clone(), &o);
         if let Some(o2) = &o2 { m = apply(m, o2); }
-        if verify_c(&m, &w.trust, &policy(), Some(&w.rev)).is_ok() {
-            prop_assert!(&m == base_c(), "a changed token verified");
+        // control: the unchanged token passes every check, so a change that also does would be seen
+        prop_assert_eq!(verify_c(base_c(), &w.trust, &policy(), Some(&w.rev)).err(), Some(Deny::DesignCDisabled));
+        let r = verify_c(&m, &w.trust, &policy(), Some(&w.rev));
+        prop_assert!(r.is_err(), "a design C token verified");
+        if r.err() == Some(Deny::DesignCDisabled) {
+            prop_assert!(&m == base_c(), "a changed token passed every check");
         }
     }
 }

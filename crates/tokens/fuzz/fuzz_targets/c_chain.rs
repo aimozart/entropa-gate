@@ -1,7 +1,8 @@
 #![no_main]
 //! Design C chains built by the real issuer from random root claims and up to six random narrowing blocks, verified at a random time,
-//! with the root revoked or not. Anything accepted must be at least as narrow as the root and as every block that was appended, inside
-//! its time window, for this node, with a root no longer than the lifetime cap, and with a chain length that counts every block.
+//! with the root revoked or not. Design C is disabled: nothing may verify. The verifier answers so only after every other check has
+//! passed, and a chain that gets that answer must be at least as narrow as the root and as every block that was appended, inside
+//! its time window, for this node and with a root no longer than the lifetime cap. The claims the blocks leave are worked out here.
 use entropa_core::Probe;
 use entropa_tokens::*;
 use libfuzzer_sys::fuzz_target;
@@ -61,11 +62,20 @@ fuzz_target!(|data: &[u8]| {
         rate_cap: i.u16() % 1_000,
         not_before: NOW - 4_000 + i.u16() % 8_000,
         expiry: 0,
-        audience: if i.u8() < 200 { "node-1".into() } else { "node-2".into() },
+        audience: if i.u8() < 200 {
+            "node-1".into()
+        } else {
+            "node-2".into()
+        },
         parent: None,
     };
-    let root = Claims { expiry: root.not_before + 1 + i.u16() % 6_000, ..root };
-    let Ok(mut wallet) = issue_c(key, &root) else { return };
+    let root = Claims {
+        expiry: root.not_before + 1 + i.u16() % 6_000,
+        ..root
+    };
+    let Ok(mut wallet) = issue_c(key, &root) else {
+        return;
+    };
     let mut blocks: Vec<Narrowing> = Vec::new();
     for _ in 0..(i.u8() % 7) {
         let f = i.u8();
@@ -83,25 +93,81 @@ fuzz_target!(|data: &[u8]| {
             blocks.push(n);
         }
     }
-    let policy = Policy { audience: "node-1".into(), now: NOW - 5_000 + i.u16() % 12_000, ..Policy::default() };
+    let policy = Policy {
+        audience: "node-1".into(),
+        now: NOW - 5_000 + i.u16() % 12_000,
+        ..Policy::default()
+    };
     let revoked = i.u8() >= 192;
-    let entries = if revoked { vec![(root.token_id.clone(), policy.now.saturating_sub(1), Reason::Compromise)] } else { vec![] };
+    let entries = if revoked {
+        vec![(
+            root.token_id.clone(),
+            policy.now.saturating_sub(1),
+            Reason::Compromise,
+        )]
+    } else {
+        vec![]
+    };
     let revocations = issue_revocations(key, policy.now, &entries);
-    let Ok(v) = verify_c(&wallet.token, trust, &policy, Some(&revocations)) else { return };
-    let c = &v.claims;
-    assert!(!revoked, "a revoked root verified");
-    assert_eq!(v.chain_len, 1 + blocks.len(), "chain length does not count every block");
-    assert!(check_narrower(&root, c).is_ok(), "effective claims wider than the root");
-    assert!(root.expiry - root.not_before <= policy.max_ttl, "root longer than the cap verified");
-    assert_eq!(c.audience, policy.audience);
-    assert!(policy.now + policy.skew >= c.not_before && policy.now < c.expiry, "verified outside its window");
+    let got = verify_c(&wallet.token, trust, &policy, Some(&revocations));
+    assert!(got.is_err(), "a design C token verified");
+    if got.err() != Some(Deny::DesignCDisabled) {
+        return;
+    }
+    let mut eff = root.clone();
     for b in &blocks {
-        assert!(b.tier.is_none_or(|t| c.tier <= t), "tier wider than a block");
-        assert!(b.corpora.as_ref().is_none_or(|x| subset(&c.corpora, x)), "corpora wider than a block");
-        assert!(b.actions.as_ref().is_none_or(|x| subset(&c.actions, x)), "actions wider than a block");
-        assert!(b.spend_cap.is_none_or(|x| c.spend_cap <= x), "spend cap above a block");
-        assert!(b.rate_cap.is_none_or(|x| c.rate_cap <= x), "rate cap above a block");
-        assert!(b.not_before.is_none_or(|x| c.not_before >= x), "window starts before a block");
-        assert!(b.expiry.is_none_or(|x| c.expiry <= x), "window ends after a block");
+        let b = b.clone();
+        eff.tier = b.tier.unwrap_or(eff.tier);
+        eff.corpora = b.corpora.unwrap_or(eff.corpora);
+        eff.actions = b.actions.unwrap_or(eff.actions);
+        eff.spend_cap = b.spend_cap.unwrap_or(eff.spend_cap);
+        eff.rate_cap = b.rate_cap.unwrap_or(eff.rate_cap);
+        eff.not_before = b.not_before.unwrap_or(eff.not_before);
+        eff.expiry = b.expiry.unwrap_or(eff.expiry);
+    }
+    let c = &eff;
+    assert!(!revoked, "a revoked root verified");
+    assert!(
+        check_narrower(&root, c).is_ok(),
+        "effective claims wider than the root"
+    );
+    assert!(
+        root.expiry - root.not_before <= policy.max_ttl,
+        "root longer than the cap verified"
+    );
+    assert_eq!(c.audience, policy.audience);
+    assert!(
+        policy.now + policy.skew >= c.not_before && policy.now < c.expiry,
+        "verified outside its window"
+    );
+    for b in &blocks {
+        assert!(
+            b.tier.is_none_or(|t| c.tier <= t),
+            "tier wider than a block"
+        );
+        assert!(
+            b.corpora.as_ref().is_none_or(|x| subset(&c.corpora, x)),
+            "corpora wider than a block"
+        );
+        assert!(
+            b.actions.as_ref().is_none_or(|x| subset(&c.actions, x)),
+            "actions wider than a block"
+        );
+        assert!(
+            b.spend_cap.is_none_or(|x| c.spend_cap <= x),
+            "spend cap above a block"
+        );
+        assert!(
+            b.rate_cap.is_none_or(|x| c.rate_cap <= x),
+            "rate cap above a block"
+        );
+        assert!(
+            b.not_before.is_none_or(|x| c.not_before >= x),
+            "window starts before a block"
+        );
+        assert!(
+            b.expiry.is_none_or(|x| c.expiry <= x),
+            "window ends after a block"
+        );
     }
 });
