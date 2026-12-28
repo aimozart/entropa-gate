@@ -222,7 +222,9 @@ pub(crate) async fn login_verify(
         // the account is the one that has this address now: a code sent before a cancel must not open a later partner
         // that took the same slug
         Some(slug) => match crate::admin::store::get_partner_account(&slug).await {
-            Some((p, account)) if p.email.trim().eq_ignore_ascii_case(body.email.trim()) => {
+            Some((p, account))
+                if p.email.trim().to_lowercase() == body.email.trim().to_lowercase() =>
+            {
                 let token = new_session_for(&subject(&slug, &account), now, &secret);
                 Json(json!({"session_token": token})).into_response()
             }
