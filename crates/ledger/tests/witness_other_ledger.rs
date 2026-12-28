@@ -141,6 +141,8 @@ fn bw1_a_statement_for_another_ledger_is_refused() {
         allow_first: true,
     };
     let w = entropa_witness::Witness::new(vec![config], First(Default::default()), witness_key)
+        .unwrap()
+        .with_v3_ledgers(&id, &[hex::encode(OTHER)])
         .unwrap();
     let body = json!({"v": 2, "log_id": id, "checkpoint": line(&OTHER), "consistency": []});
     let statement = w.cosign(&body.to_string(), ts).unwrap();
