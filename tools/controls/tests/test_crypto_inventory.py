@@ -197,7 +197,8 @@ class LocalEndpointTests(unittest.TestCase):
         self.assertTrue(r["cipher_suite"].startswith("TLS_"))
         self.assertTrue(r["group"])
         self.assertEqual(r["chain"][0]["sigalg"], "ecdsa-with-SHA256")
-        self.assertEqual(r["chain"][0]["public_key"][:2], "EC")
+        # the word is OpenSSL's own: 3.5 prints "EC, (prime256v1)", 3.0 prints "id-ecPublicKey, 256 (bit)"
+        self.assertIn(r["chain"][0]["public_key"].split(",")[0], ("EC", "id-ecPublicKey"))
         self.assertIn("localhost", r["san"])
         self.assertTrue(r["hostname_in_san"])
         self.assertGreaterEqual(r["leaf_days_to_expiry"], 28)
