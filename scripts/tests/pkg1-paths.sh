@@ -34,5 +34,12 @@ p="$W/nl/one
 two"; mkdir -p "$W/nl"
 ins "$p" && bad "installed under a prefix with a newline, which the install record cannot hold" || ok "a prefix with a newline is refused"
 [ -z "$(find "$W/nl" -type f)" ] && ok "nothing was written" || bad "files were written"
+echo "== upgrade then rollback under a prefix holding pattern characters"
+P2="$W/pkg2"; cp -r "$P" "$P2"; echo 2.0 > "$P2/VERSION"
+p="$W/y[/.local"; mkdir -p "$W/y["
+ins "$p" || bad "setup"
+sh "$P2/upgrade.sh" --pubkey ab --prefix "$p" >/dev/null 2>&1 || bad "setup: upgrade failed"
+sh "$p/share/entropa-gate/rollback.sh" >/dev/null 2>&1 && ok "rollback succeeds" || bad "rollback failed part way"
+grep -qx 'version 1.0' "$p/share/entropa-gate/install-record" && ok "the record names the restored version" || bad "the record still names the other version"
 echo "work directory: $W"
 exit $fail
