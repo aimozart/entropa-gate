@@ -20,6 +20,7 @@ pub mod record;
 #[doc(hidden)]
 pub mod sealed;
 pub mod send;
+mod strict_json;
 pub mod v2;
 pub mod views;
 #[doc(hidden)]
