@@ -37,6 +37,9 @@ fn verify(args: &[String]) -> i32 {
 
 fn main() {
     let mut a: Vec<String> = std::env::args().collect();
+    if a.get(1).map(String::as_str) == Some("verify-bundle") {
+        std::process::exit(2);
+    }
     if a.get(1).map(String::as_str) == Some("verify") {
         std::process::exit(verify(&a));
     }
