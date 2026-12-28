@@ -4,7 +4,7 @@ A short map of the parts. Each part is a separate crate in this repository.
 
 ## The log
 
-- Records are appended to a Merkle log; after each append a checkpoint (the tree size and root) is signed with ML-DSA-65, a post-quantum signature scheme. [evidence: crates/core/src/merkle.rs, crates/core/src/pqc.rs, crates/core/src/transparency_log/checkpoint.rs]
+- Records are appended to a Merkle log; after each append a checkpoint (the tree size and root) is signed with ML-DSA-65, a post-quantum (PQC) signature scheme (NIST FIPS 204). [evidence: crates/core/src/merkle.rs, crates/core/src/pqc.rs, crates/core/src/transparency_log/checkpoint.rs]
 - A reader can ask for a receipt (an inclusion proof) for a record and for a consistency proof between two checkpoints. [evidence: crates/core/src/transparency_log/mod.rs, crates/core/src/transparency_log/batch_receipt.rs]
 - Events written to the log use a closed vocabulary: kinds, labels, decisions and reasons are fixed lists, and free text is hashed and dropped rather than stored. [evidence: crates/ledger/src/vocab.rs, crates/ledger/src/platinum.rs]
 - One network-free implementation validates a request, signs it and appends it with a signed checkpoint, and another verifies a whole ledger offline; the node and the client program share it. It was introduced with byte-for-byte pins taken from the older code. [evidence: crates/nodecore/src/lib.rs, a stage record (not published)]
