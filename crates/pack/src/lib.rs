@@ -456,11 +456,14 @@ fn new_file(p: &Path, bytes: &[u8], mode: u32) -> Result<(), PackError> {
 /// The directory one install copies into before the copy takes the version name.
 #[cfg(unix)]
 fn incoming_dir(parent: &Path, version: &str) -> PathBuf {
+    // the clock alone does not tell two calls apart: threads of one process can read the same value
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     parent.join(format!(
-        ".incoming-{version}-{}-{nanos}",
+        ".incoming-{version}-{}-{seq}-{nanos}",
         std::process::id()
     ))
 }
