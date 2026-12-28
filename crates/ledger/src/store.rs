@@ -397,7 +397,8 @@ fn text_lines(text: &str) -> Result<Vec<String>, LoadError> {
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(LoadError::Partial(corrupt("file ends with a partial line")));
     }
-    Ok(text.lines().map(str::to_string).collect())
+    // split at the newline only, as the bounded reader does: a carriage return is part of the line
+    Ok(text.split_terminator('\n').map(str::to_string).collect())
 }
 
 impl Core {
