@@ -191,14 +191,13 @@ fn run_check(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
 
 /// Write `bytes` to a new file at `path` (never over an existing one). The name appears only with all of the content: the
 /// bytes go to a working file beside it first, so a stopped write does not leave a cut file that blocks the next export.
-/// A killed process can leave the working file (`<name>.partial-..`).
+/// A killed process can leave the working file (`.anchor-partial-..`).
 fn write_new_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".partial-{}-{nanos}", std::process::id()));
-    let work = PathBuf::from(name);
+    // in the same directory, under a name whose length does not depend on the name asked for
+    let work = path.with_file_name(format!(".anchor-partial-{}-{nanos}", std::process::id()));
     write_new(&work, bytes)?;
     // a link, unlike a rename, refuses a name that is taken
     let linked = match std::fs::hard_link(&work, path) {
