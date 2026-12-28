@@ -121,7 +121,13 @@ impl<C: KmsClient> CheckpointSigner for KmsSigner<C> {
                 sig.len()
             )));
         }
-        Ok(hex::encode(sig))
+        let sig = hex::encode(sig);
+        if !entropa_core::verify_hex(&self.pubkey_hex(), msg, &sig) {
+            return Err(SignError::Backend(
+                "the signature does not verify under the key's public key".into(),
+            ));
+        }
+        Ok(sig)
     }
 }
 
