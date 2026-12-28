@@ -171,7 +171,7 @@ proptest! {
             prop_assert!(r1.is_err(), "random bytes verified");
             let c1 = verify_c(&bytes, &w.trust, &policy(), Some(&w.rev));
             prop_assert_eq!(&c1, &verify_c(&bytes, &w.trust, &policy(), Some(&w.rev)));
-            prop_assert!(c1.is_err());
+            prop_assert!(!matches!(c1, Ok(_) | Err(Deny::DesignCDisabled)), "random bytes passed every check");
             if let Err(d) = r1 { prop_assert!(!d.as_str().is_empty()); }
             let _ = parse(&bytes);
         }
@@ -200,8 +200,12 @@ proptest! {
         let w = world();
         let mut m = apply(base_c().clone(), &o);
         if let Some(o2) = &o2 { m = apply(m, o2); }
-        if verify_c(&m, &w.trust, &policy(), Some(&w.rev)).is_ok() {
-            prop_assert!(&m == base_c(), "a changed token verified");
+        // control: the unchanged token passes every check, so a change that also does would be seen
+        prop_assert_eq!(verify_c(base_c(), &w.trust, &policy(), Some(&w.rev)).err(), Some(Deny::DesignCDisabled));
+        let r = verify_c(&m, &w.trust, &policy(), Some(&w.rev));
+        prop_assert!(r.is_err(), "a design C token verified");
+        if r.err() == Some(Deny::DesignCDisabled) {
+            prop_assert!(&m == base_c(), "a changed token passed every check");
         }
     }
 }
@@ -304,16 +308,15 @@ proptest! {
         let root = root_claims();
         let mut wallet: Wallet = issue_c(&w.issuer, &root).unwrap();
         let mut model = root.clone();
-        let mut appended = 0usize;
-        for n in &seq {
+                for n in &seq {
             let expect = model_apply(&model, n);
             match (append_c(&wallet, n), expect) {
-                (Ok(next), Some(m)) => { wallet = next; model = m; appended += 1; }
+                (Ok(next), Some(m)) => { wallet = next; model = m; }
                 (Err(_), None) => {
                     let bad = append_c_unchecked(&wallet, n);
                     if bad.token != wallet.token {
                         let r = verify_c(&bad.token, &w.trust, &policy(), Some(&w.rev));
-                        prop_assert!(r.is_err(), "a widening block signed with the real key verified: {:?}", n);
+                        prop_assert!(!matches!(r, Ok(_) | Err(Deny::DesignCDisabled)), "a widening block signed with the real key passed: {:?}", n);
                     }
                 }
                 (Ok(_), None) => prop_assert!(false, "the library accepted a widening block: {:?}", n),
@@ -322,14 +325,9 @@ proptest! {
         }
         let v = verify_c(&wallet.token, &w.trust, &Policy { now: model.not_before.max(NOW), ..policy() }, Some(&entropa_tokens::empty_revocations(&w.issuer, model.not_before.max(NOW))));
         match v {
-            Ok(v) => {
-                prop_assert_eq!(&v.claims, &model);
-                prop_assert!(model_apply(&root, &Narrowing {
-                    tier: Some(v.claims.tier), corpora: Some(v.claims.corpora.clone()), actions: Some(v.claims.actions.clone()),
-                    spend_cap: Some(v.claims.spend_cap), rate_cap: Some(v.claims.rate_cap), not_before: Some(v.claims.not_before), expiry: Some(v.claims.expiry),
-                }).is_some(), "effective claims exceed the root");
-                prop_assert_eq!(v.chain_len, 1 + appended);
-            }
+            Ok(_) => prop_assert!(false, "a design C token verified"),
+            // the chain passed every check: the last answer is that design C is off
+            Err(Deny::DesignCDisabled) => {}
             // only a policy refusal (the narrowed window, the TTL cap) may stop a valid chain, never a signature or a widening
             Err(d) => prop_assert!(matches!(d, Deny::NotYetValid | Deny::Expired | Deny::TtlTooLong), "{:?}", d),
         }
@@ -355,6 +353,6 @@ proptest! {
         let t = issue_a(&w.issuer, &claims).unwrap();
         prop_assert_eq!(verify_a(&t, &w.trust, &policy(), Some(&w.rev), None).unwrap().claims, claims.clone());
         let wc = issue_c(&w.issuer, &claims).unwrap();
-        prop_assert_eq!(verify_c(&wc.token, &w.trust, &policy(), Some(&w.rev)).unwrap().claims, claims);
+        prop_assert_eq!(verify_c(&wc.token, &w.trust, &policy(), Some(&w.rev)).map(|v| v.claims), Err(Deny::DesignCDisabled));
     }
 }

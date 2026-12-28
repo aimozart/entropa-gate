@@ -72,5 +72,8 @@ fn c2_a_design_c_root_that_names_a_parent_is_denied_parent_missing() {
     );
     // a root without a parent still verifies (unchanged)
     let w = issue_c(&p, &claims(5)).unwrap();
-    assert!(verify_c(&w.token, &t, &policy(), Some(&rev)).is_ok());
+    assert_eq!(
+        verify_c(&w.token, &t, &policy(), Some(&rev)).unwrap_err(),
+        entropa_tokens::Deny::DesignCDisabled
+    );
 }

@@ -405,11 +405,8 @@ fn verify_c_with(
         ids.push(p.as_str());
     }
     check_revocation(&ids, revocations, trust, policy, seen)?;
-    Ok(Verified {
-        token_id: t.root_claims.token_id.clone(),
-        chain_len: 1 + t.blocks.len(),
-        claims: eff,
-    })
+    // every check above still answers first with its own reason; what passes them all is refused here
+    Err(Deny::DesignCDisabled)
 }
 
 /// Append a block signed by `signer`. `check_narrow` refuses a widening block; `check_key` requires `signer` to be the committed key.
