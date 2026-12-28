@@ -124,3 +124,16 @@ async fn tn4_a_session_still_works_after_the_key_and_the_record_are_rewritten() 
         200
     );
 }
+
+#[tokio::test]
+async fn tn5_a_login_matches_the_address_the_way_the_code_was_addressed() {
+    let (_f, s) = start().await;
+    assert_eq!(create(&s, "Umlaut", "Ärger@Example.test").await, 200);
+    let session = log_in(&s, " ärger@example.test ", "umlaut").await;
+    assert_eq!(
+        send(&s, "GET", "/api/dashboard/me", &session, Value::Null)
+            .await
+            .0,
+        200
+    );
+}
