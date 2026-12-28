@@ -24,4 +24,4 @@ What the system is meant to withstand, how that was tested, and what it does not
 - **Whether an AI decision was correct.** A signature or a log shows who recorded what and that it was not changed afterwards; it does not show the decision was right. [evidence: not published]
 - **Real personal or patient data.** Only synthetic data is used; the project policy forbids real data. [evidence: not published]
 - **Availability and denial of service.** No claim is made; the work so far measured correctness and refusal, not load. [evidence: docs/evidence/s2/]
-- **Verification inside a web browser.** A browser verifier is built (the bundle check compiled to WebAssembly, used by the explorers); it has had no independent review, and a page served by the same server as the ledger can lie (see above). [evidence: crates/bundle-verify]
+- **Verification inside a web browser.** A browser verifier is built (the bundle check compiled to WebAssembly; the public explorers use a JavaScript one); neither has had an independent review, and a page served by the same server as the ledger can lie (see above). [evidence: crates/bundle-verify]
