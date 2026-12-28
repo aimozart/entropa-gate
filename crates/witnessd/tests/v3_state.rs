@@ -22,6 +22,8 @@ fn vs1_a_v3_checkpoint_is_cosigned_with_the_file_store() {
         FileStateStore::open(&dir).unwrap(),
         Probe::spawn(),
     )
+    .unwrap()
+    .with_v3_ledgers(&id, &[hex::encode([7u8; 32])])
     .unwrap();
     let v3 = sign_v3(
         &log,

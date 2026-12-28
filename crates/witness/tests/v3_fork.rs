@@ -50,6 +50,9 @@ fn vf1_a_fork_sent_as_v3_is_not_signed() {
 fn vf2_a_fork_of_a_v3_history_sent_as_v1_is_not_signed() {
     let log = log_with(5);
     let (w, _store) = witness(&log, true);
+    let w = w
+        .with_v3_ledgers(&log.log_id(), &[hex::encode([7u8; 32])])
+        .unwrap();
     let seen = log.checkpoint(5, TS);
     let v3 = sign_v3(
         &log.probe,
