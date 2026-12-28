@@ -45,3 +45,25 @@ fn cl2_a_line_over_the_limit_is_refused_by_every_reader() {
     assert!(MemoryStore::from_ledger_bytes(&records, &checkpoints, b"", None).is_err());
     assert!(FileStore::open(&d).is_err());
 }
+
+#[test]
+fn cl3_a_carriage_return_counts_toward_the_limit_in_every_reader() {
+    let (d, records, checkpoints) = padded("cr", MAX_CHECKPOINT_LINE);
+    let checkpoints = String::from_utf8(checkpoints)
+        .unwrap()
+        .replace('\n', "\r\n");
+    std::fs::write(d.join("checkpoints.log"), &checkpoints).unwrap();
+    assert!(read_raw(&d).is_err(), "control: the bounded reader");
+    assert!(FileStore::open_read_only(&d).is_err());
+    assert!(MemoryStore::from_ledger_bytes(&records, checkpoints.as_bytes(), b"", None).is_err());
+}
+
+#[test]
+fn cl4_a_record_line_ending_in_a_carriage_return_is_refused_by_every_reader() {
+    let (d, records, checkpoints) = padded("crr", 20_000);
+    let records = String::from_utf8(records).unwrap().replace('\n', "\r\n");
+    std::fs::write(d.join("records.log"), &records).unwrap();
+    assert!(read_raw(&d).is_err(), "control: the bounded reader");
+    assert!(FileStore::open_read_only(&d).is_err());
+    assert!(MemoryStore::from_ledger_bytes(records.as_bytes(), &checkpoints, b"", None).is_err());
+}
