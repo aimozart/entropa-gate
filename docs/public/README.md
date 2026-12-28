@@ -14,4 +14,5 @@ All data here is synthetic. The signing keys used in the examples are throwaway 
 | [RUN-IN-CONTAINER.md](RUN-IN-CONTAINER.md) | Running the checks in a clean container |
 | [RESULTS.md](RESULTS.md) | Measured results of the held-out runs, failures first |
 | [KNOWN-LIMITS.md](KNOWN-LIMITS.md) | What is not done, not tested or not decided |
+| [RISK-COVERAGE.md](RISK-COVERAGE.md) | Risk lists mapped to controls, tests and measured results |
 | [GLOSSARY.md](GLOSSARY.md) | The words used |
