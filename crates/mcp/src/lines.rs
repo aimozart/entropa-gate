@@ -4,10 +4,74 @@
 //! the protocol layer answers with an error naming `entropa/request_too_large`, so memory stays
 //! bounded and the server keeps working.
 
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::Semaphore;
 
 /// Largest accepted request line: 1 MiB.
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+/// The most requests passed on and not yet answered.
+pub const MAX_IN_FLIGHT: usize = 32;
+
+/// How long a request waits for a free place before it is passed on without one. A request that never gets an answer (a
+/// repeated id, a cancelled one) would otherwise hold its place for good; with no answers at all, one request per wait
+/// still goes through.
+const MAX_WAIT: Duration = Duration::from_secs(1);
+
+/// The places for requests in flight: the line pump takes one per request, [`Paced`] gives one back per line answered.
+pub fn places() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(MAX_IN_FLIGHT))
+}
+
+/// Wait for a free place if `line` is a request (it has a method and an id).
+async fn take_place(places: Option<&Semaphore>, line: &[u8]) {
+    let Some(places) = places else { return };
+    if !serde_json::from_slice::<Head>(line).is_ok_and(|h| h.id.is_some() && h.method.is_some()) {
+        return;
+    }
+    if let Ok(Ok(place)) = tokio::time::timeout(MAX_WAIT, places.acquire()).await {
+        place.forget();
+    }
+}
+
+/// The server's output: each line written frees a place.
+pub struct Paced<W> {
+    inner: W,
+    places: Arc<Semaphore>,
+}
+
+impl<W> Paced<W> {
+    /// `inner`, freeing places of `places` as lines are written to it.
+    pub fn new(inner: W, places: Arc<Semaphore>) -> Paced<W> {
+        Paced { inner, places }
+    }
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for Paced<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let written = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = written {
+            let lines = buf.iter().take(n).filter(|b| **b == b'\n').count();
+            let room = MAX_IN_FLIGHT.saturating_sub(self.places.available_permits());
+            self.places.add_permits(lines.min(room));
+        }
+        written
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 const REPLACEMENT: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":\"request_too_large\",\"method\":\"entropa/request_too_large\"}\n";
 
@@ -15,6 +79,7 @@ const REPLACEMENT: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":\"request_too_large\",\
 #[derive(serde::Deserialize)]
 struct Head {
     id: Option<serde_json::Value>,
+    method: Option<serde::de::IgnoredAny>,
 }
 
 /// The request that stands in for a line the protocol layer could not read, under the line's own id when that much can be
@@ -30,8 +95,8 @@ fn unreadable(line: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let id = match serde_json::from_slice::<Head>(line) {
-        Ok(Head { id: None }) => return None,
-        Ok(Head { id: Some(id) }) if id.is_string() || id.is_number() => id,
+        Ok(Head { id: None, .. }) => return None,
+        Ok(Head { id: Some(id), .. }) if id.is_string() || id.is_number() => id,
         _ => serde_json::Value::from("unreadable_request"),
     };
     let request =
@@ -40,10 +105,16 @@ fn unreadable(line: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Write one complete request line, or what stands in for it.
-async fn forward<W: AsyncWrite + Unpin>(output: &mut W, line: &mut Vec<u8>) -> std::io::Result<()> {
+async fn forward<W: AsyncWrite + Unpin>(
+    output: &mut W,
+    line: &mut Vec<u8>,
+    places: Option<&Semaphore>,
+) -> std::io::Result<()> {
     if let Some(stand_in) = unreadable(line) {
+        take_place(places, &stand_in).await;
         return output.write_all(&stand_in).await;
     }
+    take_place(places, line).await;
     line.push(b'\n');
     output.write_all(line).await
 }
@@ -51,10 +122,33 @@ async fn forward<W: AsyncWrite + Unpin>(output: &mut W, line: &mut Vec<u8>) -> s
 /// Copy `input` to `output` line by line, replacing any line longer than `max_line_bytes` (and any line that cannot be
 /// read as JSON).
 /// Returns when `input` ends (the caller then drops `output`, which ends the protocol session).
-pub async fn pump_bounded<R, W>(
+pub async fn pump_bounded<R, W>(input: R, output: W, max_line_bytes: usize) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    pump(input, output, max_line_bytes, None).await
+}
+
+/// [`pump_bounded`], passing requests on no faster than they are answered (see [`Paced`]).
+pub async fn pump_paced<R, W>(
+    input: R,
+    output: W,
+    max_line_bytes: usize,
+    places: Arc<Semaphore>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    pump(input, output, max_line_bytes, Some(&places)).await
+}
+
+async fn pump<R, W>(
     input: R,
     mut output: W,
     max_line_bytes: usize,
+    places: Option<&Semaphore>,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -68,9 +162,10 @@ where
         if chunk.is_empty() {
             // end of input: flush a final line that had no trailing newline
             if too_long {
+                take_place(places, REPLACEMENT).await;
                 output.write_all(REPLACEMENT).await?;
             } else if !line.is_empty() {
-                forward(&mut output, &mut line).await?;
+                forward(&mut output, &mut line, places).await?;
             }
             output.flush().await?;
             return Ok(());
@@ -91,9 +186,10 @@ where
         reader.consume(take);
         if found_newline {
             if too_long {
+                take_place(places, REPLACEMENT).await;
                 output.write_all(REPLACEMENT).await?;
             } else {
-                forward(&mut output, &mut line).await?;
+                forward(&mut output, &mut line, places).await?;
             }
             output.flush().await?;
             line.clear();
