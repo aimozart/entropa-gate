@@ -11,3 +11,4 @@ guidance; nothing here is a claim of conformance.
 | [method/enforcement.md](method/enforcement.md) | What code enforces and what only an instruction asks |
 | [method/standards.md](method/standards.md) | How it maps to NIST and NCSC/CISA guidance, and where it differs |
 | [method/gaps.md](method/gaps.md) | What is missing |
+| [method/roles.md](method/roles.md) | Who does what, and what stays with a person |
