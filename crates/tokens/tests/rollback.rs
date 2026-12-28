@@ -176,7 +176,11 @@ fn rb4_design_c_tokens_follow_the_same_rule() {
     let trust = trust_of(&k);
     let seen = RevocationsSeen::default();
     let t = issue_c(&k, &claims(9)).unwrap().token;
-    assert!(verify_c_seen(&t, &trust, &policy(), Some(&list(&k, NOW - 10, &[])), &seen).is_ok());
+    assert_eq!(
+        verify_c_seen(&t, &trust, &policy(), Some(&list(&k, NOW - 10, &[])), &seen)
+            .map(|v| v.token_id),
+        Err(Deny::DesignCDisabled)
+    );
     assert_eq!(
         verify_c_seen(&t, &trust, &policy(), Some(&list(&k, NOW - 11, &[])), &seen)
             .map(|v| v.token_id),

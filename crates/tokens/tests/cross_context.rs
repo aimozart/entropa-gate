@@ -115,7 +115,10 @@ fn x1_controls_the_hand_built_tokens_verify_when_built_exactly_as_the_library_bu
         "byte-identical to the library's token"
     );
     let c = c_root(&p, &claims(), "c-root", None);
-    assert!(verify_c(&c, &t, &policy(), Some(&rev)).is_ok());
+    assert_eq!(
+        verify_c(&c, &t, &policy(), Some(&rev)).unwrap_err(),
+        Deny::DesignCDisabled
+    );
 }
 
 #[test]
@@ -210,15 +213,16 @@ fn block_variant(w: &entropa_tokens::Wallet, tag: &str, drop: Option<&str>) -> V
 fn x4_blocks_signed_over_the_wrong_tag_or_a_missing_field_never_verify() {
     let (p, t, rev) = world();
     let w = issue_c(&p, &claims()).unwrap();
-    assert!(
+    assert_eq!(
         verify_c(
             &block_variant(&w, "c-block", None),
             &t,
             &policy(),
             Some(&rev)
         )
-        .is_ok(),
-        "control: the hand-built block verifies"
+        .unwrap_err(),
+        Deny::DesignCDisabled,
+        "control: the hand-built block passes every other check"
     );
     for tag in ["c-root", "a-token", "revocations", ""] {
         assert_eq!(
@@ -263,8 +267,8 @@ fn x5_a_delegates_later_block_cannot_be_moved_onto_a_different_ancestor_that_com
         },
     )
     .unwrap();
-    let honest = verify_c(&delegate.token, &t, &policy(), Some(&rev)).unwrap();
-    assert_eq!(honest.claims.corpora.len(), 1);
+    let honest = verify_c(&delegate.token, &t, &policy(), Some(&rev));
+    assert_eq!(honest.unwrap_err(), Deny::DesignCDisabled);
     // the delegator builds a WIDER first block that commits the SAME public key K1, and moves the delegate's block onto it
     let k1 = match parse(&narrowed.token).unwrap().get("blocks") {
         Some(Json::Array(b)) => b[0]

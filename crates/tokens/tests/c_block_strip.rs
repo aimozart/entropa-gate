@@ -58,18 +58,10 @@ fn bs1_deleting_the_narrowing_blocks_is_refused() {
         },
     )
     .unwrap();
-    let got = verify_c(&narrowed.token, &trust, &policy, Some(&revocations)).unwrap();
-    assert_eq!(
-        (got.claims.spend_cap, got.claims.tier),
-        (1, Tier::T0),
-        "control"
-    );
+    let got = verify_c(&narrowed.token, &trust, &policy, Some(&revocations));
+    assert_eq!(got.map(|v| v.chain_len), Err(Deny::DesignCDisabled));
 
     let stripped = without_last(&narrowed.token, 1);
     let got = verify_c(&stripped, &trust, &policy, Some(&revocations));
-    assert!(
-        got.is_err(),
-        "the delegate got the parent's rights back: {:?}",
-        got.map(|v| v.claims)
-    );
+    assert_eq!(got.map(|v| v.chain_len), Err(Deny::DesignCDisabled));
 }
