@@ -40,7 +40,7 @@ class T(unittest.TestCase):
             for b in r["bars"]:
                 if b["result"] == "fail":
                     want = (f"{b['numerator']}/{b['denominator']}" if b["numerator"] is not None else b["value"])
-                    line = next((l for l in text.splitlines() if l.startswith("- ") and r["id"] in l and b["name"] in l), None)
+                    line = next((l for l in text.splitlines() if l.startswith(f"- {r['id']}, ") and b["name"] in l), None)
                     self.assertIsNotNone(line, f"{r['id']} {b['name']}")
                     self.assertIn(want, line)
 
