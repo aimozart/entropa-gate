@@ -526,8 +526,15 @@ fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), 
     if installed.manifest_sha256 != p.manifest_sha256 {
         return Err(PackError::HashMismatch);
     }
-    // the rename fails if another install made the version directory meanwhile: nothing is overwritten
-    std::fs::rename(&tmp, &dest).map_err(|_| PackError::VersionConflict)?;
+    // the rename fails if another install made the version directory meanwhile: nothing is overwritten. The same pack there is
+    // the same answer as finding it installed at the start; this copy stays under its .incoming name
+    if std::fs::rename(&tmp, &dest).is_err() {
+        no_linked_dirs(data, &p.name, &p.version)?;
+        return match verify(&dest, key_hex) {
+            Ok(q) if q.manifest_sha256 == p.manifest_sha256 => Ok((q, false)),
+            _ => Err(PackError::VersionConflict),
+        };
+    }
     Ok((
         Pack {
             dir: dest,
