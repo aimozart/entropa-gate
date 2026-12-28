@@ -806,3 +806,42 @@ fn k17_a_duplicated_or_unknown_key_in_a_checkpoint_line_is_a_format_error_for_ch
         std::fs::remove_dir_all(&c).ok();
     }
 }
+
+#[test]
+fn k18_a_signed_anchor_whose_signed_fields_were_altered_is_refused_with_exit_3() {
+    let root =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("k18-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let d = ledger(&root, "node", 0x18, "k18", 3);
+    let good = root.join("good.anchor");
+    assert_eq!(export(&d, &good, true).0, 0);
+    let text = std::fs::read_to_string(&good).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let with = |field: &str, value: serde_json::Value| {
+        let mut v = parsed.clone();
+        assert!(!v["checkpoint"][field].is_null(), "no field {field}");
+        v["checkpoint"][field] = value;
+        let f = root.join(format!("{field}.anchor"));
+        std::fs::write(&f, format!("{v}\n")).unwrap();
+        f
+    };
+    // control: the same file written again the same way is accepted
+    let same = with("timestamp", parsed["checkpoint"]["timestamp"].clone());
+    assert_eq!(check(&d, &["--anchor", same.to_str().unwrap()]).0, 0);
+    let cp = &parsed["checkpoint"];
+    let other = |field: &str| serde_json::Value::from(flip(cp[field].as_str().unwrap(), 10));
+    for (field, value) in [
+        ("signature", other("signature")),
+        ("prev", other("prev")),
+        (
+            "timestamp",
+            serde_json::Value::from(cp["timestamp"].as_u64().unwrap() + 1),
+        ),
+    ] {
+        let f = with(field, value);
+        let r = check(&d, &["--anchor", f.to_str().unwrap()]);
+        assert_eq!(r.0, 3, "{field}: {r:?}");
+        assert!(r.1.is_empty(), "{field}: no verdict is printed: {r:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
