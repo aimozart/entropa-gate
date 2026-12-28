@@ -1323,6 +1323,36 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
     Ok(r.index)
 }
 
+/// The terms the ledger holds for the request that the recorded event at `index` names or answers. An approval signs the
+/// request id, which covers neither the lifetime nor the short label, so a caller shows these.
+pub fn approval_terms(dir: &Path, index: u64) -> Res<String> {
+    let events = read_approvals(dir)?;
+    let missing = || GateError::Invalid("no such request".into());
+    let id = &usize::try_from(index)
+        .ok()
+        .and_then(|i| events.get(i))
+        .ok_or_else(missing)?
+        .event
+        .request_id;
+    events
+        .iter()
+        .find_map(|s| match &s.event.body {
+            Body::Request {
+                action_class,
+                subject_hash,
+                subject_ref,
+                valid_for_secs,
+                ..
+            } if &s.event.request_id == id => Some(format!(
+                "request={id} class={} subject={subject_hash} ref={subject_ref} valid_for_secs={valid_for_secs} expires={}",
+                action_class.as_str(),
+                s.event.ts.saturating_add(*valid_for_secs)
+            )),
+            _ => None,
+        })
+        .ok_or_else(missing)
+}
+
 /// Replay the approvals ledger under the current directory.
 pub fn approvals_state(dir: &Path, now: u64) -> Res<State> {
     let directory =
