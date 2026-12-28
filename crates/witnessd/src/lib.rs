@@ -72,15 +72,23 @@ pub(crate) fn fail(m: &str) -> StoreError {
 }
 
 pub(crate) fn check_id(log_id: &str) -> Result<(), StoreError> {
-    if log_id.len() == 64
-        && log_id
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    let hex64 =
+        |s: &str| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    // a v3 checkpoint's state is kept under `<log id>/<ledger id>`
+    let ok = match log_id.split_once('/') {
+        Some((log, ledger)) => hex64(log) && hex64(ledger),
+        None => hex64(log_id),
+    };
+    if ok {
         Ok(())
     } else {
         Err(fail("bad log id"))
     }
+}
+
+/// The part of a state file's name: the id, with the `/` of a v3 id as `.` (never a directory).
+fn file_id(log_id: &str) -> String {
+    log_id.replace('/', ".")
 }
 
 impl FileStateStore {
@@ -125,7 +133,7 @@ impl FileStateStore {
 
     fn read(&self, log_id: &str) -> Result<Option<(State, Option<u64>, String)>, StoreError> {
         check_id(log_id)?;
-        let p = self.dir.join(format!("{log_id}.state"));
+        let p = self.dir.join(format!("{}.state", file_id(log_id)));
         let text = match std::fs::read_to_string(&p) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -153,8 +161,8 @@ impl FileStateStore {
         if current.as_deref() != expected {
             return Err(StoreError::Conflict);
         }
-        let p = self.dir.join(format!("{log_id}.state"));
-        let tmp = self.dir.join(format!("{log_id}.tmp"));
+        let p = self.dir.join(format!("{}.state", file_id(log_id)));
+        let tmp = self.dir.join(format!("{}.tmp", file_id(log_id)));
         // on disk before the caller can return a statement for it: sync the file, rename, sync the directory
         let mut f = std::fs::File::create(&tmp).map_err(|_| fail("cannot write the state"))?;
         use std::io::Write;
@@ -253,7 +261,9 @@ impl StateStore for FileStateStore {
         check_id(log_id)?;
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
         let _os = self.dir_lock()?;
-        let p = self.dir.join(format!("{log_id}.equivocation.log"));
+        let p = self
+            .dir
+            .join(format!("{}.equivocation.log", file_id(log_id)));
         let n = std::fs::read_to_string(&p)
             .map(|t| t.lines().count())
             .unwrap_or(0);
@@ -387,6 +397,7 @@ fn status(e: &WitnessError) -> (StatusCode, &'static str) {
         WitnessError::BadSignature => (StatusCode::FORBIDDEN, "bad signature"),
         WitnessError::FirstNotAllowed => (StatusCode::CONFLICT, "first checkpoint not accepted"),
         WitnessError::Rollback => (StatusCode::CONFLICT, "rollback"),
+        WitnessError::LedgerNotAccepted => (StatusCode::CONFLICT, "ledger not accepted"),
         WitnessError::Equivocation => (StatusCode::CONFLICT, "equivocation"),
         WitnessError::BadConsistency => (StatusCode::CONFLICT, "inconsistent"),
         WitnessError::StoreConflict => (StatusCode::SERVICE_UNAVAILABLE, "retry"),
@@ -427,6 +438,20 @@ pub fn app<S>(
 where
     S: StateStore + Send + Sync + 'static,
 {
+    app_with_ledgers(cfg, Vec::new(), store, signer)
+}
+
+/// [`app`] with the v3 ledger lists: `(log public key hex, ledger ids)`. A log with a list takes v3 checkpoints of those
+/// ledgers only; a log without one takes no v3 checkpoint. A bad list is a start-up error.
+pub fn app_with_ledgers<S>(
+    cfg: WitnessConfig,
+    v3_ledgers: Vec<(String, Vec<String>)>,
+    store: S,
+    signer: Box<dyn CheckpointSigner + Send + Sync>,
+) -> Result<Router, String>
+where
+    S: StateStore + Send + Sync + 'static,
+{
     let logs = cfg
         .logs
         .into_iter()
@@ -450,6 +475,12 @@ where
     let w = Witness::new(logs, BoxStore(Box::new(store)), BoxSigner(signer))
         .map_err(|e| format!("bad configuration: {e:?}"))?
         .with_max_future_secs(future);
+    let mut w = w;
+    for (pubkey_hex, ledgers) in &v3_ledgers {
+        w = w
+            .with_v3_ledgers(&log_id_for(pubkey_hex), ledgers)
+            .map_err(|e| format!("bad configuration: {e:?}"))?;
+    }
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/pubkey", get(pubkey))
