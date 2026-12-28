@@ -62,3 +62,13 @@ fn ap2_an_export_that_fails_to_write_leaves_no_file_behind() {
     assert_eq!(cut.status.code(), Some(1), "control: the write failed");
     runs_again(&d, &out);
 }
+
+#[test]
+fn ap3_a_name_near_the_file_system_limit_is_still_written() {
+    let d = ledger("ap3");
+    let out = d.join("a".repeat(250));
+    let got = export("", &d, &out);
+    assert!(got.status.success(), "{got:?}");
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(entropa_witness::anchor_file::decode_anchor(&text).is_ok());
+}
