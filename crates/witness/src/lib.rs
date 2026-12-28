@@ -5,6 +5,11 @@
 //! statement, stores the new state with compare-and-swap, and only then returns the statement. No
 //! cloud types and no I/O live here: state comes from a [`StateStore`], time from the caller.
 
+// compiles and runs the README example as a doctest
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 use entropa_core::anchor::AnyCheckpoint;
 use entropa_core::transparency_log::Checkpoint;
 
@@ -21,8 +26,7 @@ pub use statement::{
 };
 pub use witness::{Witness, DEFAULT_MAX_FUTURE_SECS};
 
-/// The marker the S5b stubs answered with. Kept so the S5b test helpers still compile; the
-/// finished crate never produces it.
+/// A marker no code path returns. Kept so that existing test helpers still compile.
 pub const NOT_IMPLEMENTED: &str = "not yet implemented";
 /// Largest request body the decoder reads, in bytes (64 KiB).
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -37,7 +41,7 @@ pub const NO_PREVIOUS_ROOT: &str =
 /// Why a request was refused or a statement could not be built. Nothing here is ever signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WitnessError {
-    /// Never produced by the finished crate (kept for the S5b test helpers).
+    /// Never produced by the crate (kept for test helpers).
     NotImplemented,
     /// Malformed JSON, wrong shape, unknown field, bad hex or number.
     Invalid(String),
