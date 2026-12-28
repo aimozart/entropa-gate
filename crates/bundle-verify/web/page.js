@@ -53,11 +53,19 @@ function check(bytes,pins){
     show(code,json);
   });
 }
-input.addEventListener("change",function(){
+var latest=0;
+function run(){
   var f=input.files&&input.files[0];if(!f)return;
-  verdict.textContent="Checking...";res.setAttribute("data-code","");counts.hidden=true;
+  var mine=++latest;
+  verdict.textContent="Checking...";res.setAttribute("data-code","");counts.hidden=true;key.hidden=true;
   var pf=pinsInput.files&&pinsInput.files[0];
   if(pf&&pf.size>262144){show(1,null);return;}
-  Promise.all([f.arrayBuffer(),pf?pf.arrayBuffer():null]).then(function(r){return check(new Uint8Array(r[0]),r[1]&&new Uint8Array(r[1]));}).catch(function(){show(4,null);});
-});
+  Promise.all([f.arrayBuffer(),pf?pf.arrayBuffer():null]).then(function(r){
+    if(mine!==latest)return;
+    return check(new Uint8Array(r[0]),r[1]&&new Uint8Array(r[1]));
+  }).catch(function(){if(mine!==latest)return;show(4,null);});
+}
+input.addEventListener("change",run);
+pinInput.addEventListener("input",run);
+pinsInput.addEventListener("change",run);
 })();

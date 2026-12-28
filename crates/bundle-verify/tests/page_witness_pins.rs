@@ -27,3 +27,13 @@ fn pw3_the_count_the_bundle_lists_is_named_as_its_own_claim() {
     assert!(p.contains("Statements from your pinned witnesses"));
     assert!(p.contains("Witnesses not checked: no witness pin file."));
 }
+
+#[test]
+fn pw4_a_changed_pin_or_pin_file_checks_the_chosen_bundle_again() {
+    let p = web("page.js");
+    assert!(p.contains(r#"input.addEventListener("change",run)"#));
+    assert!(p.contains(r#"pinInput.addEventListener("input",run)"#));
+    assert!(p.contains(r#"pinsInput.addEventListener("change",run)"#));
+    // a slow earlier check never writes over a later one
+    assert!(p.contains("if(mine!==latest)return;"));
+}
