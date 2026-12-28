@@ -4,8 +4,13 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license = "Apache-2.0"
-publish = false
 description = "Egress Guard engine (EG1): a deterministic, offline check of every outbound model or tool request: detectors, redaction, tier policy, fail closed, hash-only records."
+repository.workspace = true
+documentation = "https://docs.rs/entropa-egress"
+readme = "README.md"
+keywords = ["egress", "redaction", "guardrail", "llm", "secrets"]
+categories = ["text-processing"]
+include = ["src/**", "vocab/**", "README.md", "LICENSE", "Cargo.toml"]
 
 [dependencies]
 sha2 = "0.10"

@@ -6,8 +6,15 @@ authors.workspace = true
 license.workspace = true
 description = "Reads a file's owner and access list on Windows as plain data. The only crate of the workspace with unsafe code, compiled on Windows only."
 repository = "https://github.com/aimozart/entropa-gate"
+documentation = "https://docs.rs/entropa-winsec"
 readme = "README.md"
-include = ["src/**", "tests/**", "README.md", "Cargo.toml"]
+keywords = ["windows", "acl", "permissions", "sid"]
+categories = ["os::windows-apis"]
+include = ["src/**", "tests/**", "README.md", "LICENSE", "Cargo.toml"]
+
+# docs.rs builds for Linux unless told otherwise, and would show only the `Unsupported` stubs
+[package.metadata.docs.rs]
+default-target = "x86_64-pc-windows-msvc"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
