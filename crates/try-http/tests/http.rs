@@ -913,3 +913,24 @@ fn h18_an_http_11_request_without_exactly_one_host_header_is_refused_with_400_be
     let m = counts_by_key(&s.out.lock().unwrap());
     assert_eq!(m.get("400"), Some(&(bad.len() as u64)), "{m:?}");
 }
+
+#[test]
+fn h20_one_clients_refused_requests_do_not_spend_the_shared_caps() {
+    let s = start(&[("--daily", "100"), ("--global-per-min", "1000")]);
+    let hostile = Some("203.0.113.9");
+    let refused = (0..150)
+        .filter(|_| post(s.port, hostile, None, GOOD).status == 429)
+        .count();
+    assert_eq!(refused, 140);
+    assert_eq!(post(s.port, Some("198.51.100.7"), None, GOOD).status, 200);
+}
+
+#[test]
+fn h21_one_clients_oversized_requests_count_against_that_client_first() {
+    let s = start(&[("--daily", "100"), ("--global-per-min", "1000")]);
+    let big = "x".repeat(5000);
+    for _ in 0..150 {
+        post(s.port, Some("203.0.113.9"), None, &big);
+    }
+    assert_eq!(post(s.port, Some("198.51.100.7"), None, GOOD).status, 200);
+}
