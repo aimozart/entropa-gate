@@ -67,3 +67,11 @@ fn cl4_a_record_line_ending_in_a_carriage_return_is_refused_by_every_reader() {
     assert!(FileStore::open_read_only(&d).is_err());
     assert!(MemoryStore::from_ledger_bytes(records.as_bytes(), &checkpoints, b"", None).is_err());
 }
+
+#[test]
+fn cl5_witness_lines_are_read_as_before_without_a_carriage_return() {
+    let (d, _, _) = padded("wit", 20_000);
+    std::fs::write(d.join("witnesses.log"), "{\"a\":1}\r\n").unwrap();
+    let s = FileStore::open_read_only(&d).unwrap();
+    assert_eq!(s.witnesses(), ["{\"a\":1}".to_string()]);
+}
