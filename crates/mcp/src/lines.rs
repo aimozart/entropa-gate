@@ -5,9 +5,10 @@
 //! bounded and the server keeps working.
 
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::Semaphore;
 
@@ -73,7 +74,30 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for Paced<W> {
     }
 }
 
+/// An oversize stand-in as the tests compare it, with a fixed word for the id.
+#[cfg(test)]
 const REPLACEMENT: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":\"request_too_large\",\"method\":\"entropa/request_too_large\"}\n";
+
+/// An id of our own for a stand-in request, used once. The process number and start time keep it apart from any id a
+/// client picks beforehand.
+fn own_id() -> String {
+    static START: OnceLock<u128> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let start = *START.get_or_init(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    });
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("entropa-{}-{start}-{n}", std::process::id())
+}
+
+/// The request that stands in for a line over the size limit.
+fn oversize() -> Vec<u8> {
+    let id = own_id();
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":\"{id}\",\"method\":\"entropa/request_too_large\"}}\n")
+        .into_bytes()
+}
 
 /// The `id` of a request line, read without judging the rest of it.
 #[derive(serde::Deserialize)]
@@ -97,7 +121,7 @@ fn unreadable(line: &[u8]) -> Option<Vec<u8>> {
     let id = match serde_json::from_slice::<Head>(line) {
         Ok(Head { id: None, .. }) => return None,
         Ok(Head { id: Some(id), .. }) if id.is_string() || id.is_number() => id,
-        _ => serde_json::Value::from("unreadable_request"),
+        _ => serde_json::Value::from(own_id()),
     };
     let request =
         format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"entropa/unreadable_request\"}}\n");
@@ -162,8 +186,9 @@ where
         if chunk.is_empty() {
             // end of input: flush a final line that had no trailing newline
             if too_long {
-                take_place(places, REPLACEMENT).await;
-                output.write_all(REPLACEMENT).await?;
+                let stand_in = oversize();
+                take_place(places, &stand_in).await;
+                output.write_all(&stand_in).await?;
             } else if !line.is_empty() {
                 forward(&mut output, &mut line, places).await?;
             }
@@ -186,8 +211,9 @@ where
         reader.consume(take);
         if found_newline {
             if too_long {
-                take_place(places, REPLACEMENT).await;
-                output.write_all(REPLACEMENT).await?;
+                let stand_in = oversize();
+                take_place(places, &stand_in).await;
+                output.write_all(&stand_in).await?;
             } else {
                 forward(&mut output, &mut line, places).await?;
             }
