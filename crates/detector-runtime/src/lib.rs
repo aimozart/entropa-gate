@@ -112,7 +112,8 @@ impl Worker {
                 }
             }
         });
-        let (replies, from_child) = mpsc::channel();
+        // one frame at most waits to be read: a child that writes unasked is stopped by its full pipe instead of filling our memory
+        let (replies, from_child) = mpsc::sync_channel(1);
         std::thread::spawn(move || loop {
             let r = read_frame(&mut stdout);
             let stop = !matches!(r, Reply::Frame(_));
