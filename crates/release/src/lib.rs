@@ -38,6 +38,8 @@ pub struct Component {
     pub checksum: Option<String>,
 }
 
+pub mod opts;
+
 /// SBOM from the lock file.
 pub mod sbom {
     use super::{Component, ReleaseError};
@@ -442,7 +444,7 @@ pub mod minisign {
 
 /// The command line (S2e, a stage record (not published)): `keygen`, `sbom`, `sign`, `verify`.
 pub mod cli {
-    use super::{manifest, sbom};
+    use super::{manifest, opts, sbom};
     use entropa_core::Probe;
     use std::io::{Read, Write};
     use std::path::Path;
@@ -452,11 +454,22 @@ pub mod cli {
     const MAX_SBOM_BYTES: u64 = 64 << 20;
     const USAGE: &str = "usage: entropa-release keygen --out FILE | sbom --lock FILE --product P --version V --out FILE | sign --dir DIR --product P --version V --sbom FILE --key FILE --out FILE | verify --dir DIR --manifest FILE --pubkey HEX";
 
-    fn flag(args: &[String], name: &str) -> Option<String> {
-        args.iter()
-            .position(|a| a == name)
-            .and_then(|i| args.get(i + 1))
-            .cloned()
+    /// The options of `command`, each once; `None` for a command there is not.
+    fn options(command: &str) -> Option<&'static [&'static str]> {
+        Some(match command {
+            "keygen" => &["--out"],
+            "sbom" => &["--lock", "--product", "--version", "--out"],
+            "sign" => &[
+                "--dir",
+                "--product",
+                "--version",
+                "--sbom",
+                "--key",
+                "--out",
+            ],
+            "verify" => &["--dir", "--manifest", "--pubkey"],
+            _ => return None,
+        })
     }
     /// The key id of a public key (hex), as printed by `keygen` (shared with entropa-check).
     pub fn key_id(pubkey_hex: &str) -> String {
@@ -593,7 +606,20 @@ pub mod cli {
             let _ = writeln!(err, "{USAGE}");
             2
         };
-        let get = |n: &str| flag(args, n);
+        let parsed = args.split_first().and_then(|(command, rest)| {
+            let once = options(command)?;
+            opts::parse(
+                rest,
+                &opts::Spec {
+                    once,
+                    ..opts::Spec::default()
+                },
+            )
+        });
+        let Some(given) = parsed else {
+            return usage(err);
+        };
+        let get = |n: &str| given.one(n);
         let result: Result<String, String> = match args.first().map(String::as_str) {
             Some("keygen") => match get("--out") {
                 Some(o) => keygen(Path::new(&o)),

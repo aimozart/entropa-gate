@@ -46,6 +46,8 @@ forecast: 3 hit, 0 miss
 ```
 Zero failures in 40 cases does not mean "never fails": the 95% upper bound is still 7.2% (the "rule of three": 3 divided by 40). More cases tighten it.
 
+An option the tool does not know, one given twice (only `--arg` and `--not-key-id` may repeat), one without its value, or a stray word is a usage error: exit code 2, nothing is run or written. `entropa-release` does the same.
+
 What the refusals look like (each exits with code 2 and does nothing else):
 ```
 refused: a report already exists at that path; a sealed set is run once

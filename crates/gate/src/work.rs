@@ -1228,19 +1228,81 @@ pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
     Ok(out)
 }
 
-/// Copy the open file `from` to `dir/name`, keeping its permissions. The bytes are read first and the file is replaced whole, so a
-/// link at the name is not written through and a file copied onto itself keeps its content.
-fn export_file(from: &mut std::fs::File, dir: &Path, name: &str) -> std::io::Result<()> {
+/// A file as an export read it: its bytes and its permissions, both of one open file.
+type ReadFile = (Vec<u8>, std::fs::Permissions);
+
+/// Read `from` for an export; `None` when nothing at all has that name. A link to a file elsewhere is followed; only a regular
+/// file is opened, and anything that is there but cannot be read is an error: an export that left it out would verify.
+fn export_source(from: &Path, name: &str) -> Res<Option<ReadFile>> {
     use std::io::Read;
-    let permissions = from.metadata()?.permissions();
-    let mut bytes = Vec::new();
-    from.read_to_end(&mut bytes)?;
-    entropa_ledger::durable::replace_durably(dir, name, &bytes)?;
-    std::fs::set_permissions(dir.join(name), permissions)
+    if matches!(std::fs::symlink_metadata(from), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    let read = || -> std::io::Result<ReadFile> {
+        let mut file = entropa_core::key_read::open_regular(from)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok((bytes, file.metadata()?.permissions()))
+    };
+    read().map(Some).map_err(|_| {
+        GateError::Io(format!(
+            "cannot export: {name} cannot be read, or is not a regular file"
+        ))
+    })
+}
+
+/// The files of a ledger an export copies, in the order a writer appends to them.
+const LOGS: [&str; 3] = ["records.log", "checkpoints.log", "witnesses.log"];
+/// An export that meets a ledger in the middle of an append reads it again this many times at most,
+const EXPORT_WAITS: u32 = 20;
+/// this long apart.
+const EXPORT_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Each of [`LOGS`] in `from`, read again while a writer is appending: until no file changed during the read and the last
+/// checkpoint counts every record. No lock is taken. A ledger that stays otherwise (a writer died, a file is damaged) is returned
+/// as it is after the last wait, nothing cut: verify says what is wrong with it. A file that cannot be read is an error at once, in
+/// every read.
+fn read_logs(from: &Path) -> Res<[Option<ReadFile>; 3]> {
+    let mut waits = 0;
+    loop {
+        let mut logs = [None, None, None];
+        for (log, name) in logs.iter_mut().zip(LOGS) {
+            *log = export_source(&from.join(name), name)?;
+        }
+        let unchanged = logs.iter().zip(LOGS).all(|(log, name)| {
+            let now = std::fs::metadata(from.join(name));
+            log.as_ref().map(|(b, _)| b.len() as u64) == now.ok().map(|m| m.len())
+        });
+        if (unchanged && covers_every_record(&logs)) || waits == EXPORT_WAITS {
+            return Ok(logs);
+        }
+        waits += 1;
+        std::thread::sleep(EXPORT_WAIT);
+    }
+}
+
+/// Whether every line is whole and the last checkpoint counts as many records as there are. Only to see an append under way:
+/// nothing here is checked as verify checks it.
+fn covers_every_record(logs: &[Option<ReadFile>; 3]) -> bool {
+    let [records, checkpoints, witnesses] = logs
+        .each_ref()
+        .map(|l| l.as_ref().map_or(&b""[..], |(b, _)| b));
+    let whole = |b: &[u8]| b.is_empty() || b.ends_with(b"\n");
+    let counted = match checkpoints.split(|b| *b == b'\n').rfind(|l| !l.is_empty()) {
+        None => Some(0),
+        Some(line) => serde_json::from_slice::<Value>(line)
+            .ok()
+            .and_then(|c| c["size"].as_u64()),
+    };
+    let held = records.iter().filter(|b| **b == b'\n').count() as u64;
+    [records, checkpoints, witnesses].into_iter().all(whole) && counted == Some(held)
 }
 
 /// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key. What is not there yet is left out;
-/// anything that is there but cannot be read is an error, found before anything is written: an export that left it out would verify.
+/// anything that is there but cannot be read is an error. Everything is read before anything is written, and a file is replaced
+/// whole, so a link at its name is not written through and a file copied onto itself keeps its content. Each ledger is copied as
+/// it is between two appends, also while a writer appends (see [`read_logs`]).
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
     // before anything is written: a link where a directory goes would put the files somewhere else
@@ -1251,23 +1313,10 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
             )));
         }
     }
-    let mut files: Vec<(std::fs::File, PathBuf, &str)> = Vec::new();
-    let mut add = |from: PathBuf, to: &Path, name: &'static str| -> Res<()> {
-        match std::fs::symlink_metadata(&from) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            _ => {}
-        }
-        // a link to a file elsewhere is followed; only a regular file is opened, and what is copied is this open file
-        let open = entropa_core::key_read::open_regular(&from).map_err(|_| {
-            GateError::Io(format!(
-                "cannot export: {name} cannot be read, or is not a regular file"
-            ))
-        })?;
-        files.push((open, to.to_path_buf(), name));
-        Ok(())
-    };
+    let mut files: Vec<(PathBuf, &str, ReadFile)> = Vec::new();
     for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
-        add(dir.join(f), out, f)?;
+        let read = export_source(&dir.join(f), f)?;
+        files.extend(read.map(|r| (out.to_path_buf(), f, r)));
     }
     let mut folders = Vec::new();
     for sub in [WORK, APPROVALS] {
@@ -1282,8 +1331,8 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
             continue;
         }
         let to = out.join(sub);
-        for f in ["records.log", "checkpoints.log", "witnesses.log"] {
-            add(from.join(f), &to, f)?;
+        for (log, f) in read_logs(&from)?.into_iter().zip(LOGS) {
+            files.extend(log.map(|r| (to.clone(), f, r)));
         }
         folders.push(to);
     }
@@ -1291,8 +1340,10 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     for d in &folders {
         std::fs::create_dir_all(d).map_err(|_| fail())?;
     }
-    for (from, to, name) in &mut files {
-        export_file(from, to, name).map_err(|_| fail())?;
+    for (to, name, (bytes, permissions)) in files {
+        entropa_ledger::durable::replace_durably(&to, name, &bytes)
+            .and_then(|()| std::fs::set_permissions(to.join(name), permissions))
+            .map_err(|_| fail())?;
     }
     Ok(())
 }
