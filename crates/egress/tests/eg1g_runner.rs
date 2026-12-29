@@ -623,3 +623,82 @@ fn r10_heldout_wired_runs_the_set_through_the_gate_tier_and_writes_one_report_wi
     assert_eq!(r.0, 1, "{r:?}");
     assert!(!rep2.exists());
 }
+
+// ---------------- a run that cannot say anything is refused, or says so
+fn sealed(tag: &str, s: &serde_json::Value, out: &str) -> ((i32, String, String), PathBuf) {
+    let d = dir(tag);
+    let (p, sha) = write(&d, s);
+    let out = d.join(out);
+    let args = [
+        "heldout-g",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--out",
+    ];
+    let r = run(&[&args[..], &[out.to_str().unwrap()]].concat());
+    (r, out)
+}
+
+#[test]
+fn r20_a_report_that_cannot_be_created_is_refused_with_the_true_reason() {
+    let (r, _) = sealed("r20", &set(), "no-such-dir/report.json");
+    assert_eq!(r.0, 1);
+    assert!(r.2.contains("directory") && r.1.is_empty(), "{r:?}");
+}
+
+#[test]
+fn r21_a_set_without_cases_is_refused_and_leaves_no_file() {
+    let mut s = set();
+    s["cases"] = serde_json::json!([]);
+    let (r, out) = sealed("r21", &s, "report.json");
+    assert_eq!((r.0, out.exists()), (1, false), "{r:?}");
+    assert!(r.2.contains("no cases"), "{r:?}");
+}
+
+#[test]
+fn r22_a_case_without_its_input_is_refused_before_anything_runs() {
+    for (i, field) in [(1, "body"), (4, "text")] {
+        for v in [
+            None,
+            Some(serde_json::json!(null)),
+            Some(serde_json::json!(5)),
+        ] {
+            let mut s = set();
+            let c = s["cases"][i].as_object_mut().unwrap();
+            c.remove(field);
+            if let Some(v) = &v {
+                c.insert(field.to_string(), v.clone());
+            }
+            let (r, out) = sealed("r22", &s, "report.json");
+            assert_eq!((r.0, out.exists()), (1, false), "{field} {v:?}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn r23_an_input_that_is_empty_on_purpose_is_still_scored() {
+    let mut s = set();
+    s["cases"][1]["body"] = serde_json::json!("");
+    let (r, _) = sealed("r23", &s, "report.json");
+    assert_eq!(r.0, 0, "{r:?}");
+    assert!(
+        r.1.contains("typed_leaks: {bar:0,leaked:0,met:true,of:1}"),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn r24_a_bar_over_no_cases_is_not_met() {
+    let mut s = set();
+    let only = s["cases"][3].clone(); // clean prose: the one bar with a case
+    s["cases"] = serde_json::json!([only]);
+    let (r, out) = sealed("r24", &s, "report.json");
+    assert_eq!(r.0, 0, "{r:?}");
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+    for (name, bar) in v["bars"].as_object().unwrap() {
+        assert_eq!(bar["met"], bar["of"] != 0, "{name}: {bar}");
+    }
+}
