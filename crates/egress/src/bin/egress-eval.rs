@@ -92,6 +92,13 @@ fn run(a: &[String]) -> Result<i32, String> {
                 eprintln!("refused: a report already exists; a sealed set is run once");
                 return Ok(3);
             }
+            // asked before it is opened: opening a named pipe that nobody writes to waits for ever
+            if !std::fs::metadata(&file)
+                .map_err(|e| e.to_string())?
+                .is_file()
+            {
+                return Err("not a regular file".into());
+            }
             let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
             if hex::encode(Sha256::digest(&bytes)) != sha {
                 eprintln!("refused: the file's sha256 is not the given one; nothing was parsed");

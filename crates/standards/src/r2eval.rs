@@ -200,6 +200,10 @@ pub fn load_dev(dir: &Path) -> Result<DevSets, String> {
 
 /// Load the sealed held-out file. The sha256 is checked first; on a mismatch nothing is parsed and the error names no content.
 pub fn load_heldout(path: &Path, expected_sha: &str) -> Result<HeldOut, String> {
+    // asked before it is opened: opening a named pipe that nobody writes to waits for ever
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err("cannot read the sealed file".into());
+    }
     let bytes = std::fs::read(path).map_err(|_| "cannot read the sealed file".to_string())?;
     if !sha_hex(&bytes).eq_ignore_ascii_case(expected_sha) {
         return Err("the sealed file does not match its sha256: refused".into());
