@@ -9,3 +9,24 @@ contact	contact_submit	4	0	3634	1448872843	0
 explorer	request	4	0	3632	613890968	0
 try-http	try_request (repaired harness, extra run 1)	4	0	3616	634225	0
 try-http	try_request (repaired harness, extra run 2)	4	0	3643	527913	0
+mcp	line_pump	4	0	3625	728876127	0
+mcp	tool_args	4	0	3628	1181579469	0
+egress	decide_request	4	0	3611	3411999	0
+tokens	token_verify	4	0	3625	15443604	0
+tokens	c_chain	4	0	3609	877036	0
+tokens	canon_parse	4	0	3628	283362217	0
+witness	statement_verify	4	0	3631	1067081091	0
+approvals	event_decode	2	0	1810	612265675	0
+approvals	replay_events	2	0	1812	572652	0
+check	check_inputs	2	0	1812	480615447	0
+core	decode_record	2	0	1811	43069680	0
+core	receipt_json	2	0	1811	969784099	0
+council	event_decode	2	1	253	2581218	1
+council	session_apply	2	0	1811	3982964	0
+council	carryover	2	0	1809	364992841	0
+council	memory_search	2	0	1810	97813322	0
+egress	views_spans	2	0	1811	23149518	0
+egress	detect_scan	2	0	1821	4164121	0
+egress	policy_parse	2	0	1810	135140384	0
+gate	gate_inputs	2	0	1809	42020225	0
+kms	spki_parse	2	0	1808	170890592	0

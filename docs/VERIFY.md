@@ -1,5 +1,7 @@
 # Verification map
 
+> **Historical, as of 2026-08-15.** Test counts, file names and CI details below are from then and may no longer exist. For how to check a ledger or a bundle today see `docs/public/VERIFYING.md`; for what is measured see `docs/public/RESULTS.md`.
+
 Where the real proof for each kind of claim actually lives in this repo — a front-door index so a
 reviewer (human or automated) doesn't have to reconstruct it from a transcript.
 

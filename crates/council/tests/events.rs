@@ -7,6 +7,35 @@ use serde_json::{json, Value};
 
 const VECTORS: &str = include_str!("vectors/council_v1.json");
 
+/// The reference of an `event_hash` evidence item is a hash: 64 lower-case hex digits, as every other hash of an event.
+#[test]
+fn an_event_hash_reference_is_64_lower_case_hex_digits() {
+    let with = |kind: &str, r: &str| {
+        let items = json!([{"kind":"ledger_index","ref":"idx:1"}, {"kind": kind, "ref": r}]);
+        decode_event(&payload("finding.submitted", json!({"evidence": items})))
+    };
+    let good = "0123456789abcdef".repeat(4);
+    assert!(with("event_hash", &good).is_ok(), "control");
+    let dot = format!("{}.{}", &good[..55], &good[56..]);
+    let mut wrong = vec![
+        dot,
+        good[1..].to_string(),
+        good.to_uppercase(),
+        "g".repeat(64),
+        "idx:1".to_string(),
+        "f-1".to_string(),
+    ];
+    wrong.retain(|r| with("event_hash", r).is_ok());
+    assert!(wrong.is_empty(), "accepted: {wrong:?}");
+    // the other two kinds name something else, and take any short token
+    for kind in ["ledger_index", "precedent_id"] {
+        assert!(
+            with(kind, "idx:1").is_ok() && with(kind, "p9").is_ok(),
+            "{kind}"
+        );
+    }
+}
+
 #[test]
 fn e1_golden_canonical_bytes_and_digests_match_an_independent_implementation() {
     let v: Value = serde_json::from_str(VECTORS).unwrap();
