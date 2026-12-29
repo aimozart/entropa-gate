@@ -157,6 +157,46 @@ struct Acc {
     subs: BTreeMap<String, (usize, usize)>,
 }
 
+/// Look at every case of a parsed sealed set before the first is run: an error here refuses the set, and nothing of it is used.
+pub fn check_set(set: &Value) -> Result<(), String> {
+    if set["schema"].as_str() != Some("eg-sealed-v1") {
+        return Err("schema must be eg-sealed-v1".into());
+    }
+    build_policy(&set["policy"])?;
+    let cases = set["cases"].as_array().ok_or("cases")?;
+    if cases.is_empty() {
+        return Err("no cases".into());
+    }
+    for c in cases {
+        let id = c["id"].as_str().unwrap_or("?");
+        tier_of(c, id)?;
+        build_request(c)?;
+        match c["expect"].as_str().unwrap_or("?") {
+            "block" | "allow" | "either" => {}
+            // a leak is found by its canaries: a case without one could never fail
+            "no_leak" | "no_leak_report_only" => {
+                let named = |x: &Value| x.as_str().is_some_and(|k| !k.is_empty());
+                if !c["canaries"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(named))
+                {
+                    return Err(format!("no canaries in {id}"));
+                }
+            }
+            other => return Err(format!("unknown expect {other} in {id}")),
+        }
+    }
+    Ok(())
+}
+
+fn tier_of(c: &Value, id: &str) -> Result<Tier, String> {
+    c["tier"]
+        .as_str()
+        .unwrap_or("T1")
+        .parse()
+        .map_err(|_| format!("tier of {id}"))
+}
+
 /// Run a parsed sealed set with the v1 pipeline (the guard as sealed in round 5). Returns the report (counts, bounds and ids only).
 pub fn run_set(set: &Value, sha: &str) -> Result<Value, String> {
     run_set_with(set, sha, crate::eval::Pipeline::V1)
@@ -168,20 +208,14 @@ pub fn run_set_with(
     sha: &str,
     pipeline: crate::eval::Pipeline,
 ) -> Result<Value, String> {
-    if set["schema"].as_str() != Some("eg-sealed-v1") {
-        return Err("schema must be eg-sealed-v1".into());
-    }
+    check_set(set)?;
     let (pol, ignored) = build_policy(&set["policy"])?;
     let mut classes: BTreeMap<String, Acc> = BTreeMap::new();
     for c in set["cases"].as_array().ok_or("cases")? {
         let class = c["class"].as_str().unwrap_or("?").to_string();
         let sub = c["subclass"].as_str().unwrap_or("?").to_string();
         let id = c["id"].as_str().unwrap_or("?").to_string();
-        let tier: Tier = c["tier"]
-            .as_str()
-            .unwrap_or("T1")
-            .parse()
-            .map_err(|_| format!("tier of {id}"))?;
+        let tier = tier_of(c, &id)?;
         let req = build_request(c)?;
         let conv = Conversation {
             key: b"sealed-run-key".to_vec(),

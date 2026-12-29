@@ -285,3 +285,54 @@ fn l1_the_latency_command_reports_ordered_percentiles_per_size() {
     let text = std::fs::read_to_string(&out).unwrap();
     assert!(!text.contains("AKIA"), "{text}");
 }
+
+fn heldout(s: &Value, out: &str) -> (i32, String, bool) {
+    let d = tempfile::tempdir().unwrap();
+    let (f, b) = (d.path().join("set.json"), serde_json::to_vec(s).unwrap());
+    std::fs::write(&f, &b).unwrap();
+    let out = d.path().join(out);
+    let (code, err) = run(&[
+        "heldout-eg",
+        "--file",
+        f.to_str().unwrap(),
+        "--sha",
+        &sha(&b),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    (code, err, out.exists())
+}
+
+#[test]
+fn h8_a_report_that_cannot_be_created_is_refused_with_the_true_reason() {
+    let (code, err, _) = heldout(&set(), "no-such-dir/rep.json");
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("directory"), "{err}");
+}
+
+#[test]
+fn h9_a_set_that_cannot_measure_is_refused_and_leaves_no_file() {
+    let mut empty = set();
+    empty["cases"] = json!([]);
+    let mut wrong = Vec::new();
+    let mut sets = vec![("no cases", empty)];
+    // a leak is found by its canaries: a case without any could never fail
+    for expect in ["no_leak", "no_leak_report_only"] {
+        for canaries in [json!([]), json!(null), json!([""]), json!([5]), json!("x")] {
+            let mut s = set();
+            s["cases"][0]["expect"] = json!(expect);
+            s["cases"][0]["canaries"] = canaries;
+            sets.push(("canaries", s));
+        }
+    }
+    for (why, s) in sets {
+        let (code, err, file) = heldout(&s, "rep.json");
+        if code == 0 || file || !err.contains(why) {
+            wrong.push(format!(
+                "{} -> {code} {err:?}, file {file}",
+                s["cases"][0]["canaries"]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

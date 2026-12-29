@@ -565,6 +565,7 @@ dependencies = [
 name = "entropa-standards"
 version = "0.2.0"
 dependencies = [
+ "entropa-core",
  "entropa-mcp",
  "hex",
  "regex",
