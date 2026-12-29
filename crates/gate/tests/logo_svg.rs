@@ -148,6 +148,10 @@ fn ls2_an_svg_logo_holds_only_what_is_on_the_allow_list() {
         r#"<svg width=10/>"#,
         r#"<svg width="1" width="2"/>"#,
         r#"plain text"#,
+        "<svg><rect fill=\"\njavascript:x()\"/></svg>",
+        "<svg><use href=\"\njavascript:x()\"/></svg>",
+        r#"<svg><rect fill="JAVASCRIPT:x()"/></svg>"#,
+        r#"<svg><use href="JAVASCRIPT:x()"/></svg>"#,
     ];
     for (n, body) in good.iter().enumerate() {
         let (code, err, made) = with_logo(t.path(), n, body);
