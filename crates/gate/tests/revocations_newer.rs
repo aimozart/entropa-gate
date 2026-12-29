@@ -374,3 +374,90 @@ fn rn10_a_trust_file_with_an_unknown_or_repeated_field_is_not_a_trust() {
     std::fs::write(&file, &whole).unwrap();
     record_work(&n.dir, &bob(&n), &finding("f"), NOW + 2).unwrap();
 }
+
+/// A node whose newer list (it revokes bob) was set, and whose list in force was then put back by hand to an older genuine one.
+fn put_back() -> (Node, String) {
+    let n = node();
+    let older = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    assert!(bob_refused(&n));
+    std::fs::write(n.dir.join("work-revocations.bin"), older).unwrap();
+    let newest = std::fs::read_to_string(n.dir.join("work-revocations.newest")).unwrap();
+    (n, newest)
+}
+fn record(n: &Node, id: &str) -> Result<u64, WorkError> {
+    record_work(&n.dir, &bob(n), &finding(id), NOW + 20).map(|r| r.index)
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn11_a_list_in_force_older_than_the_kept_newest_time_records_nothing() {
+    let (n, _) = put_back();
+    assert_eq!(
+        record(&n, "f"),
+        Err(WorkError::Refused("revocation_stale")),
+        "an older list was put back and the revoked token records"
+    );
+    assert!(!n.dir.join("work").exists(), "something was recorded");
+    assert!(!n.dir.join("outbox").exists(), "something waits");
+    // the last list set again puts it right: the token is refused as revoked
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    assert!(bob_refused(&n));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn12_a_kept_newest_time_that_does_not_read_records_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (n, text) = put_back();
+    let p = n.dir.join("work-revocations.newest");
+    let (key, time) = text.trim_end().split_once(' ').unwrap();
+    let states: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", vec![]),
+        ("a cut time", text.as_bytes()[..text.len() - 3].to_vec()),
+        ("no line end", text.trim_end().into()),
+        ("two spaces", format!("{key}  {time}\n").into()),
+        ("a carriage return", format!("{key} {time}\r\n").into()),
+        ("a plus sign", format!("{key} +{time}\n").into()),
+        ("a leading zero", format!("{key} 0{time}\n").into()),
+        ("an empty line", format!("{text}\n").into()),
+        ("not text", vec![0xff, 0xfe, b'\n']),
+        (
+            "a later line that is older",
+            format!("{text}{key} 1\n").into(),
+        ),
+    ];
+    let refused = Err(WorkError::Refused("revocation_invalid"));
+    for (what, bytes) in states {
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(record(&n, "f"), refused, "{what}");
+    }
+    std::fs::write(&p, &text).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert_eq!(record(&n, "f"), refused, "writable by others");
+    std::fs::rename(&p, n.dir.join("kept")).unwrap();
+    std::os::unix::fs::symlink("kept", &p).unwrap();
+    assert_eq!(record(&n, "f"), refused, "a link");
+    std::fs::remove_file(&p).unwrap();
+    std::fs::create_dir(&p).unwrap();
+    assert_eq!(record(&n, "f"), refused, "a directory");
+    assert!(!n.dir.join("work").exists(), "something was recorded");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn13_a_list_in_force_as_new_as_the_kept_time_or_newer_still_records() {
+    // equal, as every set leaves it
+    let n = node();
+    assert_eq!(record(&n, "equal"), Ok(0));
+    // a newer genuine list copied into place
+    let newer = empty_revocations(&n.issuer, NOW + 15);
+    std::fs::write(n.dir.join("work-revocations.bin"), newer).unwrap();
+    assert_eq!(record(&n, "newer"), Ok(1));
+    // a node set up before the times were kept has no such file, and records as it did (KNOWN-LIMITS)
+    std::fs::remove_file(n.dir.join("work-revocations.newest")).unwrap();
+    assert_eq!(record(&n, "no-file"), Ok(2));
+}
