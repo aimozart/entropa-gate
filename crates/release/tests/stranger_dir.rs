@@ -127,3 +127,59 @@ fn sd5_a_file_name_with_control_characters_or_bytes_that_are_no_text_is_refused_
         assert!(!raw, "{names:?}: printed raw: {said:?}");
     }
 }
+
+// Unix only: makes links and a named pipe
+#[cfg(unix)]
+#[test]
+fn sd6_every_change_of_the_directory_is_refused() {
+    use std::os::unix::fs::symlink;
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 13] = [
+        ("a byte changed", |d| {
+            std::fs::write(d.join("tool-1"), [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap()
+        }),
+        ("one byte less", |d| sparse(d, "tool-1", 9)),
+        ("one byte more", |d| sparse(d, "tool-1", 11)),
+        ("empty", |d| sparse(d, "tool-1", 0)),
+        ("a file gone", |d| {
+            std::fs::remove_file(d.join("tool-1")).unwrap()
+        }),
+        ("a file renamed", |d| {
+            std::fs::rename(d.join("tool-1"), d.join("Tool-1")).unwrap()
+        }),
+        ("a hidden file more", |d| sparse(d, ".hidden", 0)),
+        ("a folder more", |d| {
+            std::fs::create_dir(d.join("more")).unwrap()
+        }),
+        ("a link to the same bytes", |d| {
+            std::fs::rename(d.join("tool-1"), d.join("../elsewhere")).unwrap();
+            symlink("../elsewhere", d.join("tool-1")).unwrap();
+        }),
+        ("a link to nothing", |d| {
+            std::fs::remove_file(d.join("tool-1")).unwrap();
+            symlink("nowhere", d.join("tool-1")).unwrap();
+        }),
+        ("a pipe", |d| {
+            std::fs::remove_file(d.join("tool-1")).unwrap();
+            let made = Command::new("mkfifo").arg(d.join("tool-1")).status();
+            assert!(made.unwrap().success());
+        }),
+        ("a folder in a file's place", |d| {
+            std::fs::remove_file(d.join("tool-1")).unwrap();
+            std::fs::create_dir(d.join("tool-1")).unwrap();
+        }),
+        ("all files gone", |d| {
+            for i in 0..3 {
+                std::fs::remove_file(d.join(format!("tool-{i}"))).unwrap();
+            }
+        }),
+    ];
+    for (what, change) in changes {
+        let r = release("sd6", 3, 10);
+        assert_eq!(verify(&r, 200).0, Some(0), "control");
+        change(&r.dir);
+        let (code, said) = verify(&r, 200);
+        assert_eq!(code, Some(1), "{what}: {said}");
+        assert!(said.starts_with("refused: "), "{what}: {said}");
+    }
+}
