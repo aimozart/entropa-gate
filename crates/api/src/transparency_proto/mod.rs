@@ -41,3 +41,5 @@ mod wipe_tests;
 pub use handlers::router;
 pub use state::ProtoState;
 pub(crate) use state::{decode_queued, NotQueued};
+#[cfg(test)]
+mod tenant_tests;

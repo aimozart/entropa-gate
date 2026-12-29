@@ -9,7 +9,10 @@ use serde_json::json;
 use super::auth::{admin_session_cookie, now_secs, unauthorized_404};
 use super::crypto::{generate_key, hash_key, slugify};
 use super::model::PartnerRecord;
-use super::store::{get_partner, list_partners, partner_json, regenerate_key_for, save_partner};
+use super::store::{
+    create_partner, get_partner, list_partners, partner_json, regenerate_key_for, save_partner,
+    Created,
+};
 
 pub(crate) async fn api_list_partners() -> impl IntoResponse {
     let partners = list_partners().await;
@@ -48,13 +51,22 @@ pub(crate) async fn api_create_partner(
         api_key_hash: hash_key(&raw_key),
         notes: body.notes,
     };
-    save_partner(&record).await;
+    match create_partner(&record).await {
+        Created::Done => {}
+        Created::Exists => {
+            return (StatusCode::CONFLICT, Json(json!({"error": "exists"}))).into_response()
+        }
+        Created::Failed => {
+            return (StatusCode::BAD_GATEWAY, Json(json!({"error": "not saved"}))).into_response()
+        }
+    }
     Json(json!({
         "partner": partner_json(&record),
         "raw_key": raw_key,
         "note": "Raw key shown once — copy it now, it is not recoverable from this panel again. \
                  To actually gate /api/tx with it, add it to ENTROPA_API_KEYS and redeploy.",
     }))
+    .into_response()
 }
 
 /// `POST /api/admin/partners/{slug}/regenerate-key` — issues a fresh key when a

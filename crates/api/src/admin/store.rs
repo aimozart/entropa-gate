@@ -87,6 +87,12 @@ pub(crate) async fn try_list_partners() -> Result<Vec<PartnerRecord>, ()> {
 const MAX_PARTNER_PAGES: usize = 1000;
 
 pub(crate) async fn get_partner(slug: &str) -> Option<PartnerRecord> {
+    Some(get_partner_account(slug).await?.0)
+}
+
+/// A partner record and its account id: random, written once when the partner is created, so that a later partner with
+/// the same slug is another account. Empty for a record made before there was one.
+pub(crate) async fn get_partner_account(slug: &str) -> Option<(PartnerRecord, String)> {
     let proj = project()?;
     let client = reqwest::Client::new();
     let token = access_token(&client).await?;
@@ -96,7 +102,11 @@ pub(crate) async fn get_partner(slug: &str) -> Option<PartnerRecord> {
         return None;
     }
     let doc: Value = resp.json().await.ok()?;
-    fields_to_partner(slug, &doc)
+    let account = doc["fields"]["account_id"]["stringValue"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    Some((fields_to_partner(slug, &doc)?, account))
 }
 
 /// A simple linear scan over `list_partners()` -- fine at current scale,
@@ -149,6 +159,51 @@ pub(crate) async fn delete_partner(slug: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) enum Created {
+    Done,
+    /// The slug is another partner's: nothing was written.
+    Exists,
+    Failed,
+}
+
+/// Write a new partner, only if no record has its slug.
+pub(crate) async fn create_partner(p: &PartnerRecord) -> Created {
+    let account = {
+        use rand::RngCore;
+        let mut id = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut id);
+        hex::encode(id)
+    };
+    let mut body = partner_to_fields(p);
+    body["fields"]["account_id"] = json!({"stringValue": account});
+    let Some(proj) = project() else {
+        return Created::Failed;
+    };
+    let client = reqwest::Client::new();
+    let Some(token) = access_token(&client).await else {
+        return Created::Failed;
+    };
+    let url = format!("{}/{COLLECTION}/{}", base_url(&proj), p.slug);
+    let written = client
+        .patch(&url)
+        .query(&[("currentDocument.exists", "false")])
+        .bearer_auth(token)
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
+    if written {
+        Created::Done
+    } else if get_partner(&p.slug).await.is_some() {
+        Created::Exists
+    } else {
+        Created::Failed
+    }
+}
+
+/// Rewrite a partner's own fields; its account id stays as it is.
 pub(crate) async fn save_partner(p: &PartnerRecord) -> bool {
     let Some(proj) = project() else { return false };
     let client = reqwest::Client::new();
@@ -158,6 +213,10 @@ pub(crate) async fn save_partner(p: &PartnerRecord) -> bool {
     let url = format!("{}/{COLLECTION}/{}", base_url(&proj), p.slug);
     client
         .patch(&url)
+        .query(
+            &["display_name", "email", "api_key_hash", "notes"]
+                .map(|f| ("updateMask.fieldPaths", f)),
+        )
         .bearer_auth(token)
         .header("Content-Type", "application/json")
         .json(&partner_to_fields(p))

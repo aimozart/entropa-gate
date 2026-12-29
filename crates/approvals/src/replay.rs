@@ -223,7 +223,7 @@ fn evaluate(req: &ReqState, now: u64, policy: &AttestationPolicy) -> GateDecisio
     if now > req.ts.saturating_add(req.valid_for_secs) {
         return GateDecision::Blocked(BlockReason::Expired);
     }
-    // An attestation opens the gate for `direction` only (the reviewer's ruling): never for the hard-rule
+    // An attestation opens the gate for `direction` only: never for the hard-rule
     // classes, and never for any other class either, whatever the policy lists. The policy can only
     // narrow this further.
     if d.attested
