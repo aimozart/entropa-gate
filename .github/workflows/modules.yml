@@ -4,7 +4,7 @@ name: modules
 on:
   push:
     branches: [main, platinum-p1]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/ci/**"]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/ci/**", ".github/workflows/modules.yml"]
   workflow_dispatch: {}
 permissions:
   contents: read
