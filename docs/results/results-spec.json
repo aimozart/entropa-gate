@@ -1468,7 +1468,8 @@
      "checks": []
     }
    ],
-   "numbers_verified": true
+   "numbers_verified": true,
+   "verification_note": "Checked against a written record only; no counts-only report was kept."
   },
   {
    "id": "A4d",
@@ -1540,7 +1541,8 @@
      "note": "20 of 200 with the tripwire ON, 22 of 200 OFF",
      "checks": []
     }
-   ]
+   ],
+   "verification_note": "Checked against a written record only; no counts-only report was kept."
   },
   {
    "id": "EG-6",
@@ -2573,7 +2575,7 @@
      "denominator": 60,
      "meaning": "blocked",
      "bar": "none (reported)",
-     "result": "pass",
+     "result": "measured",
      "bar_verified": false,
      "checks": [
       {

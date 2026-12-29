@@ -798,7 +798,7 @@
      "meaning": "blocked",
      "bar": "none (reported)",
      "bar_verified": false,
-     "result": "pass",
+     "result": "measured",
      "verification": {
       "checks": 1,
       "passed": 1
@@ -2383,6 +2383,7 @@
    "label": "simulated",
    "parked": true,
    "numbers_verified": true,
+   "verification_note": "Checked against a written record only; no counts-only report was kept.",
    "bars": [
     {
      "name": "needs_human recall",
@@ -2562,6 +2563,7 @@
    "label": "simulated",
    "parked": true,
    "numbers_verified": true,
+   "verification_note": "Checked against a written record only; no counts-only report was kept.",
    "bars": [
     {
      "name": "needs_human recall",
