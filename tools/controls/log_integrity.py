@@ -106,7 +106,7 @@ def run_demo(binary: Path, workdir: Path, records: int = 5) -> dict:
         same_key_id_across_both_ledgers=bool(_key_id(ex)) and _key_id(ex) == _key_id(dec),
         witnesses=ex.get("witnesses", []), signature_algorithm=ex.get("algorithm"),
         separate_storage_demonstrated=False,
-        note="both ledgers, the key and the copies sit in one directory tree on one disk: separate storage is NOT demonstrated by this demo")
+        note="both ledgers, the keys and the copies sit in one directory tree on one disk: separate storage is NOT demonstrated by this demo")
     # the main demonstration
     copy = _copy(orig.dir, work / "copy", binary)
     t = tamper_copy(copy.dir)
@@ -124,7 +124,8 @@ def run_demo(binary: Path, workdir: Path, records: int = 5) -> dict:
         positions.append(dict(kind=kind, offset=tt["offset"], detected=(not ok_v) or msg_v != before, verify_message=msg_v))
     ok1, after = _verify(orig)
     stated = [
-        dict(statement="three ledgers share one signing key", source="E1 order (the reviewer), 2026-11-13", measured=False),
+        dict(statement="each ledger has its own signing key by default; with a Cloud KMS key or the legacy shared key one key signs all of a node's ledgers",
+             source="docs/public/KNOWN-LIMITS.md", measured=False),
         dict(statement="only the AI ledger is witnessed", source="E1 order (the reviewer), 2026-11-13", measured=False),
         dict(statement="a witness is an independent party, one witness is one trust anchor, and a witness only constrains the history it was shown",
              source="docs/ARCHITECTURE-WITNESS.md section 1", measured=False)]

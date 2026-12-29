@@ -52,6 +52,9 @@ pub enum Deny {
     TooManyBlocks,
     /// The token names a parent that was not presented, so the narrowing law cannot be checked (fail closed).
     ParentMissing,
+    /// A design C token: its holder can delete the blocks that narrow it, so none is accepted until the token carries a
+    /// closing proof.
+    DesignCDisabled,
 }
 
 impl Deny {
@@ -77,6 +80,7 @@ impl Deny {
             Deny::ParentMismatch => "parent_mismatch",
             Deny::TooManyBlocks => "too_many_blocks",
             Deny::ParentMissing => "parent_missing",
+            Deny::DesignCDisabled => "design_c_disabled",
         }
     }
 }

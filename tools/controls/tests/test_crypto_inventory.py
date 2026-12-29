@@ -5,10 +5,9 @@ import hashlib
 import json
 import os
 import shutil
-import socket
 import subprocess
 import tempfile
-import time
+import threading
 import unittest
 from pathlib import Path
 
@@ -163,12 +162,18 @@ class CollectTests(unittest.TestCase):
             self.assertNotIn(forbidden, src)
 
 
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+def assert_ec_key(case, public_key):
+    # the word is OpenSSL's own: 3.5 prints "EC, (prime256v1)", 3.0 prints "id-ecPublicKey, 256 (bit)"
+    case.assertIn(public_key.split(",")[0], ("EC", "id-ecPublicKey"))
+
+
+class EcKeyWordTests(unittest.TestCase):
+    def test_both_openssl_spellings_of_an_ec_key_pass_and_no_other_word_does(self):
+        for good in ("EC, (prime256v1)", "id-ecPublicKey, 256 (bit)"):
+            assert_ec_key(self, good)
+        for bad in ("rsaEncryption, 2048 (bit)", "RSA, 2048 (bit)", "ECfoo, 256 (bit)", "id-ecPublicKey2", ""):
+            with self.subTest(bad=bad), self.assertRaises(AssertionError):
+                assert_ec_key(self, bad)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "openssl is needed for the local fake endpoint")
@@ -182,15 +187,15 @@ class LocalEndpointTests(unittest.TestCase):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", str(d / "k.pem"),
                         "-out", str(d / "c.pem"), "-days", "30", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
                        check=True, capture_output=True)
-        cls.port = free_port()
-        cls.srv = subprocess.Popen(["openssl", "s_server", "-accept", str(cls.port), "-cert", str(d / "c.pem"), "-key", str(d / "k.pem"), "-www", "-quiet"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(50):
-            try:
-                socket.create_connection(("127.0.0.1", cls.port), timeout=0.2).close()
+        # port 0: the server gets a free port by binding it and names it in its ACCEPT line
+        cls.srv = subprocess.Popen(["openssl", "s_server", "-accept", "127.0.0.1:0", "-cert", str(d / "c.pem"), "-key", str(d / "k.pem"), "-www"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        for line in cls.srv.stdout:
+            if line.startswith("ACCEPT "):
+                cls.port = int(line.rsplit(":", 1)[1])
                 break
-            except OSError:
-                time.sleep(0.1)
+        # read on, so that the server is never stopped by a full pipe
+        threading.Thread(target=cls.srv.stdout.read, daemon=True).start()
 
     @classmethod
     def tearDownClass(cls):
@@ -206,13 +211,13 @@ class LocalEndpointTests(unittest.TestCase):
         self.assertTrue(r["cipher_suite"].startswith("TLS_"))
         self.assertTrue(r["group"])
         self.assertEqual(r["chain"][0]["sigalg"], "ecdsa-with-SHA256")
-        self.assertEqual(r["chain"][0]["public_key"][:2], "EC")
+        assert_ec_key(self, r["chain"][0]["public_key"])
         self.assertIn("localhost", r["san"])
         self.assertTrue(r["hostname_in_san"])
         self.assertGreaterEqual(r["leaf_days_to_expiry"], 28)
 
     def test_a_closed_port_is_recorded_not_raised(self):
-        r = ci.collect([ci.Target("localhost", "localhost", free_port(), "closed")], allow_test_port=True)[0]
+        r = ci.collect([ci.Target("localhost", "localhost", 1, "closed")], allow_test_port=True)[0]
         self.assertFalse(r["answered"])
         self.assertIn(r["error"], ("connection_refused", "handshake_failure", "timeout"))
 

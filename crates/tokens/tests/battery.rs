@@ -138,7 +138,16 @@ fn run(
 ) -> Result<(), Deny> {
     match d {
         Design::A => verify_a(bytes, &w.trust, p, rev, parent).map(|_| ()),
-        Design::C => verify_c(bytes, &w.trust, p, rev).map(|_| ()),
+        Design::C => c_checks(verify_c(bytes, &w.trust, p, rev)),
+    }
+}
+/// Design C is disabled, and says so only after every other check has passed: that answer is "got through" here, so an
+/// attack that reaches it counts as accepted and a control that does not is a failure. An actual acceptance fails at once.
+fn c_checks(r: Result<entropa_tokens::Verified, Deny>) -> Result<(), Deny> {
+    match r {
+        Ok(v) => panic!("a design C token verified: {v:?}"),
+        Err(Deny::DesignCDisabled) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 fn make(d: Design, w: &World, c: &Claims) -> Vec<u8> {
@@ -524,7 +533,7 @@ fn widened_child(r: &mut Report, w: &World, rng: &mut Rng) {
         r.attack(
             "widened_child",
             Design::C,
-            verify_c(&bad.token, &w.trust, &policy(), Some(&w.rev)).map(|_| ()),
+            c_checks(verify_c(&bad.token, &w.trust, &policy(), Some(&w.rev))),
         );
     }
 }
@@ -1072,7 +1081,7 @@ fn spliced_chain_blocks(r: &mut Report, w: &World, rng: &mut Rng) {
         r.attack(
             "spliced_chain_blocks",
             Design::C,
-            verify_c(&spliced, &w.trust, &policy(), Some(&w.rev)).map(|_| ()),
+            c_checks(verify_c(&spliced, &w.trust, &policy(), Some(&w.rev))),
         );
         made += 1;
     }
@@ -1106,7 +1115,7 @@ fn document_kind_confusion(r: &mut Report, w: &World, rng: &mut Rng) {
         r.attack(
             "document_kind_confusion",
             Design::C,
-            verify_c(&c, &w.trust, &policy(), Some(&a)).map(|_| ()),
+            c_checks(verify_c(&c, &w.trust, &policy(), Some(&a))),
         );
     }
 }
@@ -1115,15 +1124,12 @@ fn controls(r: &mut Report, w: &World, rng: &mut Rng) {
     for d in [Design::A, Design::C] {
         for _ in 0..600 {
             let (b, c) = token(d, w, rng);
-            let v = match d {
-                Design::A => verify_a(&b, &w.trust, &policy(), Some(&w.rev), None),
-                Design::C => verify_c(&b, &w.trust, &policy(), Some(&w.rev)),
+            let ok = match d {
+                Design::A => verify_a(&b, &w.trust, &policy(), Some(&w.rev), None)
+                    .is_ok_and(|v| v.token_id == c.token_id),
+                Design::C => c_checks(verify_c(&b, &w.trust, &policy(), Some(&w.rev))).is_ok(),
             };
-            r.control(
-                "valid_tokens",
-                d,
-                v.as_ref().is_ok_and(|v| v.token_id == c.token_id),
-            );
+            r.control("valid_tokens", d, ok);
         }
     }
     // a valid chain made by two honest hops, and a valid child of a design A parent
@@ -1141,7 +1147,7 @@ fn controls(r: &mut Report, w: &World, rng: &mut Rng) {
         r.control(
             "valid_chains",
             Design::C,
-            verify_c(&w2.token, &w.trust, &policy(), Some(&w.rev)).is_ok(),
+            c_checks(verify_c(&w2.token, &w.trust, &policy(), Some(&w.rev))).is_ok(),
         );
         let parent = issue_a(&w.issuer, &c).unwrap();
         let child = narrow_a(
@@ -1174,7 +1180,7 @@ fn controls(r: &mut Report, w: &World, rng: &mut Rng) {
     r.attack(
         "swapped_signature",
         Design::C,
-        verify_c(&evil.token, &w.trust, &policy(), Some(&w.rev)).map(|_| ()),
+        c_checks(verify_c(&evil.token, &w.trust, &policy(), Some(&w.rev))),
     );
 }
 

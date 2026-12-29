@@ -101,6 +101,34 @@ fn write(out: &Path, name: &str, bytes: &[u8]) -> Res<()> {
     std::fs::write(out.join(name), bytes).map_err(|_| GateError::Io(format!("cannot write {name}")))
 }
 
+/// Whether an svg could run script when its file is opened by itself. This is a refusal of the plain spellings, not a
+/// sanitiser: anything but UTF-8 text, an entity declaration (it can spell markup indirectly), a `script` element under any
+/// prefix, or an attribute whose name starts with `on`.
+fn svg_may_run_script(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return true;
+    };
+    let s = text.to_ascii_lowercase();
+    if s.contains('\0') || s.contains("<!entity") {
+        return true;
+    }
+    let script = s.split('<').skip(1).any(|tag| {
+        let name = tag
+            .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .next()
+            .unwrap_or_default();
+        name.rsplit(':').next() == Some("script")
+    });
+    let b = s.as_bytes();
+    let handler = s.match_indices("on").any(|(i, _)| {
+        let starts =
+            i > 0 && (b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b'/' | b'"' | b'\''));
+        let rest = s[i + 2..].trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+        starts && rest.len() < s.len() - i - 2 && rest.trim_start().starts_with('=')
+    });
+    script || handler
+}
+
 /// Generate the site into `out` (created if missing). Refuses a non-empty directory that is not a previous output of this command.
 pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
     // logo first, so a bad logo changes nothing
@@ -123,6 +151,9 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
             }
             let bytes = std::fs::read(path)
                 .map_err(|_| GateError::Io("cannot read the logo file".into()))?;
+            if ext == "svg" && svg_may_run_script(&bytes) {
+                return io("the svg logo holds a script, an event handler or an entity declaration, or is not UTF-8 text: use a PNG or a plain svg");
+            }
             Some((format!("logo.{ext}"), bytes))
         }
     };

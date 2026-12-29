@@ -12,6 +12,7 @@
 <h1>Check a bundle</h1>
 <p>Pick a downloaded bundle file. It is checked inside this page: nothing is uploaded, and this page has no way to send anything anywhere.</p>
 <label class="pick">Expected log key (optional: its 16-character fingerprint) <input id="pin" type="text" maxlength="64" spellcheck="false" autocomplete="off"></label>
+<label class="pick">Witness keys you trust (optional: a pin file; needs the expected log key) <input id="pins" type="file" accept=".json,application/json"></label>
 <label class="pick">Bundle file <input id="file" type="file" accept=".json,application/json"></label>
 <section id="result" aria-live="polite" data-code="">
 <p id="verdict">No file checked yet.</p>

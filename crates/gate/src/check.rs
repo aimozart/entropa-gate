@@ -189,6 +189,38 @@ fn run_check(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     i32::from(!is_ok(&j.verdict))
 }
 
+/// Write `bytes` to a new file at `path` (never over an existing one). The name appears only with all of the content: the
+/// bytes go to a working file beside it first, so a stopped write does not leave a cut file that blocks the next export.
+/// A killed process can leave the working file (`.anchor-partial-..`).
+fn write_new_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    // in the same directory, under a name whose length does not depend on the name asked for
+    let work = path.with_file_name(format!(".anchor-partial-{}-{nanos}", std::process::id()));
+    write_new(&work, bytes)?;
+    // a link, unlike a rename, refuses a name that is taken
+    let linked = match std::fs::hard_link(&work, path) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => write_new(path, bytes),
+        r => r,
+    };
+    let _ = std::fs::remove_file(&work);
+    linked
+}
+
+/// Create the file at `path`, write and sync it; a file this call created and could not finish is removed.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let r = f.write_all(bytes).and_then(|()| f.sync_all());
+    if r.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    r
+}
+
 fn run_export(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let usage = |err: &mut dyn Write| {
         let _ = writeln!(err, "{USAGE_ANCHOR}");
@@ -252,14 +284,7 @@ fn run_export(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 
         signed: signed.then(|| cp.clone()),
     };
     let text = encode_anchor(&anchor, &log_id_for(&pubkey));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(file)
-        .and_then(|mut f| {
-            f.write_all(format!("{text}\n").as_bytes())
-                .and_then(|()| f.sync_all())
-        });
+    let written = write_new_whole(Path::new(file), format!("{text}\n").as_bytes());
     if written.is_err() {
         let _ = writeln!(
             err,

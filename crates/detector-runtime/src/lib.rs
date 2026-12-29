@@ -112,7 +112,8 @@ impl Worker {
                 }
             }
         });
-        let (replies, from_child) = mpsc::channel();
+        // one frame at most waits to be read: a child that writes unasked is stopped by its full pipe instead of filling our memory
+        let (replies, from_child) = mpsc::sync_channel(1);
         std::thread::spawn(move || loop {
             let r = read_frame(&mut stdout);
             let stop = !matches!(r, Reply::Frame(_));
@@ -402,13 +403,17 @@ impl SupervisedDetector {
     ) -> Result<SupervisedDetector, &'static str> {
         SupervisedDetector::make(cfg, model_path, pin, Some(program_sha256))
     }
-    /// The detector of a verified pack: its first stage's model, which must be the model the policy pins, and its child program,
+    /// The detector of a verified pack of one chain stage (more is refused; the stage's threshold and band are not applied): its model, which must be the model the policy pins, and its child program,
     /// pinned to the program hash of the signed manifest.
     pub fn from_pack(
         mut cfg: Config,
         pack: &entropa_pack::Pack,
         pin: &DetectorPin,
     ) -> Result<SupervisedDetector, &'static str> {
+        // one model is run: a signed chain of several stages is refused rather than run in part
+        if pack.chain.len() != 1 {
+            return Err("pack_chain_unsupported");
+        }
         let model = pack
             .chain
             .first()

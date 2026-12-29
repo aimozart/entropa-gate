@@ -85,6 +85,14 @@ fn witness() -> (Witness<Arc<Mem>, Probe>, Arc<Mem>) {
     (w, store)
 }
 
+/// The same witness with `LOG` and `OTHER` listed as the key's v3 ledgers.
+fn witness_listing() -> (Witness<Arc<Mem>, Probe>, Arc<Mem>) {
+    let (w, store) = witness();
+    let ids = [hex::encode(LOG), hex::encode(OTHER)];
+    let w = w.with_v3_ledgers(&log_id_for(&key().pubkey_hex()), &ids);
+    (w.unwrap(), store)
+}
+
 /// A version 2 request for this checkpoint line object, with an empty consistency proof (a first cosign).
 fn request(cp: Value) -> String {
     json!({"v":2,"log_id":log_id_for(&key().pubkey_hex()),"checkpoint":cp,"consistency":Vec::<String>::new()}).to_string()
@@ -194,7 +202,7 @@ fn w5b_a_checkpoint_object_with_a_key_set_of_no_version_is_refused_before_any_ch
 
 #[test]
 fn w7_a_v3_checkpoint_gets_a_v2_statement_that_names_its_ledger() {
-    let (w, _) = witness();
+    let (w, _) = witness_listing();
     let st = cosign(&w, &request(v3_line(&LOG, "a", 3))).unwrap();
     assert_eq!(st["v"], 2, "{st}");
     assert_eq!(st["ledger_id"], hex::encode(LOG), "{st}");
@@ -204,7 +212,7 @@ fn w7_a_v3_checkpoint_gets_a_v2_statement_that_names_its_ledger() {
 
 #[test]
 fn w8_two_v3_ledgers_on_one_key_are_both_cosigned_and_no_fork_is_recorded() {
-    let (w, store) = witness();
+    let (w, store) = witness_listing();
     assert!(cosign(&w, &request(v3_line(&LOG, "a", 3))).is_ok());
     let b = cosign(&w, &request(v3_line(&OTHER, "b", 3)));
     assert!(b.is_ok(), "{b:?}");

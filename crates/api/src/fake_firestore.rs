@@ -158,6 +158,13 @@ fn index_of(fields: &Value) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
+/// A stored document's version, as `updateTime`: it changes exactly when the fields do.
+fn version_of(fields: &Value) -> String {
+    blake3::hash(fields.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
 async fn handle(
     State(db): State<Arc<Mutex<Db>>>,
     method: Method,
@@ -236,7 +243,10 @@ async fn handle(
     }
     match method {
         Method::GET => match db.docs.get(&rest) {
-            Some(f) => axum::Json(json!({"name": full_name(&rest), "fields": f})).into_response(),
+            Some(f) => axum::Json(
+                json!({"name": full_name(&rest), "fields": f, "updateTime": version_of(f)}),
+            )
+            .into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
         },
         Method::PATCH => {
@@ -262,10 +272,29 @@ async fn handle(
                 )
                     .into_response();
             }
+            // the version precondition of a compare-and-set write: the document must still be the one that was read
+            let wanted = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("currentDocument.updateTime="));
+            if wanted.is_some_and(|w| db.docs.get(&rest).map(version_of).as_deref() != Some(w)) {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
             let Ok(v) = serde_json::from_slice::<Value>(&body) else {
                 return StatusCode::BAD_REQUEST.into_response();
             };
-            let fields = v["fields"].clone();
+            let mut fields = v["fields"].clone();
+            // with an update mask only the named fields are rewritten and the others stay
+            let mask: Vec<&str> = query
+                .split('&')
+                .filter_map(|kv| kv.strip_prefix("updateMask.fieldPaths="))
+                .collect();
+            if !mask.is_empty() {
+                let mut kept = db.docs.get(&rest).cloned().unwrap_or_else(|| json!({}));
+                for name in mask {
+                    kept[name] = fields[name].clone();
+                }
+                fields = kept;
+            }
             db.docs.insert(rest.clone(), fields.clone());
             axum::Json(json!({"name": full_name(&rest), "fields": fields})).into_response()
         }

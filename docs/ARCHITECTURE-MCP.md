@@ -121,7 +121,7 @@ No stack traces or file paths in any body.
 
 ## 8. Rate and size limits
 - 30 tool calls per minute overall; 10 per minute for `list_records`. Sliding window per process; invalid calls count; refused calls are not recorded; unknown tools are not counted. Clock injected so tests never sleep.
-- Request line <= 1 MiB, enforced at the stdio edge by a bounded line pump (S2d): an over-long line is dropped without buffering it and answered with a protocol error naming `entropa/request_too_large`; strings and arrays capped as in 6.0; tool output <= 64 KiB (`list_records`), 24 KiB (`explain_proof`; was 8 KiB in the S2a draft, which cannot hold 66 steps of full 64-hex hashes, changed in S2c), 4 KiB (others).
+- Request line <= 1 MiB, enforced at the stdio edge by a bounded line pump (S2d): an over-long line is dropped without buffering it and answered with a protocol error naming `entropa/request_too_large`; a line that starts as a JSON object and cannot be read (broken, or a number out of range) is answered the same way, naming `entropa/unreadable_request`, under its own id when that can be read; at most 32 requests are passed on and not yet answered (a request waits up to 1 s for a place, so a client that sends faster than it reads is slowed, not dropped); strings and arrays capped as in 6.0; tool output <= 64 KiB (`list_records`), 24 KiB (`explain_proof`; was 8 KiB in the S2a draft, which cannot hold 66 steps of full 64-hex hashes, changed in S2c), 4 KiB (others).
 - Source response cap (later HttpSource): 1 MiB, 2 s connect, 5 s read (proposals, UNVERIFIED under load).
 
 ## 9. Logging

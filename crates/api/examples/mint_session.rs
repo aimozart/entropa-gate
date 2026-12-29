@@ -4,7 +4,8 @@
 //! pass that file's path -- read as raw bytes, not trimmed, since the secret's
 //! stored value includes a trailing newline that must match exactly). Used to
 //! verify authenticated endpoints directly via curl without a live email-code
-//! login round trip.
+//! login round trip. The slug argument is `slug~account_id`, with the `account_id` stored on the partner record (empty for
+//! a record made before there was one): a bare slug is refused.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_api::dashboard::auth::new_session_for;
 use std::time::{SystemTime, UNIX_EPOCH};

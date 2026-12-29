@@ -3,6 +3,7 @@
 use crate::event::{canonical_json, decode_event, event_canonical_bytes, event_digest};
 #[cfg(feature = "engine")]
 use crate::generator::Generator;
+use crate::pins::{PinnedReport, WitnessPins};
 #[cfg(feature = "engine")]
 use crate::store::LedgerStore;
 use crate::vocab::{Handle, Kind, RoleCode, Tenant};
@@ -16,7 +17,7 @@ use entropa_core::merkle::{leaf_hash, verify_consistency, verify_inclusion_at, H
 use entropa_core::transparency_log::TransparencyLog;
 use entropa_core::transparency_log::{decode_record, Checkpoint, Receipt};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The names that must never appear in public output, spelled backwards so that no internal name is
 /// written in this source file (a test scans the sources for them).
@@ -453,14 +454,29 @@ fn text(v: &Value) -> Result<&str, LedgerError> {
     v.as_str().ok_or_else(|| invalid("expected a string"))
 }
 
+/// Every writer of a bundle writes hex in lower case; any other spelling of the same bytes is refused.
+fn lower_hex(s: &str) -> Result<Vec<u8>, LedgerError> {
+    if s.bytes().any(|c| c.is_ascii_uppercase()) {
+        return Err(invalid("hex must be lower case"));
+    }
+    hex::decode(s).map_err(|_| invalid("expected hex"))
+}
+
 fn hash_of(v: &Value) -> Result<Hash, LedgerError> {
-    let b = hex::decode(text(v)?).map_err(|_| invalid("expected hex"))?;
+    let b = lower_hex(text(v)?)?;
     Hash::try_from(b.as_slice()).map_err(|_| invalid("expected 32 bytes"))
 }
 
 /// Verify a bundle and require it to be signed by the log key with fingerprint `pin` (16 lower-case hex digits). A pin
 /// that is not such a fingerprint is `Invalid`; a bundle signed by any other log key is `Verify`.
 pub fn verify_bundle_pinned(json: &str, pin: &str) -> Result<BundleReport, LedgerError> {
+    check_pin(pin)?;
+    let r = verify_bundle(json)?;
+    require_log(&r, pin)?;
+    Ok(r)
+}
+
+pub(crate) fn check_pin(pin: &str) -> Result<(), LedgerError> {
     if pin.len() != 16
         || !pin
             .bytes()
@@ -468,15 +484,27 @@ pub fn verify_bundle_pinned(json: &str, pin: &str) -> Result<BundleReport, Ledge
     {
         return Err(invalid("the pinned key is not a fingerprint"));
     }
-    let r = verify_bundle(json)?;
+    Ok(())
+}
+
+pub(crate) fn require_log(r: &BundleReport, pin: &str) -> Result<(), LedgerError> {
     if r.log_fingerprint != pin {
         return Err(verify_err("the bundle is signed by another log key"));
     }
-    Ok(r)
+    Ok(())
 }
 
 /// Verify a bundle on its own: no store and no generator, only the JSON.
 pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
+    Ok(verify_counting(json, None)?.report)
+}
+
+/// The one verifier. Without `pins` every statement must verify under the witness key the bundle names. With them each
+/// statement must verify under the key it names itself, and is counted only when that key is pinned and it is for this log.
+pub(crate) fn verify_counting(
+    json: &str,
+    pins: Option<&WitnessPins>,
+) -> Result<PinnedReport, LedgerError> {
     if json.len() > MAX_BUNDLE_BYTES {
         return Err(LedgerError::Limit("bundle is larger than 5 MiB".into()));
     }
@@ -566,6 +594,9 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
             text(&m["key_id"])?.to_string(),
             text(&m["pubkey_hex"])?.to_string(),
         );
+        if !pk.is_empty() {
+            lower_hex(&pk)?;
+        }
         if id.len() != 16
             || text(&m["fingerprint"])? != id
             || (!pk.is_empty() && ap::key_id(&pk) != id)
@@ -642,7 +673,7 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         if m["index"].as_u64() != Some(i as u64) {
             return Err(invalid("record index"));
         }
-        let bytes = hex::decode(text(&m["record_hex"])?).map_err(|_| invalid("record hex"))?;
+        let bytes = lower_hex(text(&m["record_hex"])?)?;
         let (payload, label) = decode_record(&bytes).map_err(|_| invalid("record"))?;
         let d = describe(&label.unwrap_or_default(), &payload, &handles, &mut ctx)?;
         if text(&m["kind"])? != d.label
@@ -681,6 +712,9 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         let m = object(r, &["index", "proof"])?;
         if m["index"].as_u64() != Some(i as u64) {
             return Err(verify_err("receipt index"));
+        }
+        for step in array(&m["proof"])? {
+            hash_of(&step["sibling"])?;
         }
         let proof =
             serde_json::from_value(m["proof"].clone()).map_err(|_| invalid("receipt proof"))?;
@@ -740,9 +774,33 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
         .get(&Handle::WitnessAzure)
         .cloned()
         .unwrap_or_default();
+    let log_id = entropa_witness::log_id_for(&log_pub);
+    let ledger_name = ledger
+        .as_ref()
+        .map(|(id, role)| (hex::encode(id), role.clone()));
+    let mut counted: BTreeSet<(String, u64, String)> = BTreeSet::new();
+    let mut unknown = 0;
     for w in array(&top["witnesses"])? {
-        let st = entropa_witness::verify_statement(text(w)?, &witness_pub)
+        let line = text(w)?;
+        let key = match pins {
+            None => witness_pub.clone(),
+            Some(_) => {
+                entropa_witness::decode_statement(line)
+                    .map_err(|_| verify_err("witness statement"))?
+                    .fields
+                    .witness_pubkey
+            }
+        };
+        let st = entropa_witness::verify_statement(line, &key)
             .map_err(|_| verify_err("witness statement"))?;
+        // a statement that names a ledger is for that ledger only; one that names none (v1 and v2 history) matches on size and root
+        if st.ledger.as_ref().is_some_and(|l| {
+            ledger
+                .as_ref()
+                .is_none_or(|(id, role)| l.ledger_id != hex::encode(id) || l.role != *role)
+        }) {
+            return Err(verify_err("witness statement names another ledger"));
+        }
         if !cps
             .iter()
             .any(|c| c.size as u64 == st.fields.size && hex::encode(c.root) == st.fields.root)
@@ -750,6 +808,23 @@ pub fn verify_bundle(json: &str) -> Result<BundleReport, LedgerError> {
             return Err(verify_err("witness statement names no checkpoint"));
         }
         report.witnesses += 1;
+        if let Some(p) = pins {
+            // a version 2 statement also names its ledger, which must be the one this bundle names
+            let this_ledger = st.ledger.as_ref().is_none_or(|l| {
+                ledger_name.as_ref() == Some(&(l.ledger_id.clone(), l.role.clone()))
+            });
+            if p.has(&key) && st.fields.log_id == log_id && this_ledger {
+                counted.insert((key, st.fields.size, st.fields.root));
+            } else {
+                unknown += 1;
+            }
+        }
     }
-    Ok(report)
+    let signed: BTreeSet<&str> = counted.iter().map(|(k, _, _)| k.as_str()).collect();
+    Ok(PinnedReport {
+        report,
+        pinned_without_statement: pins.map_or_else(Vec::new, |p| p.silent(&signed)),
+        witnesses_pinned: counted.len(),
+        witnesses_unknown: unknown,
+    })
 }

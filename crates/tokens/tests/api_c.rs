@@ -39,10 +39,8 @@ fn c1_a_root_and_three_appended_blocks_verify_and_the_effective_claims_only_narr
     let (p, t, rev) = world();
     let w0 = issue_c(&p, &claims()).unwrap();
     assert_eq!(
-        verify_c(&w0.token, &t, &policy(), Some(&rev))
-            .unwrap()
-            .claims,
-        claims()
+        verify_c(&w0.token, &t, &policy(), Some(&rev)).unwrap_err(),
+        Deny::DesignCDisabled
     );
     let w1 = append_c(
         &w0,
@@ -71,14 +69,9 @@ fn c1_a_root_and_three_appended_blocks_verify_and_the_effective_claims_only_narr
         },
     )
     .unwrap();
-    let v = verify_c(&w3.token, &t, &policy(), Some(&rev)).unwrap();
-    assert_eq!(v.chain_len, 4);
-    assert_eq!(v.claims.tier, Tier::T0);
-    assert_eq!(v.claims.corpora, vec!["a".repeat(64), "b".repeat(64)]);
-    assert_eq!(v.claims.actions, vec!["search".to_string()]);
     assert_eq!(
-        (v.claims.spend_cap, v.claims.rate_cap, v.claims.expiry),
-        (100, 5, NOW + 60)
+        verify_c(&w3.token, &t, &policy(), Some(&rev)).unwrap_err(),
+        Deny::DesignCDisabled
     );
     // each hop is a longer token (a 3.3 KB signature and a next key per block)
     assert!(
@@ -156,7 +149,10 @@ fn c4_the_root_signature_must_come_from_a_trusted_key_and_blocks_from_the_commit
         },
     )
     .unwrap();
-    assert!(verify_c(&w1.token, &t, &policy(), Some(&rev)).is_ok());
+    assert_eq!(
+        verify_c(&w1.token, &t, &policy(), Some(&rev)).unwrap_err(),
+        Deny::DesignCDisabled
+    );
     assert_eq!(
         verify_c(&w1.token, &Trust::default(), &policy(), Some(&rev)).unwrap_err(),
         Deny::UnknownKey

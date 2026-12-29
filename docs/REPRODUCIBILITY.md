@@ -12,6 +12,8 @@
 | A third build from the same source in a DIFFERENT directory WITHOUT `--remap-path-prefix` (S2d) | **different** sha256: paths are embedded, so the remap flag is required (this is the check that shows the comparison can see a difference) |
 | The SBOM of the shipped closure (`tools/release/sbom_shipped.py`) | 178 components (the lock lists 415 for every platform; the shipped Linux closure is smaller), 169 registry packages with their lock SHA-256, byte-identical on two runs |
 
+**Re-checked 2026-12-28, main `ed29563d8`, same single host.** The SBOM of the shipped closure now lists 183 components and the one made from the whole lock file 419; each was byte-identical on two runs. Two release builds in different target directories gave identical `entropa-gate` and `entropa-release`, but they were dynamically linked. The static package build was NOT re-checked (it needs docker and a static glibc), so the static results in the table above are those of 2026-11-17/18.
+
 ## What is NOT proven
 - **A second host.** Same machine, same kernel, same toolchain image, same crate cache: it proves repeatability here, not reproducibility elsewhere.
 - **Another toolchain, linker or libc version.** The link is static glibc; a musl build or a different glibc would differ.

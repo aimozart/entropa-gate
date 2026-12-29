@@ -155,9 +155,15 @@ fn apply(
                     if !signer.may_attest_for.contains(target) {
                         return Err(RejectReason::AttestationNotPermitted);
                     }
-                    dir.actors
+                    let principal = dir
+                        .actors
                         .get(target)
-                        .ok_or(RejectReason::AttestationNotPermitted)?
+                        .ok_or(RejectReason::AttestationNotPermitted)?;
+                    // the attestation speaks in the principal's name: a revoked principal gives nothing to speak for
+                    if principal.revoked_at.is_some_and(|at| at <= index) {
+                        return Err(RejectReason::RevokedKey);
+                    }
+                    principal
                 }
                 None => signer,
             };
@@ -217,7 +223,7 @@ fn evaluate(req: &ReqState, now: u64, policy: &AttestationPolicy) -> GateDecisio
     if now > req.ts.saturating_add(req.valid_for_secs) {
         return GateDecision::Blocked(BlockReason::Expired);
     }
-    // An attestation opens the gate for `direction` only (the reviewer's ruling): never for the hard-rule
+    // An attestation opens the gate for `direction` only: never for the hard-rule
     // classes, and never for any other class either, whatever the policy lists. The policy can only
     // narrow this further.
     if d.attested

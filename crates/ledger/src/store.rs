@@ -49,6 +49,15 @@ struct Core {
     witnesses: Vec<String>,
 }
 
+/// Witness statements are JSON kept for display, and only this store reads them: a carriage return is not part of one.
+fn witness_lines(text: &str) -> Result<Vec<String>, LoadError> {
+    let lines = text_lines(text)?;
+    Ok(lines
+        .into_iter()
+        .map(|l| l.strip_suffix('\r').map(str::to_string).unwrap_or(l))
+        .collect())
+}
+
 impl Core {
     fn check_record(rec: &[u8]) -> Result<(), LedgerError> {
         if rec.is_empty() {
@@ -397,7 +406,8 @@ fn text_lines(text: &str) -> Result<Vec<String>, LoadError> {
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(LoadError::Partial(corrupt("file ends with a partial line")));
     }
-    Ok(text.lines().map(str::to_string).collect())
+    // split at the newline only, as the bounded reader does: a carriage return is part of the line
+    Ok(text.split_terminator('\n').map(str::to_string).collect())
 }
 
 impl Core {
@@ -419,6 +429,10 @@ impl Core {
     /// Load the checkpoint lines; each must match the records loaded.
     fn load_checkpoints(&mut self, cps: Vec<String>) -> Result<(), LoadError> {
         for line in cps {
+            // the same limit as the bounded reader's, so no two readers disagree about a ledger
+            if line.len() > crate::raw::MAX_CHECKPOINT_LINE {
+                return Err(LoadError::Fixed(corrupt("a line is too long")));
+            }
             let cp = crate::raw::parse_checkpoint_text(&line).map_err(LoadError::Fixed)?;
             let size = match &cp {
                 AnyCheckpoint::V1(c) => c.size,
@@ -475,7 +489,7 @@ impl MemoryStore {
         let load = |core: &mut Core| -> Result<(), LoadError> {
             core.load_records(text_lines(&text(records).map_err(LoadError::Fixed)?)?)?;
             core.load_checkpoints(text_lines(&text(checkpoints).map_err(LoadError::Fixed)?)?)?;
-            core.load_witnesses(text_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)?;
+            core.load_witnesses(witness_lines(&text(witnesses).map_err(LoadError::Fixed)?)?)?;
             // the header is checked as a file store checks it: strict text, and every v3 checkpoint must name it
             let id = match header {
                 None => None,
@@ -761,7 +775,7 @@ impl FileStore {
         let header = crate::header::read_header(&self.dir).map_err(LoadError::Fixed)?;
         crate::header::check_header(header.as_ref(), &self.core.checkpoints)
             .map_err(LoadError::Fixed)?;
-        self.core.load_witnesses(text_lines(&wits?)?)
+        self.core.load_witnesses(witness_lines(&wits?)?)
     }
 
     fn write_line(&mut self, file: &str, line: &str) -> Result<(), LedgerError> {
@@ -914,7 +928,7 @@ fn fingerprint(path: &Path) -> Result<Option<Fingerprint>, LedgerError> {
 /// A writer that keeps only what the next append needs (the Merkle frontier, the record count and the last checkpoint) instead
 /// of the whole ledger, made from a full [`FileStore::open`] by [`FileStore::into_warm`]. Between appends it gives up the lock;
 /// [`WarmWriter::resume`] takes it again and says whether the record and checkpoint files are exactly as this writer left them
-/// (length, file identity, modification time and the last line). Anything else means: open the store in full again.
+/// (length, file identity, modification time and the last line), and the header the same way. Anything else means: open the store in full again.
 /// An older line edited in place to the same length, with its modification time put back, is not seen here; only a full open
 /// sees it, so callers re-open in full every so often.
 #[derive(Debug)]
@@ -927,6 +941,8 @@ pub struct WarmWriter {
     last: Option<AnyCheckpoint>,
     records: Option<Fingerprint>,
     checkpoints: Option<Fingerprint>,
+    /// The header `ledger.id`, which every full open reads: a change to it also means a full open.
+    header: Option<Fingerprint>,
     /// Set when a write failed (see [`FileStore`]): every later write is refused; make the writer again from a full open.
     poisoned: bool,
 }
@@ -966,6 +982,7 @@ impl FileStore {
         Ok(WarmWriter {
             records: fingerprint(&self.dir.join("records.log"))?,
             checkpoints: fingerprint(&self.dir.join("checkpoints.log"))?,
+            header: fingerprint(&self.dir.join(crate::header::HEADER_FILE))?,
             dir: std::mem::take(&mut self.dir),
             lock: self._lock.take(),
             size,
@@ -983,13 +1000,14 @@ impl WarmWriter {
     }
 
     /// Take the writer lock again (refused like [`FileStore::open`] while another writer holds it) and say whether the record
-    /// and checkpoint files are exactly as this writer left them. When they are not, the lock is given up again.
+    /// and checkpoint files and the header are exactly as this writer left them. When they are not, the lock is given up again.
     pub fn resume(&mut self) -> Result<bool, LedgerError> {
         if self.lock.is_none() {
             self.lock = Some(take_writer_lock(&self.dir)?);
         }
         let same = fingerprint(&self.dir.join("records.log"))? == self.records
-            && fingerprint(&self.dir.join("checkpoints.log"))? == self.checkpoints;
+            && fingerprint(&self.dir.join("checkpoints.log"))? == self.checkpoints
+            && fingerprint(&self.dir.join(crate::header::HEADER_FILE))? == self.header;
         if !same {
             self.lock = None;
         }

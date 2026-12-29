@@ -20,6 +20,20 @@ Three steps. They need no network and no account. The commands below were run on
 - It works on read-only media and needs no write access to the folder. [evidence: docs/evidence/ro-verify/]
 - It does not tell you that the key belongs to who you think, that the program is honest unless you checked its signature, or that the traffic was real: the demo traffic is generated. [evidence: stage record, not published]
 
+## Checking an exported bundle
+
+An exported bundle is one JSON file (at most 5 MiB). It is checked offline, without a key file:
+
+```
+entropa-mockview verify-bundle FILE --log-key FINGERPRINT --witness-pins PINS
+```
+
+- `FINGERPRINT` is the 16-character name of the log key you expect, obtained from somewhere other than the bundle. Without `--log-key` the bundle is checked against the key it carries itself, and the output says that key was not pinned. [evidence: crates/mockview/tests/verify_bundle.rs]
+- `PINS` is a file of witness keys you trust, each obtained from that witness's operator and not from the bundle: `{"witnesses":[{"key_id":"...","pubkey_hex":"..."}]}`. `key_id` is the BLAKE3 hash of the key bytes in lower-case hex. A file holds 1 to 16 keys; the order has no meaning; a repeated key, a wrong `key_id` or any other field is refused. It needs `--log-key`. [evidence: crates/ledger/tests/witness_pins.rs]
+- With a pin file the output counts the statements of your witnesses (once per key and checkpoint, for this log), counts the other statements listed, and names by fingerprint each pinned key with no counted statement. Without one, the witness count is only what the bundle claims. [evidence: crates/mockview/tests/verify_bundle.rs]
+- Exit codes: 0 verified, 1 refused (one fixed sentence on the error output), 2 wrong arguments. A statement that does not verify under the key it names, or that names no checkpoint of the bundle, refuses the whole bundle. [evidence: crates/mockview/tests/verify_bundle.rs, crates/ledger/tests/witness_pins.rs]
+- What it does not tell you: a bundle cut back to an earlier checkpoint, with the later statements left out, still verifies; a pin file knows nothing of a witness key that was rotated or revoked; and it cannot show that a witness is independent of the log's operator. [evidence: crates/mockview/tests/cut_back.rs]
+
 ## Timing
 
 - A 1,000-record ledger verifies in about a quarter of a second; a 10,000-record ledger in about two and a half seconds. [evidence: docs/evidence/ls2small/real-1k.txt, docs/evidence/ls2tar/real-10k.txt]

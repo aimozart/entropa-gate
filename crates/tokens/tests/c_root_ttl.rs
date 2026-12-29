@@ -74,8 +74,10 @@ fn rt2_a_root_within_the_cap_with_blocks_still_verifies() {
     let w = issue_c(&p, &claims(NOW + 3000)).unwrap();
     let rev = entropa_tokens::empty_revocations(&p, NOW);
     let w2 = append_c(&w, &window(NOW - 5, NOW + 600)).unwrap();
-    let v = verify_c(&w2.token, &t, &pol, Some(&rev)).unwrap();
-    assert_eq!((v.claims.not_before, v.claims.expiry), (NOW - 5, NOW + 600));
+    assert_eq!(
+        verify_c(&w2.token, &t, &pol, Some(&rev)).unwrap_err(),
+        Deny::DesignCDisabled
+    );
     // a block that narrows other fields only leaves the window as the root has it
     let w3 = append_c(
         &w,
@@ -85,6 +87,8 @@ fn rt2_a_root_within_the_cap_with_blocks_still_verifies() {
         },
     )
     .unwrap();
-    let v = verify_c(&w3.token, &t, &pol, Some(&rev)).unwrap();
-    assert_eq!((v.claims.spend_cap, v.claims.expiry), (10, NOW + 3000));
+    assert_eq!(
+        verify_c(&w3.token, &t, &pol, Some(&rev)).unwrap_err(),
+        Deny::DesignCDisabled
+    );
 }

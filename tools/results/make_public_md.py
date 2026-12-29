@@ -46,7 +46,7 @@ def main():
         refuse("the data is not schema results-1 or has no rows")
     rows, s = d["rows"], d["summary"]
     out = ["# Measured results, failures first", "",
-           "Each run below used a set that was run once and is spent: it is never reused, and nothing was tuned after the run. Everything is **tested against** the frozen code of the day. "
+           "Each run below used a set that was run once and is spent: it is never reused, and nothing was tuned after the run. Where part of a set was run again, the row says so under its flaws (INS-3 is the example). Everything is **tested against** the frozen code of the day. "
            "A failed bar is reported as failed. The data file this page is generated from is checked against the original reports before it is written; the page is regenerated from it, not typed.", "",
            f"{s['rows']} runs, {s['bars']} bars, {s['failed_bars']} failed bars. {EV}", "", "## Failed bars", ""]
     for r in rows:

@@ -31,7 +31,8 @@ crates/gate/src/work.rs queue hard_link 1                          # linked into
 crates/gate/src/keys.rs private_dir dir_builder 1                  # pending: a new data directory's parent is not synced
 crates/gate/src/keys.rs new_private_file create_new 1              # pending: the key file's name is not made durable
 crates/gate/src/keys.rs init create_dir 1                          # pending: the ledger directory's parent is not synced
-crates/gate/src/check.rs run_export create_new 1                   # pending: the anchor file is synced, its name is not
+crates/gate/src/check.rs write_new create_new 1                    # pending: the anchor file is synced, its name is not
+crates/gate/src/check.rs write_new_whole hard_link 1              # pending: the anchor's name is linked to the synced file, not synced
 crates/gate/src/work.rs queue dir_builder 1                        # pending: outbox/ and done/ parents are not synced
 crates/gate/src/work.rs replay_outbox dir_builder 1                # pending: stuck/'s parent is not synced
 crates/gate/src/work.rs replay_outbox rename 2                     # pending: moves to stuck/ and done/ are not synced

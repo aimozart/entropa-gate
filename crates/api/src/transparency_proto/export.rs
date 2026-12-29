@@ -61,8 +61,13 @@ fn record_json(index: usize, record: &[u8], submitted_at: u64) -> serde_json::Va
 pub(super) async fn full_export_route(
     state: State<ProtoState>,
     crate::refusal::ClosedQuery(range): crate::refusal::ClosedQuery<ExportQuery>,
-    partner: axum::extract::Extension<crate::dashboard::CustomerSlug>,
+    axum::extract::Extension(session): axum::extract::Extension<crate::dashboard::CustomerSession>,
 ) -> axum::response::Response {
+    let slug = match session.partner().await {
+        Ok(p) => p.slug,
+        Err(refused) => return axum::response::IntoResponse::into_response(refused),
+    };
+    let partner = axum::extract::Extension(crate::dashboard::CustomerSlug(slug));
     full_export(state, axum::extract::Query(range), partner).await
 }
 

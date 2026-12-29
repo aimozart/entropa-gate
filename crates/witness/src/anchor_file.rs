@@ -239,5 +239,15 @@ pub fn decode_anchor_for(text: &str, expected_pubkey_hex: &str) -> Result<Anchor
     if want.is_empty() || want != log_id {
         return Err(AnchorFileError::WrongLog);
     }
+    // a kept checkpoint whose own signature does not hold is an altered file, never a hash-only anchor
+    let holds = match &anchor.signed {
+        None => true,
+        Some(AnyCheckpoint::V1(c)) => c.verify_signature(expected_pubkey_hex),
+        Some(AnyCheckpoint::V2(c)) => c.verify_signature(expected_pubkey_hex),
+        Some(AnyCheckpoint::V3(_)) => false,
+    };
+    if !holds {
+        return Err(invalid("the anchor's checkpoint signature does not verify"));
+    }
     Ok(anchor)
 }

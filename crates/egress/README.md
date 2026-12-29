@@ -48,8 +48,8 @@ These are limits of this engine. They are not a measurement of any product or de
 - **It misses many secrets.** In the latest sealed round on the default engine (round 12, 611 cases), 132 of 278
   secrets were not blocked (the bar was 0), among them bare random tokens, hex strings, base64 blobs and grouped keys in
   prose; 1 of 330 price rows was refused. Do not treat it as a complete secret filter.
-- A credential cut between a JSON field name and a field value can be allowed, and so can an encoded credential cut
-  across two fields.
+- A credential cut between a JSON field name and anything but its own text value can be allowed, and so can an encoded
+  credential cut across two fields.
 - Some credential key names are not recognised: a random value assigned to one of them is allowed with an advisory hint.
 - A value written after a placeholder (`password=<your-password> VALUE`) or after a `->` arrow is allowed.
 
