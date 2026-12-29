@@ -147,11 +147,11 @@ fn has_exactly(m: &Map<String, Value>, keys: &[&str]) -> bool {
 
 fn evidence_item(v: &Value) -> bool {
     v.as_object().is_some_and(|m| {
+        let text = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default();
         has_exactly(m, &["kind", "ref"])
-            && m.get("kind")
-                .and_then(Value::as_str)
-                .is_some_and(|k| EVIDENCE_KINDS.contains(&k))
-            && m.get("ref").and_then(Value::as_str).is_some_and(is_token)
+            && EVIDENCE_KINDS.contains(&text("kind"))
+            && is_token(text("ref"))
+            && (text("kind") != "event_hash" || is_hex(text("ref"), 64))
     })
 }
 
