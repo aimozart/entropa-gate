@@ -26,6 +26,9 @@ run "cargo tree" cargo tree $args --locked --edges normal,build,dev --prefix non
 if grep -q '^entropa-api ' "$step" && [ ! -d admin-ui/dist ]; then
   run "the build of admin-ui/dist" scripts/build-admin-ui.sh || exit 1
 fi
+# every crate in Cargo.lock, not only those these packages build: a test may ask cargo about the whole workspace offline
+# (crates/release/tests/s2.rs does), and a new machine has none of the others yet
+run "cargo fetch" cargo fetch --locked || exit 1
 run fmt cargo fmt $args -- --check || rc=1
 run clippy cargo clippy $args --all-targets --locked -- -D warnings || rc=1
 run test cargo test $args --locked || rc=1
