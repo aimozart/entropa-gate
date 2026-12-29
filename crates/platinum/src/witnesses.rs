@@ -371,8 +371,3 @@ fn shown(l: &str) -> Option<Value> {
         json!({"witness_pubkey": key, "size": size, "root": root, "witness_time": st["witness_time"], "previous_size": st["previous_size"], "statement": l}),
     )
 }
-
-/// The statements [`read_statements`] shows; none when they cannot be read.
-pub fn kept_statements(dir: &Path, sub: &str) -> Vec<Value> {
-    read_statements(dir, sub).unwrap_or_default().shown
-}

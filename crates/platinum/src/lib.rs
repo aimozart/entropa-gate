@@ -23,8 +23,8 @@ pub mod lease_gcs;
 pub mod serve;
 mod witnesses;
 pub use witnesses::{
-    ask_witnesses, kept_statements, plan_sync, read_statements, sync_witnesses, write_back,
-    Statements, SyncPlan, WitnessReply,
+    ask_witnesses, plan_sync, read_statements, sync_witnesses, write_back, Statements, SyncPlan,
+    WitnessReply,
 };
 
 /// Result with a short, input-free error text.
