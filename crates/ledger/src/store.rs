@@ -230,6 +230,16 @@ impl Core {
             .collect()
     }
 
+    /// What a new statement must be. One that ends in a carriage return would lose it on the next load; a ledger that holds one
+    /// still loads.
+    fn check_new_witness(s: &str) -> Result<(), LedgerError> {
+        if s.ends_with('\r') {
+            return Err(LedgerError::Invalid(
+                "witness statement must not end in a carriage return".into(),
+            ));
+        }
+        Core::check_witness(s)
+    }
     fn check_witness(s: &str) -> Result<(), LedgerError> {
         if s.len() > MAX_WITNESS_BYTES
             || s.contains('\n')
@@ -277,7 +287,7 @@ impl LedgerStore for MemoryStore {
         self.core.checkpoints.clone()
     }
     fn put_witness(&mut self, s: &str) -> Result<(), LedgerError> {
-        Core::check_witness(s)?;
+        Core::check_new_witness(s)?;
         self.core.witnesses.push(s.to_string());
         Ok(())
     }
@@ -866,7 +876,7 @@ impl LedgerStore for FileStore {
         self.core.checkpoints.clone()
     }
     fn put_witness(&mut self, s: &str) -> Result<(), LedgerError> {
-        Core::check_witness(s)?;
+        Core::check_new_witness(s)?;
         self.write_line("witnesses.log", s)?;
         self.core.witnesses.push(s.to_string());
         Ok(())

@@ -96,3 +96,48 @@ fn ol3_an_argument_that_is_not_utf8_is_a_usage_error_not_a_panic() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
 }
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn ol4_a_work_export_refuses_a_linked_subdirectory_and_writes_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("node");
+    keys::init(&d).unwrap();
+    let issuer = entropa_core::Probe::spawn();
+    configure(&d, &issuer.pubkey_hex(), "synthetic-audience", &[]).unwrap();
+    for sub in ["work", "approvals"] {
+        std::fs::create_dir_all(d.join(sub)).unwrap();
+        std::fs::write(d.join(sub).join("records.log"), "a record\n").unwrap();
+    }
+    for sub in ["work", "approvals"] {
+        let (out, victim) = (
+            t.path().join(format!("out-{sub}")),
+            t.path().join(format!("victim-{sub}")),
+        );
+        std::fs::create_dir(&out).unwrap();
+        std::fs::create_dir(&victim).unwrap();
+        std::fs::write(victim.join("records.log"), "keep").unwrap();
+        symlink(&victim, out.join(sub)).unwrap();
+        let answer = export_work(&d, &out);
+        assert_eq!(
+            std::fs::read_to_string(victim.join("records.log")).unwrap(),
+            "keep",
+            "{sub}: written through the linked directory"
+        );
+        assert!(answer.is_err(), "{sub}: a linked directory was accepted");
+        assert_eq!(
+            std::fs::read_dir(&out).unwrap().count(),
+            1,
+            "{sub}: a refused export wrote part of itself"
+        );
+    }
+    // a directory left by an earlier export is written into as before
+    let out = t.path().join("out");
+    export_work(&d, &out).unwrap();
+    export_work(&d, &out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(out.join("work").join("records.log")).unwrap(),
+        "a record\n"
+    );
+}
