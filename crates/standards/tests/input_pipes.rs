@@ -78,3 +78,25 @@ fn a_named_pipe_given_as_an_input_file_is_refused_and_not_waited_on() {
         .collect();
     assert!(waiting.is_empty(), "waited on the pipe: {waiting:#?}");
 }
+
+// Unix only: makes a named pipe
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_given_as_a_held_out_file_is_refused_and_not_waited_on() {
+    let t = tempfile::tempdir().unwrap();
+    let pipe = t.path().join("pipe");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(entropa_standards::r2eval::load_heldout(&pipe, &"00".repeat(32)).is_err());
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)),
+        Ok(true),
+        "a named pipe was waited on or read"
+    );
+}
