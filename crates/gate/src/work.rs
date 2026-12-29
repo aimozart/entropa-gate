@@ -22,7 +22,7 @@ use entropa_ledger::{
 use entropa_nodecore::{
     append_record_v2, append_v2_to, verify_ledger, NodeError, Receipt, StoreStage,
 };
-use entropa_tokens::{verify_a, Policy, Trust};
+use entropa_tokens::{verify_a_seen, Policy, RevocationsSeen, Trust};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -342,6 +342,27 @@ fn read_newest(dir: &Path) -> Res<Option<Vec<(String, u64)>>> {
     Ok(Some(newest))
 }
 
+/// The list in force and the kept newest times to compare it with. Both are read under the lock of the sets, so a record never
+/// sees the new time with the list before it, except when a set was cut off between the two (then nothing is recorded until a list is
+/// set again). Refused: no list (`revocation_missing`); newest times that do not read, or that lack the key of the list in force,
+/// which every set writes (`revocation_invalid`). A node set up before the times were kept has no such file and compares nothing.
+fn list_in_force(dir: &Path) -> Result<(Vec<u8>, RevocationsSeen), WorkError> {
+    const BAD: WorkError = WorkError::Refused("revocation_invalid");
+    let _held = revocations_lock(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    let list = read_trusted(dir, IN_FORCE_FILE).ok_or(WorkError::Refused("revocation_missing"))?;
+    let seen = RevocationsSeen::default();
+    if let Some(kept) = read_newest(dir).map_err(|_| BAD)? {
+        let (key, _) = entropa_tokens::revocation_list_stamp(&list).ok_or(BAD)?;
+        if !kept.iter().any(|(k, _)| *k == key) {
+            return Err(BAD);
+        }
+        for (k, t) in &kept {
+            seen.admit(k, *t).map_err(|_| BAD)?;
+        }
+    }
+    Ok((list, seen))
+}
+
 struct NodeTrust {
     issuer: String,
     audience: String,
@@ -518,8 +539,7 @@ pub fn record_work(
 ) -> Result<WorkReceipt, WorkError> {
     node_dir_private(dir)?;
     let trust = node_trust(dir).ok_or(WorkError::Refused("not_configured"))?;
-    let revocations =
-        read_trusted(dir, IN_FORCE_FILE).ok_or(WorkError::Refused("revocation_missing"))?;
+    let (revocations, seen) = list_in_force(dir)?;
     let mut t = Trust::default();
     t.add(&trust.issuer);
     let policy = Policy {
@@ -529,7 +549,8 @@ pub fn record_work(
         max_ttl: MAX_TTL,
         rev_max_age: REV_MAX_AGE,
     };
-    let verified = verify_a(token, &t, &policy, Some(&revocations), None)
+    // a list older than the newest one taken from its issuer key is refused (`revocation_stale`)
+    let verified = verify_a_seen(token, &t, &policy, Some(&revocations), None, &seen)
         .map_err(|d| WorkError::Refused(d.as_str()))?;
     let handle = *trust
         .subjects
