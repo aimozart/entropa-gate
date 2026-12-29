@@ -15,4 +15,5 @@ All data here is synthetic. The signing keys used in the examples are throwaway 
 | [RESULTS.md](RESULTS.md) | Measured results of the held-out runs, failures first |
 | [KNOWN-LIMITS.md](KNOWN-LIMITS.md) | What is not done, not tested or not decided |
 | [HOW-TO-ATTACK.md](HOW-TO-ATTACK.md) | How to try to break it, and how findings are handled |
+| [METHOD.md](METHOD.md) | How the work is planned, tested, attacked and published |
 | [GLOSSARY.md](GLOSSARY.md) | The words used |
