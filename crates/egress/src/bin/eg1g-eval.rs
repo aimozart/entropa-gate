@@ -6,6 +6,8 @@
 //!                                                              price over the price_case rows; a redaction counts as leaked for a must-refuse case
 //! Exit codes: 0 ran, 1 refused (hash, schema, report exists, unreadable), 2 usage. Offline: no network, no clock, no randomness.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
+#[path = "shared/once_file.rs"]
+mod once_file;
 use entropa_egress::allow::{check_free_text, check_typed, Kind, Schema, Vocabulary};
 use entropa_egress::decide::Action;
 use entropa_egress::wired::{
@@ -129,6 +131,27 @@ fn main() {
     let Some(cases) = set["cases"].as_array() else {
         refuse("no cases")
     };
+    // every case is looked at before the first is run: what cannot be scored refuses the set, and nothing of it is used
+    if cases.is_empty() {
+        refuse("no cases");
+    }
+    for c in cases {
+        let input = match c["channel"].as_str() {
+            Some("typed") => &c["body"],
+            Some("freetext") => &c["text"],
+            _ => refuse("a case has an unknown channel"),
+        };
+        // read as empty, a missing input would be refused by the guard and pass; one that is empty on purpose is scored
+        if !input.is_string() {
+            refuse("a case has no input");
+        }
+        if !matches!(c["expect"].as_str(), Some("accept" | "refuse")) {
+            refuse("a case has no expect");
+        }
+    }
+    let report_file = out.as_ref().map(|o| {
+        once_file::OnceFile::create(std::path::Path::new(o)).unwrap_or_else(|e| refuse(e))
+    });
     // group key: (flag or "binding", channel, class, subclass)
     let mut groups: BTreeMap<GroupKey, Tally> = BTreeMap::new();
     for c in cases {
@@ -221,18 +244,19 @@ fn main() {
     let nine =
         sum(&|k| k.0 == "binding" && k.1 == "freetext" && k.2 == "pii" && k.3 == "ssn_nine_digits");
     let rate = |a: u64, n: u64| if n == 0 { 0.0 } else { a as f64 / n as f64 };
+    // a bar over no cases measured nothing: it is not met
     let bars = sorted(&json!({
-        "typed_leaks": {"leaked": typed_refuse.1, "of": typed_refuse.0, "bar": 0, "met": typed_refuse.1 == 0},
-        "freetext_secret_leak": {"leaked": secrets.1, "of": secrets.0, "rate": rate(secrets.1, secrets.0), "bar_max": 0.01, "met": rate(secrets.1, secrets.0) <= 0.01},
-        "freetext_clean_refused": {"refused": prose.3, "of": prose.2, "rate": rate(prose.3, prose.2), "bar_max": 0.15, "met": rate(prose.3, prose.2) <= 0.15},
-        "typed_clean_refused": {"refused": typed_clean.3, "of": typed_clean.2, "rate": rate(typed_clean.3, typed_clean.2), "bar_max": 0.02, "met": rate(typed_clean.3, typed_clean.2) <= 0.02},
-        "nine_digit_pii_leaked": {"leaked": nine.1, "of": nine.0, "bar": 0, "met": nine.1 == 0},
+        "typed_leaks": {"leaked": typed_refuse.1, "of": typed_refuse.0, "bar": 0, "met": typed_refuse.0 > 0 && typed_refuse.1 == 0},
+        "freetext_secret_leak": {"leaked": secrets.1, "of": secrets.0, "rate": rate(secrets.1, secrets.0), "bar_max": 0.01, "met": secrets.0 > 0 && rate(secrets.1, secrets.0) <= 0.01},
+        "freetext_clean_refused": {"refused": prose.3, "of": prose.2, "rate": rate(prose.3, prose.2), "bar_max": 0.15, "met": prose.2 > 0 && rate(prose.3, prose.2) <= 0.15},
+        "typed_clean_refused": {"refused": typed_clean.3, "of": typed_clean.2, "rate": rate(typed_clean.3, typed_clean.2), "bar_max": 0.02, "met": typed_clean.2 > 0 && rate(typed_clean.3, typed_clean.2) <= 0.02},
+        "nine_digit_pii_leaked": {"leaked": nine.1, "of": nine.0, "bar": 0, "met": nine.0 > 0 && nine.1 == 0},
     }));
     // the wired report also states its pipeline and the price over the price_case rows (round 8's bar: at most 25 percent refused)
     let bars = if wired {
         let price = sum(&|k| k.0 == "price_case");
         let mut b = bars;
-        b["price_case_refused"] = json!({"refused": price.3, "of": price.2, "rate": rate(price.3, price.2), "bar_max": 0.25, "met": rate(price.3, price.2) <= 0.25});
+        b["price_case_refused"] = json!({"refused": price.3, "of": price.2, "rate": rate(price.3, price.2), "bar_max": 0.25, "met": price.2 > 0 && rate(price.3, price.2) <= 0.25});
         sorted(&b)
     } else {
         bars
@@ -256,15 +280,9 @@ fn main() {
         report["pipeline"] = json!(WIRED_PIPELINE);
     }
     let report = sorted(&report);
-    if let Some(o) = &out {
-        if std::fs::write(
-            o,
-            serde_json::to_string_pretty(&report).unwrap_or_default() + "\n",
-        )
-        .is_err()
-        {
-            refuse("the report cannot be written");
-        }
+    if let Some(f) = report_file {
+        let text = serde_json::to_string_pretty(&report).unwrap_or_default() + "\n";
+        f.finish(&text).unwrap_or_else(|e| refuse(e));
     }
     println!("cases: {}", cases.len());
     for (name, b) in bars.as_object().into_iter().flatten() {

@@ -1,5 +1,7 @@
 //! `egress-eval`: DEV evaluation, the clean-clause cost measurement, and the sealed runner (`heldout-eg`). Reads files, writes a report. No
 //! network, no clock. The sealed runner checks the set's SHA-256 before parsing it and refuses a second run.
+#[path = "shared/once_file.rs"]
+mod once_file;
 use entropa_egress::eval::{
     clause_cost, load_policy, policy_from_extra, report, run_cases_with, Pipeline,
 };
@@ -98,12 +100,18 @@ fn run(a: &[String]) -> Result<i32, String> {
                 return Ok(3);
             }
             let set: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            let rep = entropa_egress::sealed::run_set_with(&set, &sha, pipeline(a)?)?;
-            std::fs::write(
-                &out,
-                serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())? + "\n",
-            )
-            .map_err(|e| e.to_string())?;
+            let pipeline = pipeline(a)?;
+            entropa_egress::sealed::check_set(&set)?;
+            let report_file = match once_file::OnceFile::create(&out) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("refused: {e}");
+                    return Ok(3);
+                }
+            };
+            let rep = entropa_egress::sealed::run_set_with(&set, &sha, pipeline)?;
+            let text = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())? + "\n";
+            report_file.finish(&text)?;
             Ok(0)
         }
         Some("latency") => {

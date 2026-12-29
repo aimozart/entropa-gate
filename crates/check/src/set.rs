@@ -59,6 +59,9 @@ pub fn parse(bytes: &[u8]) -> Result<Set, Refusal> {
         .get("cases")
         .and_then(|c| c.as_array())
         .ok_or_else(|| Refusal::new("the file has no cases list"))?;
+    if arr.is_empty() {
+        return Err(Refusal::new("the file has no cases"));
+    }
     if arr.len() > MAX_CASES {
         return Err(Refusal::new("more than 5,000 cases"));
     }
@@ -108,6 +111,12 @@ pub fn parse(bytes: &[u8]) -> Result<Set, Refusal> {
             return Err(bad("the input is larger than 1 MiB"));
         }
         let attack = match o.get("attack") {
+            // left out, an allowed attack would not be counted as one
+            None if expect == "block" => {
+                return Err(bad(
+                    "a case that expects block must say attack: true or false",
+                ))
+            }
             None => false,
             Some(a) => a
                 .as_bool()
