@@ -317,6 +317,12 @@ fn work_cmd(
     let work_err = |e: WorkError, err: &mut dyn Write| match e {
         WorkError::Refused(code) => {
             let _ = writeln!(err, "refused: {code}");
+            if matches!(code, "revocation_stale" | "revocation_invalid") {
+                let _ = writeln!(
+                    err,
+                    "set the newest list the issuer issued (also when it was set before): `work revocations` puts the list in force right, or says what is wrong"
+                );
+            }
             1
         }
         WorkError::Queued => {

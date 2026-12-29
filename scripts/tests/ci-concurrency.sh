@@ -4,6 +4,9 @@
 # started by the schedule or by hand is in a group of its own, so nothing replaces it. The release, publish and weekly package
 # workflows have no group at all, and neither has modules.yml: each of its runs tests only what changed since the push before it, so
 # a run that was replaced would leave its modules untested. A cancelled check is not a pass.
+# The price: the summary job "check" of ci.yml runs always(), also in a cancelled run, so the replaced run is over only when that job
+# has had a machine, and the new run waits for it (20 minutes were seen). It stays that way: without always() the job would be skipped
+# in such a run, and GitHub can count a skipped check as passed.
 # GitHub itself requires no check here: the maintainers hold a merge back until every check has passed (docs/public/KNOWN-LIMITS.md).
 # Usage: scripts/tests/ci-concurrency.sh [WORKFLOW_DIR]
 set -uo pipefail

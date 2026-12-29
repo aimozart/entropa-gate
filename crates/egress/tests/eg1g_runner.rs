@@ -702,3 +702,53 @@ fn r24_a_bar_over_no_cases_is_not_met() {
         assert_eq!(bar["met"], bar["of"] != 0, "{name}: {bar}");
     }
 }
+
+// Unix only: the shell's limit on the size of a written file
+#[cfg(unix)]
+#[test]
+fn r25_a_report_that_is_cut_short_still_says_not_a_report() {
+    let d = dir("r25");
+    let mut s = set();
+    // enough groups for a report larger than the limit
+    let one = s["cases"][3].clone();
+    for i in 0..60 {
+        let mut c = one.clone();
+        c["id"] = format!("g{i}").into();
+        c["subclass"] = format!("prose_group_number_{i}").into();
+        s["cases"].as_array_mut().unwrap().push(c);
+    }
+    let (p, sha) = write(&d, &s);
+    let out = d.join("report.json");
+    let st = Command::new("sh")
+        .args(["-c", "ulimit -c 0; ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_eg1g-eval"))
+        .args(["heldout-g", "--file", p.to_str().unwrap(), "--sha", &sha])
+        .args(["--out", out.to_str().unwrap()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!st.success(), "the write was not cut short");
+    let left = std::fs::read_to_string(&out).unwrap();
+    let start: String = left.chars().take(40).collect();
+    assert!(left.starts_with("NOT A REPORT"), "{start:?}");
+}
+
+#[test]
+fn r26_the_two_copies_of_the_once_file_are_the_same_code() {
+    let code = |p: &str| {
+        let t = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(p)).unwrap();
+        let t = t[t.find("use std::fs").unwrap()..].to_string();
+        // only the core's copy can take the file away again
+        let end = t
+            .find("    /// Take the file away again")
+            .unwrap_or(t.len());
+        t[..end]
+            .trim_end_matches(|c: char| c == '}' || c.is_whitespace())
+            .to_string()
+    };
+    assert_eq!(
+        code("src/bin/shared/once_file.rs"),
+        code("../core/src/once_file.rs")
+    );
+}

@@ -46,5 +46,41 @@ case_ "an argument of another command" no "$gate" 'grep -q y scripts/tests/x.sh'
 case_ "the text of a here-document" no "$gate" "cat > f <<'EOF'
 scripts/tests/x.sh
 EOF"
+# a check that is run, but whose failure is thrown away, is refused as well: "yes" is a result that counts, "no" one that does not
+case_ "continue-on-error on the step" no '      - run: scripts/tests/x.sh
+        continue-on-error: true' ''
+case_ "continue-on-error on the job, after the steps" no '      - run: scripts/tests/x.sh
+    continue-on-error: true' ''
+case_ "continue-on-error as an expression" no '      - continue-on-error: ${{ github.event_name == '"'push'"' }}
+        run: scripts/tests/x.sh' ''
+case_ "continue-on-error in quotes, with a space" no '      - run: scripts/tests/x.sh
+        "continue-on-error" : true' ''
+case_ "continue-on-error in braces" no '      - {run: "true", continue-on-error: true}
+      - run: scripts/tests/x.sh' ''
+case_ "continue-on-error on another step" no '      - run: "true"
+        continue-on-error: true
+      - run: scripts/tests/x.sh' ''
+case_ "continue-on-error in a comment" yes '      # no continue-on-error: here
+      - run: scripts/tests/x.sh # continue-on-error: true' ''
+case_ "|| true in a step" no '      - run: scripts/tests/x.sh || true' ''
+case_ "|| : in a step of several lines" no '      - run: |
+          scripts/tests/x.sh || :' ''
+case_ "|| true after the gate itself" no '      - run: scripts/check.sh lint || true' 'scripts/tests/x.sh'
+case_ "|| true in the gate" no "$gate" 'scripts/tests/x.sh || true'
+case_ "||true without a space" no "$gate" 'scripts/tests/x.sh||true'
+case_ "|| : before a semicolon" no "$gate" 'scripts/tests/x.sh || :; echo done'
+case_ "|| true after a pipe" no "$gate" 'scripts/tests/x.sh | tee log || true'
+case_ "|| true after a group" no "$gate" '{ scripts/tests/x.sh; } || true'
+case_ "|| true on the next line" no "$gate" 'scripts/tests/x.sh ||
+  true'
+case_ "|| true after a continued line" no "$gate" 'scripts/tests/x.sh \
+  || true'
+case_ "|| true in a script given to bash" no "$gate" "in_dev bash -ec 'scripts/tests/x.sh || true'"
+case_ "|| exit 0" no "$gate" 'scripts/tests/x.sh || exit 0'
+case_ "|| true in a comment" yes "$gate" 'scripts/tests/x.sh # never || true'
+case_ "|| true on another line" yes "$gate" 'rm -f log || true
+scripts/tests/x.sh'
+case_ "|| true in a quoted text" yes "$gate" 'scripts/tests/x.sh "a || true"'
+case_ "|| and a failure" yes "$gate" 'scripts/tests/x.sh || { echo no; exit 1; }'
 echo "RESULT: $n cases, scratch $W"
 exit $fail
