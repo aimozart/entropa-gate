@@ -30,7 +30,8 @@ fn crew_names() -> Vec<String> {
         .collect()
 }
 
-/// Counts from [`verify_bundle`].
+/// Counts from [`verify_bundle`]. A verdict says nothing about the bundle's actor directory: its `role`, `status`,
+/// `may_approve` and `attested_by` are covered by no signature, and an actor that signed nothing can be added to it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BundleReport {
     /// Records checked.

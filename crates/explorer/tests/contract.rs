@@ -163,3 +163,16 @@ fn c8_witness_statements_filter_by_size() {
         0
     );
 }
+
+/// A bundle's actor directory (role, status, approval classes, attester) is covered by no signature: every answer that
+/// shows it says so.
+#[test]
+fn c9_actor_answers_name_the_fields_no_signature_covers() {
+    let e = explorer();
+    let unsigned = serde_json::json!(["attested_by", "may_approve", "role", "status"]);
+    assert_eq!(json(&ask(&e, "/api/actors"))["unsigned"], unsigned);
+    assert_eq!(
+        json(&ask(&e, "/api/actors/human-principal"))["unsigned"],
+        unsigned
+    );
+}
