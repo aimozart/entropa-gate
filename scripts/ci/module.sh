@@ -20,6 +20,9 @@ run() {
   echo "$name FAILED; its last 60 lines:"; tail -n 60 "$step"
   return 1
 }
+# every crate in Cargo.lock, not only those these packages build: a test may ask cargo about the whole workspace offline
+# (crates/release/tests/s2.rs does), and a new machine has none of them yet
+run "cargo fetch" cargo fetch --locked || exit 1
 # entropa-api embeds admin-ui/dist, which is not in the repository: build it as scripts/check.sh does, when a package here needs that
 # crate (its own test dependencies count) and it is not there
 run "cargo tree" cargo tree $args --locked --edges normal,build,dev --prefix none || exit 1
