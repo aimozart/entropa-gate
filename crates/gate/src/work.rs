@@ -1142,17 +1142,92 @@ pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
     )
 }
 /// Set the approvals directory from a file in the format [`set_directory`] writes; the file is read and checked first.
-pub fn set_directory_file(dir: &Path, file: &Path) -> Res<()> {
+/// Returns the warnings to show, one line each: "stored" does not mean that every key named as revoked is, or stays, revoked.
+pub fn set_directory_file(dir: &Path, file: &Path) -> Res<Vec<String>> {
     let text = std::fs::read_to_string(file)
         .map_err(|_| GateError::Io("cannot read the directory file".into()))?;
-    let d = parse_directory(&text)
+    let new = parse_directory(&text)
         .map_err(|e| GateError::Invalid(format!("the directory file is not valid: {e}")))?;
-    set_directory(dir, &d)
+    // read before it is replaced
+    let old = directory_is_set(dir).then(|| load_directory(dir));
+    set_directory(dir, &new)?;
+    let mut warnings = Vec::new();
+    let old = match old {
+        Some(Ok(d)) => d,
+        Some(Err(why)) => {
+            warnings.push(format!("the directory stored before does not load ({why}): its revocations could not be compared with the new ones"));
+            Directory::new()
+        }
+        None => Directory::new(),
+    };
+    warnings.extend(revocation_warnings(dir, &old, &new));
+    Ok(warnings)
 }
+
+/// One line for each key whose revocation is not in force yet, or was in the old directory and is dropped, raised or left out.
+fn revocation_warnings(dir: &Path, old: &Directory, new: &Directory) -> Vec<String> {
+    let mut out = Vec::new();
+    if [old, new]
+        .iter()
+        .all(|d| d.actors.values().all(|a| a.revoked_at.is_none()))
+    {
+        return out;
+    }
+    let len = match approvals_log(dir) {
+        Ok(log) => Some(log.len()),
+        Err(e) => {
+            out.push(format!("the approvals log cannot be read ({e}): whether each revocation is in force is not known"));
+            None
+        }
+    };
+    // an index equal to the length refuses the very next event; with no log to compare, nothing is said to be ahead of it
+    let ahead = |at: usize| len.is_some_and(|len| at > len);
+    // the id of a human without a key is only text from the file: escaped, so that it cannot break the line
+    for (id, a) in &old.actors {
+        let gone = !new.actors.contains_key(id);
+        if let Some(was) = a.revoked_at.filter(|_| gone) {
+            let id = id.escape_debug();
+            out.push(format!("key {id}: it was revoked from index {was} and is now gone from the directory: nothing it signs is accepted, but the revocation is forgotten, so if the key is added again it is active"));
+        }
+    }
+    for (id, a) in &new.actors {
+        let was = old.actors.get(id).and_then(|a| a.revoked_at);
+        let id = id.escape_debug();
+        let again = |was: usize| {
+            if ahead(was) {
+                "this key is STILL ACTIVE"
+            } else {
+                "this key is ACTIVE AGAIN"
+            }
+        };
+        match (was, a.revoked_at) {
+            (Some(was), None) => out.push(format!(
+                "key {id}: it was revoked from index {was} and now has no revocation: {}",
+                again(was)
+            )),
+            (was, Some(at)) if ahead(at) => {
+                let len = len.unwrap_or(0);
+                let raised = was
+                    .filter(|was| *was < at)
+                    .map(|was| format!(" (it was revoked from index {was}: {})", again(was)))
+                    .unwrap_or_default();
+                out.push(format!("key {id}: revoked_at {at} is a log index, not a time, and the approvals log holds {len} events: this key is STILL ACTIVE{raised}"));
+            }
+            (Some(was), Some(at)) if was < at => out.push(format!("key {id}: it was revoked from index {was} and now has revoked_at {at}: its events from index {was} to just before {at} count again")),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn directory_is_set(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join("approvals-directory.json")).is_ok()
+}
+
 /// The directory in force, or why there is none, as a fixed sentence.
 fn load_directory(dir: &Path) -> Result<Directory, &'static str> {
     const FILE: &str = "approvals-directory.json";
-    if std::fs::symlink_metadata(dir.join(FILE)).is_err() {
+    if !directory_is_set(dir) {
         return Err("no approvals directory is set");
     }
     let text = read_trusted(dir, FILE)
@@ -1166,25 +1241,6 @@ pub fn directory_problem(dir: &Path) -> Option<&'static str> {
     load_directory(dir).err()
 }
 
-/// The keys of the directory in force whose revocation lies past the end of the approvals log, so that they are still active:
-/// key id and index, and the number of events the log holds. An index equal to that number refuses the very next event.
-pub fn revocations_ahead(dir: &Path) -> Res<(Vec<(String, usize)>, usize)> {
-    let directory = load_directory(dir).map_err(|e| GateError::Invalid(e.into()))?;
-    let revoked: Vec<(String, usize)> = directory
-        .actors
-        .into_iter()
-        .filter_map(|(id, a)| a.revoked_at.map(|at| (id, at)))
-        .collect();
-    if revoked.is_empty() {
-        return Ok((revoked, 0));
-    }
-    let len = approvals_log(dir)?.len();
-    Ok((
-        revoked.into_iter().filter(|(_, at)| *at > len).collect(),
-        len,
-    ))
-}
-
 /// The whole directory or nothing: a field that is not known, repeated or of another kind, a key named twice, or a key id that
 /// is not the key's refuses it, so a revocation written wrongly is never read as an active key. The error is a fixed sentence.
 fn parse_directory(text: &str) -> Result<Directory, &'static str> {
@@ -1196,6 +1252,8 @@ fn parse_directory(text: &str) -> Result<Directory, &'static str> {
         "may_attest_for",
         "revoked_at",
     ];
+    // ML-DSA-65, the one signature kind of approval events
+    const PUBKEY_BYTES: usize = 1952;
     const ACTORS: &str = "actors is not a list of entries";
     let v = entropa_witness::strict_json::from_str(text)
         .map_err(|_| "not JSON, or a field is repeated")?;
@@ -1243,6 +1301,10 @@ fn parse_directory(text: &str) -> Result<Directory, &'static str> {
             },
         };
         let id = a["key_id"].as_str().ok_or("a key_id is not text")?;
+        let key_len = hex::decode(&actor.pubkey_hex).map(|k| k.len());
+        if !matches!(key_len, Ok(0 | PUBKEY_BYTES)) {
+            return Err("a pubkey is neither empty nor a public key in hex");
+        }
         // a human without a key has an id made from a name, which is not in the file
         if !actor.pubkey_hex.is_empty() && entropa_approvals::key_id(&actor.pubkey_hex) != id {
             return Err("a key_id is not the one of its pubkey");
