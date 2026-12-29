@@ -5,7 +5,7 @@
 # Usage: scripts/tests/public-docs-ceiling.sh [DIR]   (default docs/public)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-CEILING=45
+CEILING=28
 out=$(scripts/check-public-docs.sh "${1:-docs/public}" 2>&1); rc=$?
 case "$rc" in
   0) n=0 ;;
