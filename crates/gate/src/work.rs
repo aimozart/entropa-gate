@@ -87,7 +87,8 @@ fn io<T>(m: &str) -> Res<T> {
 }
 /// Write `dir/name` (owner-only on Unix) by replacing it whole: the bytes go to a new temporary file in the same directory, an
 /// existing file is first kept as `name.prev-N` (a second link to it, so the file in force never goes missing), and the temporary
-/// file is then renamed over the name and the directory synced. Any failure leaves the file in force as it was. Nothing is deleted
+/// file is then renamed over the name and the directory synced. A failure leaves the file in force as it was; if it cannot be put
+/// back, the refusal says that the new one may be in force and names it. Nothing is deleted
 /// (a failed directory sync puts the kept link back over the name; a new name with nothing before it is taken out again).
 fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
     use std::io::Write;
@@ -129,15 +130,16 @@ fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
     if entropa_ledger::durable::sync_dir(dir).is_err() {
         #[cfg(test)]
         rollback_hook::run();
-        match prev {
-            Some(p) => {
-                let _ = std::fs::rename(p, &target);
-            }
-            None => {
-                let _ = std::fs::remove_file(&target);
-            }
-        }
-        return Err(fail());
+        let put_back = match prev {
+            Some(p) => std::fs::rename(p, &target),
+            None => std::fs::remove_file(&target),
+        };
+        return Err(match put_back {
+            Ok(()) => fail(),
+            Err(_) => GateError::Io(format!(
+                "cannot write a file, and could not undo it: the new {name} may be in force; compare it with the copies named {name}.prev-N"
+            )),
+        });
     }
     Ok(())
 }
