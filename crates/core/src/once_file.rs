@@ -4,6 +4,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+/// How the file begins until the whole report is in it.
+const HEAD: &str = "NOT A REPORT";
+
 /// A report file that was created and is not written yet.
 #[derive(Debug)]
 pub struct OnceFile {
@@ -35,7 +38,7 @@ impl OnceFile {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let mark = format!(
-            "NOT A REPORT: a run was started here and did not finish. Its set may have been used in part.\nrun {}-{nanos}\n",
+            "{HEAD}: a run was started here and did not finish. Its set may have been used in part.\nrun {}-{nanos}\n",
             std::process::id()
         );
         if file.write_all(mark.as_bytes()).is_err() || file.sync_all().is_err() {
@@ -53,18 +56,30 @@ impl OnceFile {
     /// Put the report in place of the text. If anything else is at the path by now, it is left alone and this is an error.
     pub fn finish(mut self, report: &str) -> Result<(), &'static str> {
         const FAILED: &str = "the report could not be written";
-        let holds = |text: &str| std::fs::read(&self.path).is_ok_and(|b| b == text.as_bytes());
-        if !holds(&self.mark) {
-            return Err("another file already exists at the report path now; it was left alone");
+        match std::fs::read(&self.path) {
+            Ok(b) if b == self.mark.as_bytes() => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err("the report file is gone: it was removed or renamed during the run");
+            }
+            _ => {
+                return Err(
+                    "another file already exists at the report path now; it was left alone",
+                );
+            }
         }
-        // emptied first: a write that is cut short leaves a cut text, never a report with something else behind it
-        self.file.set_len(0).map_err(|_| FAILED)?;
-        self.file.seek(SeekFrom::Start(0)).map_err(|_| FAILED)?;
-        self.file
-            .write_all(report.as_bytes())
-            .and_then(|()| self.file.sync_all())
-            .map_err(|_| FAILED)?;
-        let holds = std::fs::read(&self.path).is_ok_and(|b| b == report.as_bytes());
+        // the first bytes, which say NOT A REPORT, are replaced last, when the rest is on disk at its full length: a write that is
+        // cut short is never taken for a report
+        let report = report.as_bytes();
+        let (head, rest) = report.split_at(report.len().min(HEAD.len()));
+        let mut put = |at: usize, bytes: &[u8]| {
+            self.file.seek(SeekFrom::Start(at as u64))?;
+            self.file.write_all(bytes)?;
+            self.file.set_len(report.len() as u64)?;
+            self.file.sync_all()
+        };
+        put(head.len(), rest).map_err(|_| FAILED)?;
+        put(0, head).map_err(|_| FAILED)?;
+        let holds = std::fs::read(&self.path).is_ok_and(|b| b == report);
         holds.then_some(()).ok_or(FAILED)
     }
 
