@@ -52,7 +52,7 @@ fn bounded_text(
     too_large: &str,
 ) -> Result<String, String> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
+    entropa_core::key_read::open_regular(std::path::Path::new(path))
         .and_then(|f| f.take(max as u64 + 1).read_to_end(&mut bytes))
         .map_err(|_| unreadable.to_string())?;
     if bytes.len() > max {

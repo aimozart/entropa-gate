@@ -79,7 +79,8 @@ fn main() {
         Ok(v) => v,
         Err(_) => std::env::var("WITNESS_LOGS_FILE")
             .ok()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| entropa_core::key_read::read_regular(std::path::Path::new(&p)).ok())
+            .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_else(|| die("WITNESS_LOGS (or a readable WITNESS_LOGS_FILE) is not set")),
     };
     let v: Value =
