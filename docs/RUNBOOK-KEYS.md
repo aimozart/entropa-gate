@@ -33,4 +33,6 @@ witness statements kept elsewhere before the exposure.
 2. Check it against the last anchor you trust from before the exposure: `check --dir DIR --anchor FILE --require-anchor`.
 3. Rotate. Tell those who pin the old `key_id` to stop accepting anything it signed after that anchor.
 
-Keys of approvers are different: the directory entry takes a `revoked_at` time.
+Keys of approvers are different: the directory entry takes a `revoked_at`. It is a position in the approvals log, not a time: events
+from that index on are refused. `0` refuses everything the key ever signed. A time written there is a very large index, so the
+key would stay active.
