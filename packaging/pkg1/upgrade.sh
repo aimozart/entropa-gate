@@ -1,7 +1,8 @@
 #!/bin/sh
 # Upgrades an existing install: the same checks and options as install.sh, refused where nothing is installed. The version
-# being replaced is saved for rollback.sh. Never touches keys or ledgers.
-#   sh ./upgrade.sh --minisign-pubkey KEY [--prefix DIR]   or   --pubkey HEX
+# being replaced is saved for rollback.sh. As with install.sh, a package older than the installed version is refused unless
+# --allow-downgrade is given. Never touches keys or ledgers.
+#   sh ./upgrade.sh --minisign-pubkey KEY [--prefix DIR] [--allow-downgrade]   or   --pubkey HEX
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 prefix="${HOME:-}/.local"; prev=""
