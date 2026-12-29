@@ -672,19 +672,53 @@ fn new_private_dir(path: &Path) -> std::io::Result<()> {
 
 /// Copy one file into a new file that must not exist yet, owner-only on Unix.
 fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
+    // opened first, so a file that is gone leaves no empty one in the copy
+    let mut src = std::fs::File::open(from)?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let mut out = o.open(to)?;
-    let mut src = std::fs::File::open(from)?;
     std::io::copy(&mut src, &mut out)?;
     Ok(())
 }
 
+/// Copy one entry of a ledger's directory into `to`. Nothing is left out without a word: the copy would verify as a smaller ledger
+/// than the one that is there.
+fn copy_entry(
+    path: &Path,
+    name: &std::ffi::OsStr,
+    kind: std::io::Result<std::fs::FileType>,
+    to: &Path,
+) -> Res<()> {
+    let own = LEDGER_FILES.iter().find(|f| name == **f);
+    let refused = |what: &str| match own {
+        Some(f) => format!("cannot take a snapshot: {f} {what}"),
+        None => {
+            // the answer to a client does not repeat a name that is not ours; the debug form keeps it on one line, escaped
+            eprintln!("cannot take a snapshot: {name:?} {what}");
+            format!("cannot take a snapshot: an entry that {what}")
+        }
+    };
+    // another writer's temporary file may go away at any time; a file of the ledger may not
+    let gone = |e: &std::io::Error| own.is_none() && e.kind() == std::io::ErrorKind::NotFound;
+    match kind {
+        Err(e) if gone(&e) => Ok(()),
+        Err(_) => Err(refused("cannot be read")),
+        Ok(t) if t.is_dir() && own.is_none() => Ok(()),
+        Ok(t) if !t.is_file() => Err(refused("is not a plain file")),
+        Ok(_) if name == ".lock" => Ok(()),
+        Ok(_) => match copy_private(path, &to.join(name)) {
+            Err(e) if !gone(&e) => Err(refused("cannot be copied")),
+            _ => Ok(()),
+        },
+    }
+}
+
 /// Like [`snapshot`], into the copy directory `root` (which [`snapshot`] chooses; tests name it). `root` must not exist: an
 /// existing directory or a link there is refused and left alone. An entry of the ledger that is neither a plain file nor a folder, or
-/// a folder with the name of a ledger file, is refused by name; other folders are not copied. The copy is private to the user (Unix) and removed when the
+/// a folder with the name of a ledger file, is refused; other folders are not copied, and a file of another name that is gone before it
+/// is copied is left out. The refusal names the ledger's own files only; the name of any other entry goes to stderr, escaped. The copy is private to the user (Unix) and removed when the
 /// [`Snapshot`] is dropped, also when the copy fails part way.
 #[doc(hidden)]
 pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
@@ -703,19 +737,41 @@ pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
         .map_err(|_| format!("cannot take a snapshot: {sub} cannot be read"))?;
     for entry in entries {
         let entry = entry.map_err(|_| "cannot take a snapshot".to_string())?;
-        let name = entry.file_name();
-        let refused = |what: &str| format!("cannot take a snapshot: {} {what}", name.display());
-        // nothing is left out without a word: the copy would verify as a smaller ledger than the one that is there
-        match entry.file_type() {
-            Err(_) => return Err(refused("cannot be read")),
-            Ok(t) if t.is_dir() && !LEDGER_FILES.iter().any(|f| name == *f) => {}
-            Ok(t) if !t.is_file() => return Err(refused("is not a plain file")),
-            Ok(_) if name == ".lock" => {}
-            Ok(_) => copy_private(&entry.path(), &to.join(&name))
-                .map_err(|_| refused("cannot be copied"))?,
-        }
+        copy_entry(&entry.path(), &entry.file_name(), entry.file_type(), &to)?;
     }
     Ok(snap)
+}
+
+#[cfg(test)]
+mod copy_entry_tests {
+    use super::*;
+
+    /// Both ways a file can be gone: when its type is asked, and when it is opened.
+    #[test]
+    fn a_ledger_file_that_is_gone_is_an_error_and_a_file_of_another_name_is_left_out() {
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).unwrap();
+        // removed when dropped, as every copy is
+        let t = Snapshot {
+            root: std::env::temp_dir().join(format!("copy-entry-{}", hex::encode(id))),
+        };
+        let to = t.root.join("copy");
+        new_private_dir(&t.root).unwrap();
+        new_private_dir(&to).unwrap();
+        std::fs::write(t.root.join("plain"), "").unwrap();
+        let plain = || std::fs::symlink_metadata(t.root.join("plain")).map(|m| m.file_type());
+        let gone = || Err(std::io::ErrorKind::NotFound.into());
+        let copy = |name: &str, kind| copy_entry(&t.root.join(name), name.as_ref(), kind, &to);
+        for f in LEDGER_FILES {
+            let e = copy(f, plain()).unwrap_err();
+            assert_eq!(e, format!("cannot take a snapshot: {f} cannot be copied"));
+            let e = copy(f, gone()).unwrap_err();
+            assert_eq!(e, format!("cannot take a snapshot: {f} cannot be read"));
+        }
+        assert_eq!(copy(".state.tmp-1", plain()), Ok(()));
+        assert_eq!(copy(".state.tmp-1", gone()), Ok(()));
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0, "a left-over");
+    }
 }
 
 /// The export bundle of the ledger `dir/sub` (already verified as `verified`), without the witness sync. It only reads:
