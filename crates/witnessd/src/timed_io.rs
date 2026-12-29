@@ -30,8 +30,30 @@ impl<T> TimedIo<T> {
         cx: &mut std::task::Context<'_>,
         polled: std::task::Poll<std::io::Result<R>>,
     ) -> std::task::Poll<std::io::Result<R>> {
-        let _ = (cx, &self.idle, &self.deadline, &mut self.stalled);
-        polled
+        use std::task::Poll;
+        let timed_out =
+            || std::io::Error::new(std::io::ErrorKind::TimedOut, "the client is not reading");
+        if tokio::time::Instant::now() >= self.deadline {
+            return Poll::Ready(Err(timed_out()));
+        }
+        match polled {
+            Poll::Ready(r) => {
+                self.stalled = None;
+                Poll::Ready(r)
+            }
+            Poll::Pending => {
+                let idle = self.idle;
+                let deadline = self.deadline;
+                let timer = self.stalled.get_or_insert_with(|| {
+                    let until = (tokio::time::Instant::now() + idle).min(deadline);
+                    Box::pin(tokio::time::sleep_until(until))
+                });
+                match std::future::Future::poll(timer.as_mut(), cx) {
+                    Poll::Ready(()) => Poll::Ready(Err(timed_out())),
+                    Poll::Pending => Poll::Pending,
+                }
+            }
+        }
     }
 }
 

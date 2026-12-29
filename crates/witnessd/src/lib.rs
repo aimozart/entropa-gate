@@ -6,7 +6,6 @@
 
 #[cfg(feature = "aws")]
 pub mod s3;
-#[allow(dead_code)]
 mod timed_io;
 
 use axum::extract::{DefaultBodyLimit, State as AxState};
@@ -563,7 +562,12 @@ impl ServeLimits {
     }
 }
 
-/// Serve `router` on `listener` within `limits`.
+/// A write to the client that makes no progress for this long ends the connection.
+const WRITE_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Serve `router` on `listener` within `limits`. A connection carries one request (no keep-alive), a write that makes no
+/// progress for 5 s ends it, and it ends at the latest after the header limit plus the body limit plus 5 s (45 s by
+/// default), so a client that does not read cannot keep a slot.
 pub async fn serve(
     listener: tokio::net::TcpListener,
     router: Router,
@@ -592,11 +596,16 @@ pub async fn serve(
         };
         let service = hyper_util::service::TowerToHyperService::new(app.clone());
         let header = limits.header;
+        let longest = header
+            .saturating_add(limits.body)
+            .saturating_add(WRITE_IDLE);
+        let stream = timed_io::TimedIo::new(stream, WRITE_IDLE, longest);
         tokio::spawn(async move {
             let _slot = slot;
             let _ = hyper::server::conn::http1::Builder::new()
                 .timer(hyper_util::rt::TokioTimer::new())
                 .header_read_timeout(header)
+                .keep_alive(false)
                 .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
                 .await;
         });
