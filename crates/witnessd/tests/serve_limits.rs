@@ -182,3 +182,43 @@ fn sl5_the_limits_have_their_defaults_when_unset() {
     let d = ServeLimits::from_env();
     assert_eq!(d, limits(10, 30, 64));
 }
+
+#[test]
+fn sl6_clients_that_pipeline_and_never_read_do_not_keep_every_slot() {
+    // the default limits, and every one of the 64 slots taken by a client that asks and asks and reads nothing
+    let port = start("sl6", limits(10, 30, 64));
+    let ask = b"GET /v1/pubkey HTTP/1.1\r\nHost: x\r\n\r\n".repeat(3000);
+    let held: Vec<TcpStream> = (0..64)
+        .map(|_| {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_write_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let _ = c.write_all(&ask);
+            c
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(500));
+    let mut probe = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    probe
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    // the connection deadline is 45 s by default; a margin on top
+    let line = answer_within(&mut probe, Duration::from_secs(60));
+    drop(held);
+    assert_eq!(
+        line.as_deref(),
+        Some("HTTP/1.1 200 OK"),
+        "healthz was not answered while 64 clients that never read held the slots"
+    );
+}
+
+#[test]
+fn sl7_one_request_is_served_on_a_connection() {
+    let port = start("sl7", limits(10, 30, 8));
+    let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.write_all(&b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n".repeat(3))
+        .unwrap();
+    let text = closed_within(&mut c, Duration::from_secs(5))
+        .expect("the connection was kept open after its answer");
+    assert_eq!(text.matches("HTTP/1.1 200").count(), 1, "{text:?}");
+}

@@ -32,6 +32,7 @@ members = [
     "crates/winsec",
     "crates/detector-runtime",
     "crates/pack",
+    "crates/http-limits",
 ]
 
 [workspace.package]

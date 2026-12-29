@@ -111,9 +111,10 @@ async fn main() {
         .expect("bind :8080");
     println!("🌳 Transparency log service live at http://localhost:8080 — Merkle log, no quorum");
     // the connection's address is kept so that the admin login limit can key a client that sends no forwarding header
-    axum::serve(
+    entropa_http_limits::serve(
         listener,
-        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        router(state),
+        entropa_http_limits::Limits::api_from_env(),
     )
     .await
     .expect("serve");
