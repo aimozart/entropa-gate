@@ -2,7 +2,7 @@
 
 use crate::LedgerError;
 use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
-use entropa_core::key_read::open_regular;
+use entropa_core::key_read::{open_lock, open_regular};
 use entropa_core::merkle::{leaf_hash, node_hash, Hash};
 use entropa_core::transparency_log::Checkpoint;
 use std::fs::{self, OpenOptions};
@@ -329,13 +329,15 @@ fn cut_tail(bytes: &[u8]) -> Option<(usize, &[u8])> {
 /// Take the writer lock on `dir/.lock`: refused at once if another handle holds it.
 fn take_writer_lock(dir: &Path) -> Result<fs::File, LedgerError> {
     // read and write access: Windows can lock only a handle opened for reading or writing; the file holds no data
-    let f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(dir.join(".lock"))
-        .map_err(io)?;
+    let at = dir.join(".lock");
+    let f = open_lock(&at, || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&at)
+    })
+    .map_err(io)?;
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(fs::TryLockError::WouldBlock) => Err(LedgerError::Io(

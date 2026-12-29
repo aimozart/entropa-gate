@@ -2,6 +2,7 @@
 //! reads and the unchanged verifier checks) without replaying them: it keeps the Merkle frontier and the file lengths between writes. The checkpoint is signed BEFORE any byte is written;
 //! a kill between the record line and the checkpoint line is repaired at the next write; a persistent OS lock (released when a process dies) serialises writers.
 
+use entropa_core::key_read::open_lock;
 use entropa_core::transparency_log::{encode_record, Checkpoint, TransparencyLog};
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_ledger::{encode_event, sign_event, EventFields};
@@ -80,11 +81,14 @@ impl IncrementalLedger {
     fn lock(&self) -> Result<(std::fs::File, std::fs::File), String> {
         let d = self.ledger_dir();
         entropa_ledger::durable::create_dir_durably(&d).map_err(|e| io("create dir", e))?;
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(d.join(".append.lock"))
-            .map_err(|e| io("lock file", e))?;
+        let at = d.join(".append.lock");
+        let f = open_lock(&at, || {
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .append(true)
+                .open(&at)
+        })
+        .map_err(|e| io("lock file", e))?;
         let start = Instant::now();
         loop {
             match f.try_lock() {
@@ -98,13 +102,15 @@ impl IncrementalLedger {
         // the FileStore writer lock: while the node (or anything else) has the store open, wait a little, then refuse;
         // it is held until this append ends, so no FileStore writer can open the store in the middle of it.
         // Read and write access: Windows can lock only a handle opened for reading or writing.
-        let store = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(d.join(".lock"))
-            .map_err(|e| io("store lock file", e))?;
+        let at = d.join(".lock");
+        let store = open_lock(&at, || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&at)
+        })
+        .map_err(|e| io("store lock file", e))?;
         let start = Instant::now();
         loop {
             match store.try_lock() {

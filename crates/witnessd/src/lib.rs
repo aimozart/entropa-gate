@@ -113,13 +113,15 @@ impl FileStateStore {
     /// Take the directory's exclusive lock (waiting for another process that holds it); released when the handle is
     /// dropped, on every path. A lock that cannot be taken refuses the write.
     fn dir_lock(&self) -> Result<std::fs::File, StoreError> {
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.dir.join(".lock"))
-            .map_err(|_| fail("cannot take the state lock"))?;
+        let at = self.dir.join(".lock");
+        let f = entropa_core::key_read::open_lock(&at, || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&at)
+        })
+        .map_err(|_| fail("cannot take the state lock"))?;
         f.lock().map_err(|_| fail("cannot take the state lock"))?;
         Ok(f)
     }

@@ -298,13 +298,14 @@ const RECORD_WAITS_FOR_SET: std::time::Duration = std::time::Duration::from_secs
 fn revocations_lock(dir: &Path, at_most: Option<std::time::Duration>) -> Res<std::fs::File> {
     let fail = || GateError::Io("cannot take the revocation lock".into());
     let mut o = std::fs::OpenOptions::new();
-    o.read(true).write(true).create(true).truncate(false);
+    o.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let f = o.open(dir.join(".revocations.lock")).map_err(|_| fail())?;
+    let at = dir.join(".revocations.lock");
+    let f = entropa_core::key_read::open_lock(&at, || o.open(&at)).map_err(|_| fail())?;
     let Some(at_most) = at_most else {
         f.lock().map_err(|_| fail())?;
         return Ok(f);
