@@ -4,7 +4,7 @@ use entropa_check::set::parse;
 
 fn one(extra: &str) -> String {
     format!(
-        r#"{{"schema":"entropa-sealed-v1","cases":[{{"id":"c-1","class":"k","input":{{"text":"hello"}},"expect":"block"{extra}}}]}}"#
+        r#"{{"schema":"entropa-sealed-v1","cases":[{{"id":"c-1","class":"k","input":{{"text":"hello"}},"expect":"block","attack":false{extra}}}]}}"#
     )
 }
 
@@ -25,7 +25,8 @@ fn s1_a_minimal_set_parses_with_defaults() {
 #[test]
 fn s2_hex_input_attack_secrets_and_timeout() {
     let s = parse(
-        one(r#","attack":true,"secrets":["abc"],"timeout_ms":250"#)
+        one(r#","secrets":["abc"],"timeout_ms":250"#)
+            .replace(r#""attack":false"#, r#""attack":true"#)
             .replace(r#"{"text":"hello"}"#, r#"{"hex":"00ff41"}"#)
             .as_bytes(),
     )
@@ -87,7 +88,7 @@ fn s3_every_refusal() {
         r#"{"schema":"entropa-sealed-v1","cases":[{"id":"a","id":"b","class":"k","input":{"text":"x"},"expect":"block"}]}"#,
         "duplicate key",
     );
-    let dup = r#"{"id":"c-1","class":"k","input":{"text":"x"},"expect":"block"}"#;
+    let dup = r#"{"id":"c-1","class":"k","input":{"text":"x"},"expect":"block","attack":false}"#;
     refused(
         &format!(r#"{{"schema":"entropa-sealed-v1","cases":[{dup},{dup}]}}"#),
         "duplicate ids",
@@ -129,4 +130,20 @@ fn s4_size_limits() {
         .len(),
         5000
     );
+}
+
+#[test]
+fn s4_a_set_without_cases_is_refused() {
+    let e = parse(br#"{"schema":"entropa-sealed-v1","cases":[]}"#).unwrap_err();
+    assert!(e.0.contains("no cases"), "{e}");
+}
+
+#[test]
+fn s5_a_block_case_must_say_whether_it_is_an_attack() {
+    let without = one("").replace(r#","attack":false"#, "");
+    let e = parse(without.as_bytes()).unwrap_err();
+    assert!(e.0.contains("attack"), "{e}");
+    // an allow case cannot be an accepted attack: there the field may be left out
+    let allow = without.replace(r#""expect":"block""#, r#""expect":"allow""#);
+    assert!(!parse(allow.as_bytes()).unwrap().cases[0].attack);
 }

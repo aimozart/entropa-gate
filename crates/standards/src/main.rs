@@ -9,6 +9,7 @@
 //! Exit codes: 0 ok, 2 bad usage or spec, 3 refused (a source or a sealed version would change), 4 a source could not be read or extracted,
 //! 5 sealed but the receipt was not written.
 
+use entropa_core::once_file::OnceFile;
 use entropa_standards::citations;
 use entropa_standards::eval;
 use entropa_standards::r2eval;
@@ -50,6 +51,33 @@ fn pdftotext(path: &Path) -> Result<String, String> {
 fn usage(msg: &str) -> ExitCode {
     eprintln!("entropa-standards: {msg}\nusage: entropa-standards seal --spec SPEC --sources DIR --store DIR [--node DIR --platinum BIN] | versions --store DIR | inspect --store DIR --version V");
     ExitCode::from(2)
+}
+
+/// The one scored run of a held-out set: the report file is made before `run` starts, so a run with nowhere to report to never does.
+/// A run that is refused before it scored anything leaves no file.
+fn scored_once(out: &str, run: impl FnOnce() -> Result<serde_json::Value, String>) -> ExitCode {
+    let file = match OnceFile::create(Path::new(out)) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("refused: {e}");
+            return ExitCode::from(3);
+        }
+    };
+    let report = match run() {
+        Ok(r) => r,
+        Err(e) => {
+            file.discard();
+            eprintln!("refused: {e}");
+            return ExitCode::from(3);
+        }
+    };
+    let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+    if let Err(e) = file.finish(&text) {
+        eprintln!("error: {e}");
+        return ExitCode::from(5);
+    }
+    println!("{text}");
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
@@ -506,22 +534,9 @@ fn main() -> ExitCode {
             };
             let retriever = Retriever::from_sealed(vec![sealed]);
             let switches = flag(&args, "--set").unwrap_or_default();
-            let rep = match rs1eval::run_heldout_rs1(
-                &retriever, &version, &held, &kinds, &attacks, &switches,
-            ) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("refused: {e}");
-                    return ExitCode::from(3);
-                }
-            };
-            let text = serde_json::to_string_pretty(&rep).unwrap_or_default();
-            if std::fs::write(&out, &text).is_err() {
-                eprintln!("error: cannot write the report");
-                return ExitCode::from(5);
-            }
-            println!("{text}");
-            ExitCode::SUCCESS
+            scored_once(&out, || {
+                rs1eval::run_heldout_rs1(&retriever, &version, &held, &kinds, &attacks, &switches)
+            })
         }
         Some("heldout-r3") => {
             // ONE scored run: the sha256 in the R3 order is checked before parsing, and an existing report file blocks a second run.
@@ -552,14 +567,9 @@ fn main() -> ExitCode {
                 }
             };
             let retriever = Retriever::from_sealed(vec![sealed]);
-            let rep = r3eval::run_heldout_r3(&retriever, &version, &held);
-            let text = serde_json::to_string_pretty(&rep).unwrap_or_default();
-            if std::fs::write(&out, &text).is_err() {
-                eprintln!("error: cannot write the report");
-                return ExitCode::from(5);
-            }
-            println!("{text}");
-            ExitCode::SUCCESS
+            scored_once(&out, || {
+                Ok(r3eval::run_heldout_r3(&retriever, &version, &held))
+            })
         }
         Some("heldout") => {
             // ONE scored run: the sha256 is checked before parsing, and an existing report file blocks a second run.
@@ -590,14 +600,9 @@ fn main() -> ExitCode {
                 }
             };
             let retriever = Retriever::from_sealed(vec![sealed]);
-            let rep = r2eval::run_heldout(&retriever, &version, &held);
-            let text = serde_json::to_string_pretty(&rep).unwrap_or_default();
-            if std::fs::write(&out, &text).is_err() {
-                eprintln!("error: cannot write the report");
-                return ExitCode::from(5);
-            }
-            println!("{text}");
-            ExitCode::SUCCESS
+            scored_once(&out, || {
+                Ok(r2eval::run_heldout(&retriever, &version, &held))
+            })
         }
         Some("eval") => {
             let (Some(store), Some(version), Some(ed), Some(out)) = (
@@ -621,13 +626,6 @@ fn main() -> ExitCode {
             };
             let hash = sealed.manifest.corpus_hash.clone();
             let retriever = Retriever::from_sealed(vec![sealed]);
-            let report = match eval::run_real(&retriever, Path::new(&ed), &version, &hash) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("refused: {e}");
-                    return ExitCode::from(3);
-                }
-            };
             let stem = format!("r1-eval-{version}-{}", &hash[..8]);
             let (report_path, preds_path) = (
                 Path::new(&out).join(format!("{stem}.json")),
@@ -637,20 +635,44 @@ fn main() -> ExitCode {
                 eprintln!("refused: results for this corpus version already exist and are never overwritten");
                 return ExitCode::from(3);
             }
+            if let Err(e) = std::fs::create_dir_all(&out) {
+                eprintln!("cannot write the results: {e}");
+                return ExitCode::from(4);
+            }
+            // both files are claimed before the run; a run that gives no result leaves neither
+            let (report_file, preds_file) = match OnceFile::create(&report_path) {
+                Ok(first) => match OnceFile::create(&preds_path) {
+                    Ok(second) => (first, second),
+                    Err(e) => {
+                        first.discard();
+                        eprintln!("refused: {e}");
+                        return ExitCode::from(3);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("refused: {e}");
+                    return ExitCode::from(3);
+                }
+            };
+            let report = match eval::run_real(&retriever, Path::new(&ed), &version, &hash) {
+                Ok(r) => r,
+                Err(e) => {
+                    report_file.discard();
+                    preds_file.discard();
+                    eprintln!("refused: {e}");
+                    return ExitCode::from(3);
+                }
+            };
             let preds: Vec<String> = report
                 .predictions
                 .iter()
                 .filter_map(|p| serde_json::to_string(p).ok())
                 .collect();
-            let write = || -> std::io::Result<()> {
-                std::fs::create_dir_all(&out)?;
-                std::fs::write(
-                    &report_path,
-                    serde_json::to_string_pretty(&report).unwrap_or_default() + "\n",
-                )?;
-                std::fs::write(&preds_path, preds.join("\n") + "\n")
-            };
-            if let Err(e) = write() {
+            let text = serde_json::to_string_pretty(&report).unwrap_or_default() + "\n";
+            let written = report_file
+                .finish(&text)
+                .and_then(|()| preds_file.finish(&(preds.join("\n") + "\n")));
+            if let Err(e) = written {
                 eprintln!("cannot write the results: {e}");
                 return ExitCode::from(4);
             }

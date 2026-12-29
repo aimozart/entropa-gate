@@ -87,7 +87,8 @@ fn io<T>(m: &str) -> Res<T> {
 }
 /// Write `dir/name` (owner-only on Unix) by replacing it whole: the bytes go to a new temporary file in the same directory, an
 /// existing file is first kept as `name.prev-N` (a second link to it, so the file in force never goes missing), and the temporary
-/// file is then renamed over the name and the directory synced. Any failure leaves the file in force as it was. Nothing is deleted
+/// file is then renamed over the name and the directory synced. A failure leaves the file in force as it was; if it cannot be put
+/// back, the refusal says that the new one may be in force and names it. Nothing is deleted
 /// (a failed directory sync puts the kept link back over the name; a new name with nothing before it is taken out again).
 fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
     use std::io::Write;
@@ -127,15 +128,18 @@ fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
     std::fs::rename(&tmp, &target).map_err(|_| fail())?;
     // the new name is made durable before the write is acknowledged; if it cannot be, the file in force goes back to what it was
     if entropa_ledger::durable::sync_dir(dir).is_err() {
-        match prev {
-            Some(p) => {
-                let _ = std::fs::rename(p, &target);
-            }
-            None => {
-                let _ = std::fs::remove_file(&target);
-            }
-        }
-        return Err(fail());
+        #[cfg(test)]
+        rollback_hook::run();
+        let put_back = match prev {
+            Some(p) => std::fs::rename(p, &target),
+            None => std::fs::remove_file(&target),
+        };
+        return Err(match put_back {
+            Ok(()) => fail(),
+            Err(_) => GateError::Io(format!(
+                "cannot write a file, and could not undo it: the new {name} may be in force; compare it with the copies named {name}.prev-N"
+            )),
+        });
     }
     Ok(())
 }
@@ -194,14 +198,20 @@ fn write_trust(
         }
         s.insert((*name).to_string(), json!(h.as_str()));
     }
-    let v = json!({"issuer": issuer_pubkey_hex, "audience": audience, "subjects": s});
-    replace_file(dir, "work-trust.json", v.to_string().as_bytes())?;
+    let v = trust_text(issuer_pubkey_hex, audience, s);
+    replace_file(dir, "work-trust.json", v.as_bytes())?;
     replace_file(dir, "node.pub", probe.pubkey_hex().as_bytes())
+}
+
+/// The text of the trust file; `subjects` maps each name to its handle.
+fn trust_text(issuer: &str, audience: &str, subjects: Map<String, Value>) -> String {
+    json!({"issuer": issuer, "audience": audience, "subjects": subjects}).to_string()
 }
 
 /// Store the issuer's signed revocation list (the node refuses every token without a current one). The list must carry the
 /// configured issuer's signature, checked before anything is stored or remembered. Only a list not older than the
-/// newest one already set from its issuer key replaces the one in force (an equal time is taken), which is kept as
+/// newest one already set from its issuer key replaces the one in force (an equal time is taken); how new that is, is known both
+/// from the time kept beside it and from the list in force itself, whichever is later. The one replaced is kept as
 /// `work-revocations.bin.prev-N`; the list in force is never missing or partly written. Something that is not a revocation list
 /// is refused.
 pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
@@ -216,9 +226,27 @@ pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
     // one set at a time, so two racing sets end with the newer list in force whatever their order
     let _held = revocations_lock(dir)?;
     let seen = entropa_tokens::RevocationsSeen::default();
-    for (k, t) in read_newest(dir)? {
+    let kept = read_newest(dir)?;
+    let in_force = stamp_in_force(dir, &trust, &key_id);
+    if kept.is_none() && in_force.is_err() {
+        return Err(GateError::Io(format!(
+            "the list in force ({IN_FORCE_FILE}) does not read and {NEWEST_FILE} is missing, so nothing says how new it was and no revocation list is taken: its owner must put back a copy of the last list the issuer issued ({IN_FORCE_FILE}.prev-N are older ones and would undo later revocations)"
+        )));
+    }
+    for (k, t) in kept.unwrap_or_default() {
         seen.admit(&k, t)
             .map_err(|_| GateError::Io("the stored newest revocation time does not read".into()))?;
+    }
+    if let Ok(Some((k, t))) = in_force {
+        // the kept time is the later one when a set was cut off between the two files: then it stands
+        match seen.admit(&k, t) {
+            Ok(()) | Err(entropa_tokens::Deny::RevocationStale) => {}
+            Err(_) => {
+                return Err(GateError::Io(
+                    "the stored newest revocation time does not read".into(),
+                ))
+            }
+        }
     }
     seen.admit(&key_id, issued_at).map_err(|_| {
         GateError::Invalid("the revocation list is older than the one in force".into())
@@ -226,14 +254,44 @@ pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
     let newest = seen
         .newest()
         .map_err(|_| GateError::Io("the stored newest revocation time does not read".into()))?;
-    let text: String = newest.iter().map(|(k, t)| format!("{k} {t}\n")).collect();
+    let text = newest_text(newest.iter().map(|(k, t)| (k.as_str(), *t)));
     // the newest time is kept before the new list takes effect
     replace_file(dir, NEWEST_FILE, text.as_bytes())?;
-    replace_file(dir, "work-revocations.bin", list)
+    replace_file(dir, IN_FORCE_FILE, list)
+}
+
+/// The revocation list in force.
+const IN_FORCE_FILE: &str = "work-revocations.bin";
+
+/// The key id and issue time of the list in force: `Ok(None)` when there is no such file, an error when there is one that does not
+/// read. A list of the configured issuer (`issuer_key_id`) counts only with its signature; one of an issuer configured before cannot
+/// be checked any more, and its time holds back lists of that issuer only.
+fn stamp_in_force(
+    dir: &Path,
+    trust: &entropa_tokens::Trust,
+    issuer_key_id: &str,
+) -> Result<Option<(String, u64)>, ()> {
+    if std::fs::symlink_metadata(dir.join(IN_FORCE_FILE))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    let bytes = read_trusted(dir, IN_FORCE_FILE).ok_or(())?;
+    entropa_tokens::signed_revocation_list_stamp(&bytes, trust)
+        .or_else(|| {
+            entropa_tokens::revocation_list_stamp(&bytes).filter(|(k, _)| k != issuer_key_id)
+        })
+        .map(Some)
+        .ok_or(())
 }
 
 /// The newest revocation-list issue time taken from each issuer key, kept next to the list (every command is a new process).
 const NEWEST_FILE: &str = "work-revocations.newest";
+
+/// The one written form of that file.
+fn newest_text<'a>(newest: impl Iterator<Item = (&'a str, u64)>) -> String {
+    newest.map(|(k, t)| format!("{k} {t}\n")).collect()
+}
 
 /// The lock every revocation-list set holds (an operating-system lock on `.revocations.lock`, released when the process ends).
 fn revocations_lock(dir: &Path) -> Res<std::fs::File> {
@@ -250,13 +308,18 @@ fn revocations_lock(dir: &Path) -> Res<std::fs::File> {
     Ok(f)
 }
 
-/// The stored newest times: none when the file does not exist (a node set up before they were kept); refused when it exists
-/// but is not an owner-only plain file of at most 64 KiB holding `<key id> <time>` lines (fail closed).
-fn read_newest(dir: &Path) -> Res<Vec<(String, u64)>> {
+/// The stored newest times: `None` when the file does not exist (a node set up before they were kept); refused when it exists
+/// but is not an owner-only plain file of at most 64 KiB holding exactly the text [`newest_text`] writes (fail closed): a line cut
+/// short would read as an earlier time, and an older list would be taken again. The node never writes an empty one.
+fn read_newest(dir: &Path) -> Res<Option<Vec<(String, u64)>>> {
     let p = dir.join(NEWEST_FILE);
-    let unreadable = || GateError::Io("the stored newest revocation time does not read".into());
+    let unreadable = || {
+        GateError::Io(format!(
+            "{NEWEST_FILE} does not read as the node writes it, so no revocation list is taken: its owner must put it right, one line `<key id> <time>` for each issuer key with a time not before that of the list in force ({IN_FORCE_FILE})"
+        ))
+    };
     match std::fs::symlink_metadata(&p) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unreadable()),
         Ok(_) => {}
     }
@@ -269,13 +332,18 @@ fn read_newest(dir: &Path) -> Res<Vec<(String, u64)>> {
         }
         t.parse().ok()
     };
-    text.lines()
+    let newest = text
+        .lines()
         .map(|l| match l.split(' ').collect::<Vec<_>>().as_slice() {
             [k, t] if !k.is_empty() => number(t).map(|t| ((*k).to_string(), t)),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(unreadable)
+        .ok_or_else(unreadable)?;
+    if newest.is_empty() || newest_text(newest.iter().map(|(k, t)| (k.as_str(), *t))) != text {
+        return Err(unreadable());
+    }
+    Ok(Some(newest))
 }
 
 struct NodeTrust {
@@ -295,7 +363,7 @@ pub const MAX_REVOCATIONS_FILE: u64 = entropa_tokens::MAX_LIST_BYTES as u64;
 /// (a larger file is refused before it is read).
 fn read_trusted(dir: &Path, name: &str) -> Option<Vec<u8>> {
     let cap = match name {
-        "work-revocations.bin" => MAX_REVOCATIONS_FILE,
+        IN_FORCE_FILE => MAX_REVOCATIONS_FILE,
         "approvals-directory.json" => MAX_DIRECTORY_FILE,
         _ => MAX_TRUST_FILE,
     };
@@ -303,7 +371,12 @@ fn read_trusted(dir: &Path, name: &str) -> Option<Vec<u8>> {
 }
 fn node_trust(dir: &Path) -> Option<NodeTrust> {
     let t = String::from_utf8(read_trusted(dir, "work-trust.json")?).ok()?;
-    let v: Value = serde_json::from_str(&t).ok()?;
+    // exactly the fields the node writes, each once: another one would be ignored without a word
+    let v = entropa_witness::strict_json::from_str(&t).ok()?;
+    let fields = ["issuer", "audience", "subjects"];
+    if !v.as_object()?.keys().all(|k| fields.contains(&k.as_str())) {
+        return None;
+    }
     let mut subjects = BTreeMap::new();
     for (k, h) in v["subjects"].as_object()? {
         subjects.insert(k.clone(), Handle::parse(h.as_str()?)?);
@@ -449,8 +522,8 @@ pub fn record_work(
 ) -> Result<WorkReceipt, WorkError> {
     node_dir_private(dir)?;
     let trust = node_trust(dir).ok_or(WorkError::Refused("not_configured"))?;
-    let revocations = read_trusted(dir, "work-revocations.bin")
-        .ok_or(WorkError::Refused("revocation_missing"))?;
+    let revocations =
+        read_trusted(dir, IN_FORCE_FILE).ok_or(WorkError::Refused("revocation_missing"))?;
     let mut t = Trust::default();
     t.add(&trust.issuer);
     let policy = Policy {
@@ -508,8 +581,21 @@ fn work_json(m: &WorkMeta) -> Value {
         "other_commit": m.other_commit, "sha256": m.sha256, "other_sha256": m.other_sha256, "pr": m.pr,
         "counts": m.counts, "severity": m.severity.map(Severity::as_str)})
 }
+/// The work block of an outbox entry; none when a field is missing that every event has, when a known field is neither null nor of
+/// its kind, or when there is a field no event has (either would be lost without a word).
 fn work_from_json(v: &Value) -> Option<WorkMeta> {
     let opt = |k: &str| v[k].as_str().map(String::from);
+    let text = ["id", "commit", "other_commit", "sha256", "other_sha256"];
+    if text.iter().any(|k| !v[k].is_null() && !v[k].is_string())
+        || (!v["pr"].is_null() && v["pr"].as_u64().is_none())
+        || !v.as_object()?.keys().all(|k| {
+            text.contains(&k.as_str())
+                || ["event", "subject", "token_id", "pr", "counts", "severity"]
+                    .contains(&k.as_str())
+        })
+    {
+        return None;
+    }
     Some(WorkMeta {
         event: WorkCode::parse(v["event"].as_str()?)?,
         subject: opt("subject")?,
@@ -776,6 +862,38 @@ mod durable_tests {
     }
 
     #[test]
+    fn gd3b_when_the_old_file_cannot_be_put_back_the_refusal_names_the_file_that_may_be_in_force() {
+        let refusal = |r: Res<()>| match r {
+            Err(GateError::Io(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        let t = tempfile::tempdir().unwrap();
+        // put back: the plain refusal, as before
+        replace_file(t.path(), "f.json", b"one").unwrap();
+        seam::fail_next();
+        let plain = refusal(replace_file(t.path(), "f.json", b"two"));
+        assert_eq!(plain, "cannot write a file");
+        // the kept copy is gone when it is needed
+        let kept = t.path().join("f.json.prev-1");
+        super::rollback_hook::set(move || {
+            std::fs::rename(&kept, kept.with_extension("x")).unwrap()
+        });
+        seam::fail_next();
+        let m = refusal(replace_file(t.path(), "f.json", b"two"));
+        assert_eq!(std::fs::read(t.path().join("f.json")).unwrap(), b"two");
+        assert!(m.contains("f.json") && m.contains("may be in force"), "{m}");
+        // nothing was there before, and the new file cannot be taken out again
+        let (new, away) = (t.path().join("g.json"), t.path().join("away"));
+        super::rollback_hook::set(move || {
+            std::fs::rename(&new, &away).unwrap();
+            std::fs::create_dir(&new).unwrap();
+        });
+        seam::fail_next();
+        let m = refusal(replace_file(t.path(), "g.json", b"new"));
+        assert!(m.contains("g.json") && m.contains("may be in force"), "{m}");
+    }
+
+    #[test]
     fn gd4_a_failed_directory_sync_refuses_the_entry_and_queues_nothing() {
         let t = tempfile::tempdir().unwrap();
         queue(t.path(), &serde_json::json!({"x": 1})).unwrap();
@@ -790,6 +908,24 @@ mod durable_tests {
             before,
             "an unacknowledged entry was left queued"
         );
+    }
+}
+
+/// Tests only: something done once between a failed directory sync and the roll-back of a replaced file.
+#[cfg(test)]
+mod rollback_hook {
+    use std::cell::RefCell;
+    type Hook = Box<dyn FnOnce()>;
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+    pub fn set(f: impl FnOnce() + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+    pub fn run() {
+        if let Some(f) = HOOK.with(|h| h.borrow_mut().take()) {
+            f();
+        }
     }
 }
 
@@ -1096,6 +1232,14 @@ fn export_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
 /// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
+    // before anything is written: a link where a directory goes would put the files somewhere else
+    for sub in [WORK, APPROVALS] {
+        if std::fs::symlink_metadata(out.join(sub)).is_ok_and(|m| !m.is_dir()) {
+            return Err(GateError::Io(format!(
+                "cannot write the export: {sub} in the output directory is a link or a file"
+            )));
+        }
+    }
     std::fs::create_dir_all(out).map_err(|_| fail())?;
     for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
         if dir.join(f).exists() {
@@ -1135,6 +1279,14 @@ fn role_parse(s: &str) -> Option<Role> {
 
 /// Set the approvals directory (who may request, approve or attest). The previous one is kept as `approvals-directory.json.prev-N`.
 pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
+    replace_file(
+        dir,
+        "approvals-directory.json",
+        directory_text(directory).as_bytes(),
+    )
+}
+/// The text of the directory file.
+fn directory_text(directory: &Directory) -> String {
     let actors: Vec<Value> = directory
         .actors
         .iter()
@@ -1144,17 +1296,12 @@ pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
                 "may_attest_for": a.may_attest_for, "revoked_at": a.revoked_at})
         })
         .collect();
-    replace_file(
-        dir,
-        "approvals-directory.json",
-        json!({ "actors": actors }).to_string().as_bytes(),
-    )
+    json!({ "actors": actors }).to_string()
 }
 /// Set the approvals directory from a file in the format [`set_directory`] writes; the file is read and checked first.
 /// Returns the warnings to show, one line each: "stored" does not mean that every key named as revoked is, or stays, revoked.
 pub fn set_directory_file(dir: &Path, file: &Path) -> Res<Vec<String>> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|_| GateError::Io("cannot read the directory file".into()))?;
+    let text = crate::input::text(file, "the directory file").map_err(GateError::Io)?;
     let new = parse_directory(&text)
         .map_err(|e| GateError::Invalid(format!("the directory file is not valid: {e}")))?;
     // read before it is replaced
@@ -1676,18 +1823,94 @@ mod outbox_off_unix_tests {
     }
 }
 
-/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it. The target has put `data` in the files of `dir`.
-#[cfg(fuzzing)]
+/// For the fuzz target and the test over its seeds: no other build has it. The caller has put `data` in the files of `dir`. Names the
+/// readers that accept `data`; what a reader accepts is written back as the node writes it and must read as the same again.
+#[cfg(any(test, fuzzing))]
 #[doc(hidden)]
-pub fn fuzz_state_files(dir: &Path, data: &[u8]) {
-    let _ = read_newest(dir);
-    let _ = node_trust(dir);
-    let _ = entropa_tokens::revocation_list_stamp(data);
-    if let Ok(t) = std::str::from_utf8(data) {
-        let _ = parse_directory(t);
-        let _ = parse_request(t, 1_700_000_000);
-        if let Ok(v) = serde_json::from_str::<Value>(t) {
-            let _ = well_formed(&v);
+#[allow(clippy::expect_used)]
+pub fn fuzz_state_files(dir: &Path, data: &[u8]) -> Vec<&'static str> {
+    let mut accepted = Vec::new();
+    if let Ok(Some(newest)) = read_newest(dir) {
+        accepted.push("newest");
+        // this file has one written form, so nothing else may read as it
+        let text = newest_text(newest.iter().map(|(k, t)| (k.as_str(), *t)));
+        assert_eq!(text.as_bytes(), data, "the newest times have another form");
+    }
+    if let Some(t) = node_trust(dir) {
+        accepted.push("trust");
+        let subjects = |t: &NodeTrust| -> Map<String, Value> {
+            let one = |(k, h): (&String, &Handle)| (k.clone(), json!(h.as_str()));
+            t.subjects.iter().map(one).collect()
+        };
+        let text = trust_text(&t.issuer, &t.audience, subjects(&t));
+        std::fs::write(dir.join("work-trust.json"), &text).expect("written");
+        let again = node_trust(dir).expect("the written trust reads");
+        assert_eq!((&again.issuer, &again.audience), (&t.issuer, &t.audience));
+        assert_eq!(subjects(&again), subjects(&t));
+    }
+    if entropa_tokens::revocation_list_stamp(data).is_some() {
+        accepted.push("revocations");
+    }
+    let Ok(t) = std::str::from_utf8(data) else {
+        return accepted;
+    };
+    if let Ok(d) = parse_directory(t) {
+        accepted.push("directory");
+        let again = parse_directory(&directory_text(&d)).expect("the written directory reads");
+        assert_eq!(again.actors, d.actors);
+    }
+    if let Ok((meta, _)) = parse_request(t, 1_700_000_000) {
+        accepted.push("request");
+        assert_eq!(work_from_json(&work_json(&meta)), Some(meta));
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(t) {
+        if well_formed(&v) {
+            accepted.push("outbox");
+            let meta = work_from_json(&v["work"]).expect("well formed");
+            // no field of the event is dropped on the way to the ledger
+            for (k, kept) in work_json(&meta).as_object().expect("an object") {
+                assert_eq!(kept, &v["work"][k], "work.{k}");
+            }
         }
+    }
+    accepted
+}
+
+#[cfg(test)]
+mod fuzz_seeds {
+    use super::*;
+
+    /// Every seed of the fuzz target is accepted by the readers its name says, so a seed that goes stale fails here. The newest
+    /// times and the trust file are read only when they are owner-only, which is checked on Unix alone: elsewhere both are refused.
+    #[test]
+    fn every_seed_is_accepted_by_the_reader_it_is_for() {
+        let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/state_files");
+        let mut n = 0;
+        for e in std::fs::read_dir(seeds).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_str().unwrap().to_string();
+            let want: &[&str] = match name.as_str() {
+                // kept as entries that are refused
+                "directory" | "directory-valid" => &[],
+                _ => match name.split('-').next().unwrap() {
+                    "newest" | "trust" if !cfg!(unix) => &[],
+                    "newest" => &["newest"],
+                    "trust" => &["trust"],
+                    "revocations" => &["revocations"],
+                    "directory" => &["directory"],
+                    "request" => &["request"],
+                    "outbox" => &["outbox"],
+                    other => panic!("no reader named for the seed {other}"),
+                },
+            };
+            let data = std::fs::read(&p).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            for f in [NEWEST_FILE, "work-trust.json"] {
+                std::fs::write(dir.path().join(f), &data).unwrap();
+            }
+            assert_eq!(fuzz_state_files(dir.path(), &data), want, "{name}");
+            n += 1;
+        }
+        assert!(n >= 12, "only {n} seeds");
     }
 }
