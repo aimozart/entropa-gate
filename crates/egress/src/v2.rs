@@ -101,7 +101,7 @@ pub fn decide_v2(
 }
 
 /// The texts the context detector reads: for a JSON body every string leaf (decoded, so escapes cannot hide a quote) and every `key: value` pair whose value is a string; for a plain body the body;
-/// then every attachment and every header as `name: value`.
+/// then every attachment, its name and its type, and every header as `name: value`.
 fn units_of(req: &Request, text: &str) -> Vec<String> {
     fn walk(v: &serde_json::Value, depth: usize, out: &mut Vec<String>) {
         if depth > 64 || out.len() > 20_000 {
@@ -132,6 +132,8 @@ fn units_of(req: &Request, text: &str) -> Vec<String> {
     }
     for a in &req.attachments {
         out.push(String::from_utf8_lossy(&a.bytes).into_owned());
+        out.push(a.name.clone());
+        out.push(a.mime.clone());
     }
     for (k, v) in &req.headers {
         out.push(format!("{k}: {v}"));

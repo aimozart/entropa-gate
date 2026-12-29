@@ -235,20 +235,52 @@ fn check_on_disk(dir: &Path, rel: &Path, missing: PackError) -> Result<(), PackE
     }
     Ok(())
 }
+/// Open the file at `p` once, without following a link at its name and without waiting for a pipe, and check the OPEN file: a regular
+/// file, or `PathEscape`. What is read afterwards is this file, whatever the name comes to mean. (A link in a directory above it is
+/// followed; [`check_on_disk`] looks for those.)
+fn open_plain(p: &Path) -> Result<std::fs::File, PackError> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut o,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+    );
+    // FILE_FLAG_OPEN_REPARSE_POINT: a link itself is opened, and is then no regular file
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x0020_0000);
+    let f = o.open(p).map_err(|_| {
+        // only to name the refusal: nothing is read by this second look
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if !m.is_file() => PackError::PathEscape,
+            _ => PackError::Io,
+        }
+    })?;
+    match f.metadata() {
+        Ok(m) if m.is_file() => Ok(f),
+        Ok(_) => Err(PackError::PathEscape),
+        Err(_) => Err(PackError::Io),
+    }
+}
+/// All of the plain file at `p` ([`open_plain`]); `None` when it holds more than `cap` bytes, also when it grows meanwhile.
+fn read_plain(p: &Path, cap: u64) -> Result<Option<Vec<u8>>, PackError> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    open_plain(p)?
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| PackError::Io)?;
+    Ok((bytes.len() as u64 <= cap).then_some(bytes))
+}
 fn sha256_file(p: &Path) -> Result<String, PackError> {
-    let mut f = std::fs::File::open(p).map_err(|_| PackError::Io)?;
+    let mut f = open_plain(p)?;
     let mut h = Sha256::new();
     std::io::copy(&mut f, &mut h).map_err(|_| PackError::Io)?;
     Ok(hex::encode(h.finalize()))
 }
 /// Read a regular file (never through a link) of at most `cap` bytes from the top of `dir`.
 fn read_top(dir: &Path, name: &str, cap: u64, err: PackError) -> Result<Vec<u8>, PackError> {
-    let p = dir.join(name);
-    let m = std::fs::symlink_metadata(&p).map_err(|_| err)?;
-    if !m.is_file() || m.len() > cap {
-        return Err(err);
-    }
-    std::fs::read(&p).map_err(|_| err)
+    read_plain(&dir.join(name), cap).ok().flatten().ok_or(err)
 }
 /// Every entry under `dir` (no link is followed): files as relative '/'-paths, and directories.
 fn walk(
@@ -500,7 +532,7 @@ fn install_unix(src: &Path, key_hex: &str, data: &Path) -> Result<(Pack, bool), 
         if let Some(d) = to.parent() {
             private_dir(d)?;
         }
-        let bytes = std::fs::read(src.join(rel)).map_err(|_| PackError::Io)?;
+        let bytes = read_plain(&src.join(rel), u64::MAX)?.ok_or(PackError::Io)?;
         if want.is_some_and(|w| hex::encode(Sha256::digest(&bytes)) != w) {
             return Err(PackError::HashMismatch);
         }
@@ -631,13 +663,7 @@ pub fn find_installed(
     for n in names(&packs) {
         for v in names(&packs.join(&n)) {
             let m = packs.join(&n).join(&v).join("manifest.json");
-            let plain = std::fs::symlink_metadata(&m)
-                .map(|md| md.file_type().is_file() && md.len() <= MAX_MANIFEST)
-                .unwrap_or(false);
-            if !plain {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&m) else {
+            let Ok(Some(bytes)) = read_plain(&m, MAX_MANIFEST) else {
                 continue;
             };
             if hex::encode(Sha256::digest(&bytes)) == pinned_manifest_sha256 {

@@ -389,6 +389,10 @@ fn finalize(
 
 struct Budget(usize);
 impl Budget {
+    /// What may be spent on an input of so many bytes.
+    fn of(bytes: usize) -> Budget {
+        Budget(bytes.saturating_mul(24).saturating_add(65_536))
+    }
     fn take(&mut self, n: usize) -> Result<(), Reason> {
         if n > self.0 {
             return Err(Reason::BudgetExceeded);
@@ -554,6 +558,18 @@ struct Leaf {
     text: String,
     /// Index into the body strings when this leaf is a redactable body string.
     body: Option<usize>,
+    /// Its parts are decoded one by one too.
+    parts: Parts,
+}
+/// How a leaf is cut into the parts that are decoded one by one.
+#[derive(Clone, Copy, PartialEq)]
+enum Parts {
+    /// Not at all: the decoders find the words in it.
+    None,
+    /// An address: its path, its query and its fragment.
+    Address,
+    /// A file name or a type, as one piece.
+    Label,
 }
 struct Found {
     det: Det,
@@ -668,19 +684,30 @@ fn scan_text(
         }
     }
     if decode {
-        for d in decoded(text) {
-            budget.take(d.text.len())?;
-            let kind = if matches!(d.chain.last(), Some(&"rot13") | Some(&"reverse")) {
-                ViewKind::Obfuscated
-            } else {
-                ViewKind::Decoded
-            };
-            for h in scan_kind(&d.text, kind, cfg) {
-                out.push((h.det, ViewKind::Decoded, d.src, h.checksum_ok));
-            }
-        }
+        scan_decoded(text, cfg, budget, &mut out)?;
     }
     Ok(out)
+}
+
+/// The hits in what is decoded from one text.
+fn scan_decoded(
+    text: &str,
+    cfg: &DetectCfg,
+    budget: &mut Budget,
+    out: &mut Vec<TextHit>,
+) -> Result<(), Reason> {
+    for d in decoded(text) {
+        budget.take(d.text.len())?;
+        let kind = if matches!(d.chain.last(), Some(&"rot13") | Some(&"reverse")) {
+            ViewKind::Obfuscated
+        } else {
+            ViewKind::Decoded
+        };
+        for h in scan_kind(&d.text, kind, cfg) {
+            out.push((h.det, ViewKind::Decoded, d.src, h.checksum_ok));
+        }
+    }
+    Ok(())
 }
 
 /// Is this raw text one token cut by line breaks or tabs alone: whitespace in it, and none of it a space? Prose has spaces
@@ -795,6 +822,124 @@ fn url_findings(text: &str) -> Option<Reason> {
     None
 }
 
+/// The signs that part a name from a value, or two pieces, in an address or a type.
+const SIGNS: [char; 8] = [';', '=', '&', ',', ':', '/', '?', '#'];
+
+/// The pieces of `text` that can each be one encoded text. One rule for every place: it is cut at every one of [`SIGNS`] and at white
+/// space, and each piece is taken with and without what follows its first dot. Base64 may hold `/`, and `=` at its end, so what lies
+/// between two of the other signs is also taken from its first `=` on, and from each of its first slashes on. No encoding has a `=`
+/// before its end: a name and its value together are words, not a token, and are read with the whole leaf.
+fn pieces(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let sign = |c: char| SIGNS.contains(&c) || c.is_whitespace();
+    for s in text.split(|c| sign(c) && c != '/' && c != '=') {
+        for whole in [Some(s), s.split_once('=').map(|(_, value)| value)] {
+            let Some(whole) = whole else { continue };
+            out.push(whole);
+            out.extend(
+                whole
+                    .match_indices('/')
+                    .take(MAX_TAILS)
+                    .map(|(i, _)| &whole[i + 1..]),
+            );
+        }
+    }
+    for s in text.split(sign) {
+        out.push(s);
+        // not of a text that is still escaped: half a sentence would be left of it
+        out.extend(
+            s.split_once('.')
+                .map(|(stem, _)| stem)
+                .filter(|_| !s.contains('%')),
+        );
+    }
+    // the alphabet that has a `/` has none of `-`, `_` and `.`; an escape may stand for any of its signs
+    let base64 = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '%');
+    out.retain(|p| {
+        let p = p.trim_end_matches('=');
+        !p.contains('=') && (!p.contains('/') || p.chars().all(base64))
+    });
+    out
+}
+/// The parts of an address as its reader takes them: the path, and every segment of it with and without what follows its first dot;
+/// every query name and value; the fragment. What their escapes stand for is read as text too.
+fn address_parts(url: &str) -> Vec<&str> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let Some(at) = rest.find(['/', '?', '#']) else {
+        return Vec::new();
+    };
+    let (rest, fragment) = rest[at..].split_once('#').unwrap_or((&rest[at..], ""));
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let mut out = vec![fragment, path];
+    for segment in path.split('/') {
+        out.push(segment);
+        out.extend(segment.split_once('.').map(|(stem, _)| stem));
+    }
+    for pair in query.split(['&', ';']) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        out.extend([name, value]);
+    }
+    out
+}
+/// The parts of a leaf that are decoded one by one, each once, and whether every view of it counts or only what is decoded from it
+/// (its plain text was scanned with the whole leaf). The whole leaf is one token to the decoders, which none of them can read.
+fn parts_of(leaf: &str, kind: Parts) -> Vec<(String, bool)> {
+    let places: Vec<&str> = match kind {
+        Parts::None => return Vec::new(),
+        Parts::Label => vec![leaf],
+        Parts::Address => {
+            let rest = leaf.split_once("://").map_or(leaf, |(_, r)| r);
+            let Some(at) = rest.find(['/', '?', '#']) else {
+                return Vec::new();
+            };
+            // path, query and fragment: more of these signs may follow, and are cut like the others
+            rest[at..].splitn(3, ['?', '#']).collect()
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut add = |text: &str, all: bool| {
+        let text = text.trim();
+        if !text.is_empty() && seen.insert((text.to_string(), all)) {
+            out.push((text.to_string(), all));
+        }
+    };
+    if kind == Parts::Address {
+        for part in address_parts(leaf) {
+            match unescaped(part) {
+                Some(plain) => add(&plain, true),
+                None => add(part, false),
+            }
+        }
+    }
+    for place in places {
+        // cut with its escapes undone: a sign may be escaped itself, and what is escaped twice is undone in each piece
+        let text = unescaped(place).unwrap_or_else(|| place.to_string());
+        for piece in pieces(&text) {
+            add(unescaped(piece).as_deref().unwrap_or(piece), false);
+        }
+    }
+    out
+}
+/// A part of an address with every `%XX` in it undone, as its reader would; `None` when there is none.
+fn unescaped(part: &str) -> Option<String> {
+    let b = part.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let byte = (b[i] == b'%')
+            .then(|| part.get(i + 1..i + 3))
+            .flatten()
+            .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(byte.unwrap_or(b[i]));
+        i += if byte.is_some() { 3 } else { 1 };
+    }
+    (out != b).then(|| String::from_utf8_lossy(&out).into_owned())
+}
+/// From how many slashes on the rest is decoded whole.
+const MAX_TAILS: usize = 8;
+
 struct Scan {
     found: Vec<Found>,
     cross: Vec<(Det, ViewKind)>,
@@ -810,14 +955,41 @@ fn scan_all(
 ) -> Result<Scan, Reason> {
     let mut found = Vec::new();
     let mut url = None;
+    // an address, a file name and a type have an allowance of their own: they take nothing from the rest of the request, and a large
+    // body gives them nothing. An address as a whole is a leaf like the others and is paid for like them.
+    let bytes = |l: &Leaf| l.text.len() * usize::from(l.parts != Parts::None);
+    let mut own = Budget::of(leaves.iter().map(bytes).sum());
     for (i, l) in leaves.iter().enumerate() {
-        for (det, view, raw, _) in scan_text(&l.text, cfg, budget, true, fault)? {
+        let whole = if l.parts == Parts::Label {
+            &mut own
+        } else {
+            &mut *budget
+        };
+        for (det, view, raw, _) in scan_text(&l.text, cfg, whole, true, fault)? {
             found.push(Found {
                 det,
                 leaf: i,
                 raw,
                 view,
             });
+        }
+        for (text, all) in parts_of(&l.text, l.parts) {
+            let hits = if all {
+                scan_text(&text, cfg, &mut own, true, None)?
+            } else {
+                let mut hits = Vec::new();
+                own.take(text.len())?;
+                scan_decoded(&text, cfg, &mut own, &mut hits)?;
+                hits
+            };
+            for (det, view, _, _) in hits {
+                found.push(Found {
+                    det,
+                    leaf: i,
+                    raw: (0, l.text.len()),
+                    view,
+                });
+            }
         }
         if url.is_none() {
             url = url_findings(&l.text);
@@ -921,11 +1093,11 @@ fn core(
     let input_bytes = req.body.len()
         + req.attachments.iter().map(|a| a.bytes.len()).sum::<usize>()
         + conv.tail.len().min(lim.tail_bytes);
-    let mut budget = Budget(if fault == Some(Fault::Budget) {
-        0
+    let mut budget = if fault == Some(Fault::Budget) {
+        Budget(0)
     } else {
-        input_bytes.saturating_mul(24).saturating_add(65_536)
-    });
+        Budget::of(input_bytes)
+    };
     if fault == Some(Fault::Parser) {
         return blk(Reason::InternalError);
     }
@@ -959,6 +1131,7 @@ fn core(
                         join: true,
                         text: s.clone(),
                         body: Some(i),
+                        parts: Parts::None,
                     });
                 }
                 for s in b.keys.iter().chain(b.scalars.iter()) {
@@ -966,6 +1139,7 @@ fn core(
                         join: true,
                         text: s.clone(),
                         body: None,
+                        parts: Parts::None,
                     });
                 }
                 tree = Some((n, b));
@@ -984,6 +1158,7 @@ fn core(
             join: true,
             text: body.to_string(),
             body: Some(0),
+            parts: Parts::None,
         });
     }
     for (n, v) in &req.headers {
@@ -991,6 +1166,7 @@ fn core(
             join: false,
             text: format!("{n}: {v}"),
             body: None,
+            parts: Parts::None,
         });
     }
     for a in &req.attachments {
@@ -1004,12 +1180,25 @@ fn core(
             join: true,
             text: t.to_string(),
             body: None,
+            parts: Parts::None,
         });
+    }
+    // what an attachment is called and the whole of its type leave with it: scanned as a header is
+    for a in &req.attachments {
+        for text in [&a.name, &a.mime] {
+            leaves.push(Leaf {
+                join: false,
+                text: text.clone(),
+                body: None,
+                parts: Parts::Label,
+            });
+        }
     }
     leaves.push(Leaf {
         join: false,
         text: req.destination.clone(),
         body: None,
+        parts: Parts::Address,
     });
     // NUL in ANY canonical text is malformed (EG0 section 4 step 1). The raw-body test above cannot see a JSON escape (`\u0000`), a header
     // value or a key: they become NUL only after parsing, so the check runs over every leaf (EG1b; the sealed run allowed 25 of 25).
@@ -1205,6 +1394,7 @@ fn core(
                 join: true,
                 text: s.clone(),
                 body: None,
+                parts: Parts::None,
             });
         }
         let _ = node;
@@ -1213,6 +1403,7 @@ fn core(
             join: true,
             text: redacted_body.clone(),
             body: None,
+            parts: Parts::None,
         });
     }
     match scan_all(&leaves2, &tail, cfg, &mut budget, None) {
