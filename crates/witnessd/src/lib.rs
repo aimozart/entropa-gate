@@ -647,15 +647,34 @@ mod state_text_props {
     }
 }
 
-/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
-#[cfg(fuzzing)]
+/// For the fuzz target and the test over its seeds: no other build has it. Whether the text is accepted; then it must be what the
+/// service writes for that state.
+#[cfg(any(test, fuzzing))]
 #[doc(hidden)]
-pub fn fuzz_state_text(text: &str) {
-    if let Ok((state, time)) = parse_state(text) {
-        let written = state_text(&state, time);
-        assert_eq!(
-            written.trim_end_matches('\n'),
-            text.strip_suffix('\n').unwrap_or(text)
-        );
+pub fn fuzz_state_text(text: &str) -> bool {
+    let Ok((state, time)) = parse_state(text) else {
+        return false;
+    };
+    let written = state_text(&state, time);
+    assert_eq!(
+        written.trim_end_matches('\n'),
+        text.strip_suffix('\n').unwrap_or(text)
+    );
+    true
+}
+
+#[cfg(test)]
+mod fuzz_seeds {
+    #[test]
+    fn every_seed_is_accepted() {
+        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/seeds/state_text");
+        let mut n = 0;
+        for e in std::fs::read_dir(seeds).unwrap() {
+            let p = e.unwrap().path();
+            let text = std::fs::read_to_string(&p).unwrap();
+            assert!(super::fuzz_state_text(&text), "{}", p.display());
+            n += 1;
+        }
+        assert!(n >= 4, "only {n} seeds");
     }
 }
