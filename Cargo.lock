@@ -1166,6 +1166,7 @@ version = "0.2.0"
 dependencies = [
  "entropa-ledger",
  "entropa-witness",
+ "proptest",
  "serde_json",
 ]
 
@@ -1442,6 +1443,7 @@ dependencies = [
  "entropa-witness",
  "getrandom 0.2.17",
  "hex",
+ "proptest",
  "serde_json",
  "sha2 0.10.9",
  "toml",
