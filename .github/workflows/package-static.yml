@@ -29,6 +29,9 @@ jobs:
       # the package is signed with a run-time test key and verified by an independent program, which the runner lacks
       - name: install minisign
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      # trial: the linker's packages at the versions of the other machine
+      - name: the linker's packages at named versions
+        run: sudo apt-get install -y --no-install-recommends --allow-downgrades libc6=2.39-0ubuntu8.14 libc6-dev=2.39-0ubuntu8.14 libc-dev-bin=2.39-0ubuntu8.14 gcc-13=13.3.0-6ubuntu2~24.04.2 libgcc-13-dev=13.3.0-6ubuntu2~24.04.2 binutils=2.42-4ubuntu2.12
       # the build script caps its memory with a systemd user scope, which needs a user session on the runner
       - name: user session for systemd-run
         run: |
