@@ -324,7 +324,9 @@ fn rn9_a_list_in_force_that_does_not_read_can_be_replaced_only_while_the_newest_
                 set_revocations(&n.dir, &empty_revocations(&n.issuer, at))
             );
             assert!(
-                e.contains(IN_FORCE) && e.contains(".prev-"),
+                e.contains(IN_FORCE)
+                    && e.contains("a copy of the last list the issuer issued")
+                    && e.contains("would undo later revocations"),
                 "{what}, {at}: {e}"
             );
         }
