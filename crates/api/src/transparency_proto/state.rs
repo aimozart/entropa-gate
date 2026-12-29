@@ -504,7 +504,7 @@ impl ProtoState {
         };
         // in memory only, the copy is the store
         if matches!(*self.store, RecordStore::Memory(_)) {
-            return Ok(held().is_none_or(|stored| stored == payload));
+            return Ok(held().is_some_and(|stored| stored == payload));
         }
         let Some(Some((stored, _))) =
             transparency_persistence::load_record_at(&self.epoch, partner, index).await
