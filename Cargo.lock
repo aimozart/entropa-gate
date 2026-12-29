@@ -1166,6 +1166,7 @@ version = "0.2.0"
 dependencies = [
  "entropa-ledger",
  "entropa-witness",
+ "proptest",
  "serde_json",
 ]
 
