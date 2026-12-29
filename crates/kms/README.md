@@ -33,4 +33,4 @@ assert!(cp.verify_signature(&signer.pubkey_hex()));
 # Ok(())
 # }
 ```
-Licence: MIT.
+Licence: Apache-2.0.

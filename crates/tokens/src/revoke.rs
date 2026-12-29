@@ -142,13 +142,14 @@ pub fn empty_revocations(signer: &Probe, issued_at: u64) -> Vec<u8> {
     issue_revocations(signer, issued_at, &[])
 }
 
-/// Read and check a list; returns the revoked token ids.
-pub(crate) fn read_revocations(
-    bytes: &[u8],
-    trust: &Trust,
-    p: &Policy,
-    seen: Option<&RevocationsSeen>,
-) -> Result<Vec<String>, Deny> {
+/// The key id and issue time of a list that a key in `trust` signed; `None` for anything else. Its age is not judged here:
+/// a holder checks this before it keeps a list, and the age is judged when the list is used.
+pub fn signed_revocation_list_stamp(bytes: &[u8], trust: &Trust) -> Option<(String, u64)> {
+    read_signed(bytes, trust).ok().map(|(k, t, _)| (k, t))
+}
+
+/// A list's form, shape and signature: its key id, issue time and revoked token ids.
+fn read_signed(bytes: &[u8], trust: &Trust) -> Result<(String, u64, Vec<String>), Deny> {
     let bad = Deny::RevocationInvalid;
     if bytes.len() > MAX_LIST_BYTES {
         return Err(bad);
@@ -193,16 +194,28 @@ pub(crate) fn read_revocations(
     if !sig_ok(pk, &digest("revocations", &write(&msg)), sig) {
         return Err(bad);
     }
+    let ids = entries.into_iter().map(|e| e.0).collect();
+    Ok((kid.to_string(), issued_at, ids))
+}
+
+/// Read and check a list; returns the revoked token ids.
+pub(crate) fn read_revocations(
+    bytes: &[u8],
+    trust: &Trust,
+    p: &Policy,
+    seen: Option<&RevocationsSeen>,
+) -> Result<Vec<String>, Deny> {
+    let (kid, issued_at, ids) = read_signed(bytes, trust)?;
     if issued_at > p.now.saturating_add(p.skew) {
-        return Err(bad);
+        return Err(Deny::RevocationInvalid);
     }
     if p.now.saturating_sub(issued_at) > p.rev_max_age {
         return Err(Deny::RevocationStale);
     }
     if let Some(seen) = seen {
-        seen.admit(kid, issued_at)?;
+        seen.admit(&kid, issued_at)?;
     }
-    Ok(entries.into_iter().map(|e| e.0).collect())
+    Ok(ids)
 }
 
 /// Fail-closed revocation check for a set of token ids (the token, its parent, its root).

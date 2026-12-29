@@ -199,13 +199,20 @@ fn write_trust(
     replace_file(dir, "node.pub", probe.pubkey_hex().as_bytes())
 }
 
-/// Store the issuer's signed revocation list (the node refuses every token without a current one). Only a list not older than the
+/// Store the issuer's signed revocation list (the node refuses every token without a current one). The list must carry the
+/// configured issuer's signature, checked before anything is stored or remembered. Only a list not older than the
 /// newest one already set from its issuer key replaces the one in force (an equal time is taken), which is kept as
 /// `work-revocations.bin.prev-N`; the list in force is never missing or partly written. Something that is not a revocation list
 /// is refused.
 pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
-    let (key_id, issued_at) = entropa_tokens::revocation_list_stamp(list)
-        .ok_or_else(|| GateError::Invalid("not a revocation list".into()))?;
+    let mut trust = entropa_tokens::Trust::default();
+    let node = node_trust(dir)
+        .ok_or_else(|| GateError::Invalid("the node has no configured issuer".into()))?;
+    trust.add(&node.issuer);
+    let (key_id, issued_at) = entropa_tokens::signed_revocation_list_stamp(list, &trust)
+        .ok_or_else(|| {
+            GateError::Invalid("not a revocation list signed by the configured issuer".into())
+        })?;
     // one set at a time, so two racing sets end with the newer list in force whatever their order
     let _held = revocations_lock(dir)?;
     let seen = entropa_tokens::RevocationsSeen::default();

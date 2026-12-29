@@ -22,8 +22,7 @@ pub trait AppendOnlyStore {
     }
 }
 
-/// A trivial in-memory `AppendOnlyStore`, for tests/local dev — mirrors the role
-/// `MockBrain` plays for `entropa-agents`: a real, working, offline stand-in, not a
+/// A trivial in-memory `AppendOnlyStore`, for tests and local development: a real, working, offline stand-in, not a
 /// placeholder.
 #[derive(Debug, Default)]
 pub struct InMemoryStore {
