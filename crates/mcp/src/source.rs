@@ -90,6 +90,13 @@ pub enum ExportReadError {
 /// check, or one whose size reads as 0, is still held to it. A link is followed (platform-mounted files often are links).
 pub fn read_export(path: &std::path::Path, cap: u64) -> Result<String, ExportReadError> {
     use std::io::Read;
+    // asked before opening: opening a named pipe waits for a writer
+    if !std::fs::metadata(path)
+        .map_err(|_| ExportReadError::Unreadable)?
+        .is_file()
+    {
+        return Err(ExportReadError::NotRegular);
+    }
     let f = std::fs::File::open(path).map_err(|_| ExportReadError::Unreadable)?;
     let meta = f.metadata().map_err(|_| ExportReadError::Unreadable)?;
     if !meta.is_file() {

@@ -78,6 +78,9 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log
+      # a target's leftover child must be stopped: the process-group kill behaves per platform, so it is run here too
+      - name: the leftover-child check
+        run: cargo test --locked -p entropa-check --test survivors2 -- t6
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips macos test.log

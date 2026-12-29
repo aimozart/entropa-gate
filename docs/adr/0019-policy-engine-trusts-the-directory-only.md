@@ -24,3 +24,7 @@ request can claim `role: human` and the Cedar rule for hard-rule actions would b
 - `Request.role` and `Request.has_key` remain in the struct (the S4b tests need them) and are ignored by the bound engine.
 - Cargo feature unification: any workspace member that enables the feature turns it on for every crate built in the
   same invocation, so the guard test also scans all manifests.
+
+## Footnote, 2026-12-29
+This record calls the actor directory signed. It is not: the directory carries no signature, and the engine trusts what the
+caller loads. The decision itself stands.
