@@ -23,6 +23,8 @@ scripts/tests/gitattributes-lf.sh
 scripts/tests/cfg-unix.sh
 scripts/tests/no-urandom-keys.sh
 scripts/tests/ci-package-static.sh
+scripts/tests/ci-concurrency.sh
+scripts/tests/checks-are-run.sh
 scripts/tests/cfg-unix-tests.sh
 scripts/tests/ci-browser-verifier.sh
 scripts/tests/actions-pinned.sh
