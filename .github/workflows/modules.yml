@@ -38,4 +38,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - run: rustup component add rustfmt clippy
       - run: sudo apt-get update -q && sudo apt-get install -y -q minisign   # the release signature tests
-      - run: scripts/ci/module.sh "${{ matrix.module }}"
+      - name: the module
+        # these seven run their property tests at the counts of ci.yml (at the default counts a debug run takes many hours; the full
+        # counts run in ci.yml's full-tests). The other modules run at their default counts.
+        run: |
+          case "${{ matrix.module }}" in api|egress|nodecore|standards|tiers|tokens|try)
+            export AT1_CASES=1000 AT2_CASES=2000 AT3_CASES=2000 EG1_CASES=2000 H13_CASES=2000 H1_CASES=2000 DLP_CASES=2000 \
+              AT_BATTERY_PER_CLASS=30 INCREMENTAL_BIG_APPENDS=300 HARDENING_CASES=20000 TRY_CONTRACT_CALLS=2000 CRASH_CASES=100 STATE_CASES=16 ;;
+          esac
+          scripts/ci/module.sh "${{ matrix.module }}"
