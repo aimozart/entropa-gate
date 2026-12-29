@@ -6,11 +6,15 @@
 //! appends per writer (default 200: every append re-reads the whole ledger, so the cost grows with its size).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[cfg(unix)]
+mod scratch;
+#[cfg(unix)]
 use entropa_core::Probe;
 #[cfg(unix)]
 use entropa_ledger::Kind;
 #[cfg(unix)]
 use entropa_nodecore::{append, decision_fields, verify_ledger, NodeError};
+#[cfg(unix)]
+use scratch::Scratch;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader};
 #[cfg(unix)]
@@ -28,11 +32,9 @@ const CHILD_DIR: &str = "ENTROPA_TWO_WRITERS_DIR";
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(unix)]
-fn dir(tag: &str) -> PathBuf {
+fn dir(tag: &str) -> Scratch {
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("nodecore-two-{tag}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    Scratch::new(&format!("nodecore-two-{tag}-{}-{n}", std::process::id()))
 }
 #[cfg(unix)]
 fn probe() -> Probe {

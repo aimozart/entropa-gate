@@ -16,9 +16,13 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// Run the command line; returns the exit code (0 ok, 1 refused or failed, 2 usage). Errors are short and never echo input.
 pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let usage = |err: &mut dyn Write| {
-        let _ = writeln!(err, "usage: entropa-gate init|record|verify|status|explorer --dir DIR [--config FILE] [--out DIR] [--log-key FINGERPRINT]   (record reads one JSON request on stdin)");
+        let _ = writeln!(err, "usage: entropa-gate --version   |   entropa-gate init|record|verify|status|explorer --dir DIR [--config FILE] [--out DIR] [--log-key FINGERPRINT]   (record reads one JSON request on stdin)");
         2
     };
+    if args.len() == 1 && args[0] == "--version" {
+        let _ = writeln!(out, "entropa-gate {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
     if args.first().map(String::as_str) == Some("licence") {
         return licence_cmd(args, out, err);
     }

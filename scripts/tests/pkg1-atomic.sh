@@ -29,7 +29,7 @@ chmod 755 "$W/fake/"*
 
 pkg() { # $1 = version, $2 = size of the second program in bytes
   local s="$W/pkg-$1"; mkdir "$s"
-  cp packaging/pkg1/*.sh "$s/"
+  cp packaging/pkg1/*.sh scripts/node-backup.sh "$s/"
   printf '#!/bin/sh\necho gate %s\n' "$1" > "$s/entropa-gate"
   { printf '#!/bin/sh\necho release %s\n#' "$1"; head -c "$2" /dev/zero | tr '\0' x; echo; } > "$s/entropa-release"
   printf '%s\n' "$1" > "$s/VERSION"; echo '{}' > "$s/MANIFEST.json"

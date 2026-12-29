@@ -3,8 +3,10 @@
 //! re-hashes the whole ledger, so the cost grows with its length and this fails. APPEND_COST_N sets the number of appends
 //! (default 600; windows of 100). Synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod scratch;
 use entropa_core::Probe;
 use entropa_nodecore::{append, decision_fields};
+use scratch::Scratch;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -19,8 +21,7 @@ fn a1_the_last_appends_of_a_long_ledger_cost_no_more_than_twice_the_first() {
     let w = 100;
     assert!(n >= 3 * w, "APPEND_COST_N must be at least {}", 3 * w);
     let k = SEQ.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("nodecore-append-cost-{}-{k}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let d = Scratch::new(&format!("nodecore-append-cost-{}-{k}", std::process::id()));
     let p = Probe::from_signing_key_hex(&format!("{:02x}", 14u8).repeat(32)).unwrap();
     let pk = p.pubkey_hex();
     let mut times = Vec::with_capacity(n);

@@ -4,22 +4,21 @@
 //! checkpoint between appends, each set aside by the next append. (Strict turns alone never reach the K-th warm append: each
 //! held-store append changes the files, so the next warm append re-opens in full and starts counting again.) Synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod scratch;
 use entropa_core::Probe;
 use entropa_ledger::{FileStore, Kind, LedgerStore};
 use entropa_nodecore::{
     append_v2, append_v2_to, decision_fields, verify_ledger, Receipt, FULL_CHECK_EVERY,
 };
-use std::fs;
-use std::path::{Path, PathBuf};
+use scratch::Scratch;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
-fn dir(tag: &str) -> PathBuf {
+fn dir(tag: &str) -> Scratch {
     let k = SEQ.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("nodecore-turns-{tag}-{}-{k}", std::process::id()));
-    fs::create_dir_all(&d).unwrap();
-    d
+    Scratch::new(&format!("nodecore-turns-{tag}-{}-{k}", std::process::id()))
 }
 fn probe() -> Probe {
     Probe::from_signing_key_hex(&format!("{:02x}", 16u8).repeat(32)).unwrap()

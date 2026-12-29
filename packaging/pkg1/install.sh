@@ -25,7 +25,7 @@ case "$prefix" in *"
 "*) die "the prefix must not hold a newline" ;; esac
 [ -n "$ms_key$ml_key" ] || die "no trust anchor: pass --minisign-pubkey KEY (preferred) or --pubkey HEX, taken from a second channel and not from this tarball"
 cd "$here"
-for f in entropa-gate entropa-release install.sh uninstall.sh upgrade.sh rollback.sh VERSION MANIFEST.json SHA256SUMS; do [ -f "$f" ] || die "the package is incomplete: $f is missing"; done
+for f in entropa-gate entropa-release install.sh uninstall.sh upgrade.sh rollback.sh node-backup.sh VERSION MANIFEST.json SHA256SUMS; do [ -f "$f" ] || die "the package is incomplete: $f is missing"; done
 
 # 1. verify, with the strongest verifier available. Nothing has been written yet.
 mode=""
@@ -116,6 +116,7 @@ put entropa-gate "$prefix/bin/entropa-gate" 755
 put entropa-release "$prefix/bin/entropa-release" 755
 put uninstall.sh "$share/uninstall.sh" 755
 put rollback.sh "$share/rollback.sh" 755
+put node-backup.sh "$share/node-backup.sh" 755
 body=$(
   echo "entropa-gate install record v1"
   echo "prefix $prefix"
@@ -125,6 +126,7 @@ body=$(
   echo "file $prefix/bin/entropa-release"
   echo "file $share/uninstall.sh"
   echo "file $share/rollback.sh"
+  echo "file $share/node-backup.sh"
   if [ -n "$saved" ]; then for f in entropa-gate entropa-release VERSION SHA256SUMS; do echo "file $prev/$f"; done; fi
   { printf '%s\n' "$old_dirs"; printf '%s\n' "$new_dirs"; } | sed '/^$/d' | LC_ALL=C sort -u | sed 's/^/dir /'
 )
@@ -145,4 +147,5 @@ IFS=$oifs; set +f
 echo "installed entropa-gate $version into $prefix/bin (verified: $mode)"
 case ":${PATH:-}:" in *":$prefix/bin:"*) ;; *) echo "$prefix/bin is not on your PATH. Add this line to your shell profile (this installer never edits it):"; echo "  export PATH=\"$prefix/bin:\$PATH\"" ;; esac
 echo "uninstall: sh $share/uninstall.sh   (the installed copy; it removes only what this installer installed, never your keys or ledgers)"
-echo "next: entropa-gate init --dir DIR   (the keys are created there, by you, not by this installer)"
+echo "back up a node: sh $share/node-backup.sh backup DIR ARCHIVE   (the archive holds the private key)"
+[ -n "$installed" ] || echo "next: entropa-gate init --dir DIR   (the keys are created there, by you, not by this installer)"

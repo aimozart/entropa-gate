@@ -5,7 +5,8 @@ throwaway nodes by `scripts/tests/node-drills.sh`.
 
 ## Make
 `entropa-gate init --dir DIR` on the machine that will use the key, as the user that will run it. It makes `DIR/platinum.key`
-(mode 0600, directory 0700) and an empty ledger. Unix only. Record the node's `key_id` (`entropa-gate status --dir DIR`) somewhere
+(mode 0600, directory 0700) and an empty ledger. Unix only. It refuses, and writes nothing, where files
+of a node lie without their key: a new key could not verify what is there. Record the node's `key_id` (`entropa-gate status --dir DIR`) somewhere
 the node cannot write: that is the value to pin with `--log-key`.
 
 ## Keep
