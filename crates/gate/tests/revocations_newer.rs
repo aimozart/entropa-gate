@@ -607,3 +607,34 @@ fn rn18_a_node_folder_where_the_lock_of_the_sets_cannot_be_made_records_as_befor
     mode(&n, 0o700);
     assert_eq!(stale, Err(WorkError::Refused("revocation_stale")));
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn19_a_record_does_not_wait_without_end_for_a_set_that_holds_the_lock_and_still_compares() {
+    let n = node();
+    let older = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
+    // a set that never goes on (a stopped process) holds the lock of the sets; let go after 8 s so that this test always ends
+    let held = |id: &str| {
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(n.dir.join(".revocations.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let start = std::time::Instant::now();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| record(&n, id));
+            while !t.is_finished() && start.elapsed().as_secs() < 8 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let waited = !t.is_finished();
+            lock.unlock().unwrap();
+            (waited, t.join().unwrap())
+        })
+    };
+    assert_eq!(held("a"), (false, Ok(0)), "(waited for the lock, answer)");
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    std::fs::write(n.dir.join("work-revocations.bin"), older).unwrap();
+    let stale = Err(WorkError::Refused("revocation_stale"));
+    assert_eq!(held("b"), (false, stale), "(waited for the lock, answer)");
+}
