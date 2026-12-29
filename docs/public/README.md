@@ -15,4 +15,5 @@ All data here is synthetic. The signing keys used in the examples are throwaway 
 | [RESULTS.md](RESULTS.md) | Measured results of the held-out runs, failures first |
 | [KNOWN-LIMITS.md](KNOWN-LIMITS.md) | What is not done, not tested or not decided |
 | [RISK-COVERAGE.md](RISK-COVERAGE.md) | Risk table: risk lists mapped to controls, tests and measured results |
+| [HOW-TO-ATTACK.md](HOW-TO-ATTACK.md) | How to try to break it, and how findings are handled |
 | [GLOSSARY.md](GLOSSARY.md) | The words used |

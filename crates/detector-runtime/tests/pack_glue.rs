@@ -269,3 +269,39 @@ mod linux {
         );
     }
 }
+
+#[test]
+fn g6_a_pack_whose_chain_has_more_than_one_stage_is_refused_rather_than_run_in_part() {
+    let d = scratch("g6").join("src");
+    write_pack(&d, &fake(), &sha(MODEL));
+    // the same pack with a second signed stage: the runtime runs one model, so starting it would skip a stage that was signed
+    let mut m: Value =
+        serde_json::from_slice(&std::fs::read(d.join("manifest.json")).unwrap()).unwrap();
+    m["chain"] = json!([
+        { "component": "enc1", "threshold_milli": 990, "unsure": [600, 990] },
+        { "component": "enc1", "threshold_milli": 500, "unsure": [100, 500] }
+    ]);
+    let bytes = serde_json::to_vec_pretty(&m).unwrap();
+    std::fs::write(d.join("manifest.json"), &bytes).unwrap();
+    std::fs::write(d.join("manifest.sig"), key().sign_hex(&bytes)).unwrap();
+    let pack = verify(&d, &pubkey()).expect("the pack verifies");
+    let pol = policy(&sha(MODEL), &sha(&bytes));
+    let pin = pol.detector_pin(PTier::T2).unwrap();
+    assert_eq!(
+        SupervisedDetector::from_pack(cfg("g6"), &pack, pin).err(),
+        Some("pack_chain_unsupported")
+    );
+}
+
+#[test]
+fn g7_a_pack_of_one_stage_is_not_refused_for_its_chain() {
+    let d = scratch("g7").join("src");
+    let pack_sha = write_pack(&d, &fake(), &sha(MODEL));
+    let pack = verify(&d, &pubkey()).expect("the pack verifies");
+    let pol = policy(&sha(MODEL), &pack_sha);
+    let pin = pol.detector_pin(PTier::T2).unwrap();
+    assert_ne!(
+        SupervisedDetector::from_pack(cfg("g7"), &pack, pin).err(),
+        Some("pack_chain_unsupported")
+    );
+}
