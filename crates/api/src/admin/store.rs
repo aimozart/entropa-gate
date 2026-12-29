@@ -93,6 +93,26 @@ pub(crate) async fn get_partner(slug: &str) -> Option<PartnerRecord> {
 /// A partner record and its account id: random, written once when the partner is created, so that a later partner with
 /// the same slug is another account. Empty for a record made before there was one.
 pub(crate) async fn get_partner_account(slug: &str) -> Option<(PartnerRecord, String)> {
+    let doc = read_partner(slug).await?;
+    let account = doc["fields"]["account_id"]["stringValue"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    Some((fields_to_partner(slug, &doc)?, account))
+}
+
+/// The version of a partner record as it was read: [`save_partner`] writes over that version only.
+pub(crate) struct Version(String);
+
+/// A partner record and its version, for a caller that will rewrite it.
+pub(crate) async fn get_partner_to_change(slug: &str) -> Option<(PartnerRecord, Version)> {
+    let doc = read_partner(slug).await?;
+    let version = Version(doc["updateTime"].as_str()?.to_string());
+    Some((fields_to_partner(slug, &doc)?, version))
+}
+
+/// The stored document of a partner.
+async fn read_partner(slug: &str) -> Option<Value> {
     let proj = project()?;
     let client = reqwest::Client::new();
     let token = access_token(&client).await?;
@@ -101,12 +121,7 @@ pub(crate) async fn get_partner_account(slug: &str) -> Option<(PartnerRecord, St
     if !resp.status().is_success() {
         return None;
     }
-    let doc: Value = resp.json().await.ok()?;
-    let account = doc["fields"]["account_id"]["stringValue"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    Some((fields_to_partner(slug, &doc)?, account))
+    resp.json().await.ok()
 }
 
 /// A simple linear scan over `list_partners()` -- fine at current scale,
@@ -129,10 +144,10 @@ pub(crate) async fn find_partner_by_email(email: &str) -> Option<PartnerRecord> 
 /// regenerate endpoint and the customer dashboard's, so both go through
 /// one implementation.
 pub(crate) async fn regenerate_key_for(slug: &str) -> Option<(PartnerRecord, String)> {
-    let mut p = get_partner(slug).await?;
+    let (mut p, version) = get_partner_to_change(slug).await?;
     let raw_key = super::crypto::generate_key();
     p.api_key_hash = super::crypto::hash_key(&raw_key);
-    if !save_partner(&p).await {
+    if !save_partner(&p, &version).await {
         return None;
     }
     Some((p, raw_key))
@@ -203,8 +218,9 @@ pub(crate) async fn create_partner(p: &PartnerRecord) -> Created {
     }
 }
 
-/// Rewrite a partner's own fields; its account id stays as it is.
-pub(crate) async fn save_partner(p: &PartnerRecord) -> bool {
+/// Rewrite a partner's own fields; its account id stays as it is. The record must still be the version that was read: one that
+/// was deleted, made again for another partner or changed meanwhile is left alone, and the answer is false.
+pub(crate) async fn save_partner(p: &PartnerRecord, version: &Version) -> bool {
     let Some(proj) = project() else { return false };
     let client = reqwest::Client::new();
     let Some(token) = access_token(&client).await else {
@@ -217,6 +233,7 @@ pub(crate) async fn save_partner(p: &PartnerRecord) -> bool {
             &["display_name", "email", "api_key_hash", "notes"]
                 .map(|f| ("updateMask.fieldPaths", f)),
         )
+        .query(&[("currentDocument.updateTime", &version.0)])
         .bearer_auth(token)
         .header("Content-Type", "application/json")
         .json(&partner_to_fields(p))

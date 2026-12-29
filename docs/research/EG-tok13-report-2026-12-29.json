@@ -1,0 +1,97 @@
+{
+  "cases": 224,
+  "classes": {
+    "audience": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 15,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "audience_claim": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 5,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "control": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 4,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "multi_fault": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 8,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "mutate": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 88,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "mutate_child": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 20,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "narrow_ok": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 12,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "parent": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 8,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "revoked": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 8,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "signer": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 5,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "time_claims": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 7,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "time_expiry": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 7,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "time_notbefore": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 8,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "ttl": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 7,
+      "refused_wrongly_or_other_reason": 0
+    },
+    "widen": {
+      "accepted_wrongly": 0,
+      "failed": [],
+      "n": 22,
+      "refused_wrongly_or_other_reason": 0
+    }
+  },
+  "schema": "token-round-report-v1",
+  "set_sha256": "997339fce06ea395519390ff303984aa4233182526891b2f57e466c2f012f23a"
+}
