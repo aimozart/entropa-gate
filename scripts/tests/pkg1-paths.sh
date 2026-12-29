@@ -68,5 +68,13 @@ case "$o" in *"older than the installed"*--allow-downgrade*) ok "the message say
 up 1.9.0 "$p" --allow-downgrade >/dev/null && [ "$(now "$p")" = 1.9.0 ] && ok "--allow-downgrade installs it" || bad "--allow-downgrade did not work"
 up 2.0.0-rc.1 "$p" >/dev/null && up 2.0.0 "$p" >/dev/null && [ "$(now "$p")" = 2.0.0 ] && ok "a release follows its release candidate" || bad "the release after a candidate was refused"
 up 2.0.0-rc.1 "$p" >/dev/null && bad "a candidate replaced its release" || ok "a candidate does not replace its release"
+echo "== install.sh over an existing install with an older package"
+inst() { sh "$(ver "$1")/install.sh" --pubkey ab --prefix "$2" "${@:3}" 2>&1; }
+p="$W/dg-install"; inst 1.10.0 "$p" >/dev/null || bad "setup"
+o=$(inst 1.9.0 "$p") && bad "install.sh put an older package over a newer one" || ok "install.sh refuses an older package"
+case "$o" in *"older than the installed"*--allow-downgrade*) ok "the message says why and how to go on" ;; *) bad "unclear message: $o" ;; esac
+[ "$(now "$p")" = 1.10.0 ] && [ ! -e "$p/share/entropa-gate/previous" ] && ok "nothing was written" || bad "the refused install changed the prefix"
+inst 1.11.0 "$p" >/dev/null && [ "$(now "$p")" = 1.11.0 ] && ok "a newer package installs over it" || bad "a newer package was refused"
+inst 1.9.0 "$p" --allow-downgrade >/dev/null && [ "$(now "$p")" = 1.9.0 ] && ok "--allow-downgrade installs the older one" || bad "--allow-downgrade did not work"
 echo "work directory: $W"
 exit $fail
