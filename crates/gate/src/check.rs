@@ -27,7 +27,7 @@ fn load_anchors(files: &[String], pubkey: &str) -> Loaded {
     let mut anchors = Vec::new();
     for f in files {
         let mut text = String::new();
-        let read = std::fs::File::open(f).and_then(|h| {
+        let read = crate::in_file::open(std::path::Path::new(f)).and_then(|h| {
             h.take(MAX_ANCHOR_BYTES as u64 + 1)
                 .read_to_string(&mut text)
         });
