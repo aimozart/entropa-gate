@@ -665,3 +665,29 @@ fn rn20_a_link_or_a_pipe_in_place_of_the_lock_of_the_sets_is_refused_and_no_file
         );
     }
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn21_many_sets_at_once_in_a_node_without_the_lock_file_all_end_well() {
+    let n = node();
+    let list = empty_revocations(&n.issuer, NOW + 1);
+    let mut wrong = Vec::new();
+    for round in 0..50 {
+        let lock = n.dir.join(".revocations.lock");
+        std::fs::rename(&lock, n._t.path().join(format!("lock-{round}"))).unwrap();
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        set_revocations(&n.dir, &list)
+                    })
+                })
+                .collect();
+            wrong.extend(all.into_iter().filter_map(|h| h.join().unwrap().err()));
+        });
+    }
+    assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
+}

@@ -137,3 +137,31 @@ fn tw3_a_link_or_a_pipe_in_place_of_the_lock_file_is_refused_and_no_file_is_made
         );
     }
 }
+
+#[test]
+fn tw4_many_first_writes_at_once_to_a_directory_without_the_lock_file_are_all_taken() {
+    let mut wrong = Vec::new();
+    for _ in 0..50 {
+        let dir = tmp("tw4");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        let store = FileStateStore::open(&dir).unwrap();
+                        start.wait();
+                        store.record_equivocation(LOG, "{}")
+                    })
+                })
+                .collect();
+            wrong.extend(all.into_iter().filter_map(|h| h.join().unwrap().err()));
+        });
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "log"))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(kept).unwrap().lines().count(), 8);
+    }
+    assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
+}

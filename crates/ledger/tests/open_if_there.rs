@@ -132,3 +132,31 @@ fn it4_a_link_or_a_pipe_in_place_of_the_writer_lock_is_refused_and_no_file_is_ma
     }
     assert!(d.join("plain/.lock").is_file());
 }
+
+#[test]
+fn it5_many_that_open_a_new_ledger_at_once_get_it_or_are_told_that_another_has_it() {
+    let mut wrong = Vec::new();
+    for round in 0..100 {
+        let at = scratch("it5").join(format!("ledger-{round}"));
+        std::fs::create_dir(&at).unwrap();
+        let start = std::sync::Barrier::new(8);
+        let got: Vec<_> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        FileStore::open(&at).map(drop).map_err(|e| format!("{e:?}"))
+                    })
+                })
+                .collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(got.iter().any(Result::is_ok), "nobody got it");
+        wrong.extend(
+            got.into_iter()
+                .filter_map(Result::err)
+                .filter(|e| !e.contains("another writer holds its lock file")),
+        );
+    }
+    assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
+}

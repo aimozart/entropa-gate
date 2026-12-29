@@ -161,3 +161,26 @@ fn ac5_a_link_or_a_pipe_in_place_of_a_lock_file_is_refused_and_no_file_is_made_e
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn ac6_many_first_appends_at_once_to_a_ledger_without_lock_files_are_all_taken() {
+    let mut wrong = Vec::new();
+    for _ in 0..30 {
+        let d = dir("ac6");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|i| {
+                    let (d, start) = (&d, &start);
+                    s.spawn(move || {
+                        let (w, f) = (writer(d, "ac6"), fields(i, &key_id("ac6")));
+                        start.wait();
+                        w.append_event(&f)
+                    })
+                })
+                .collect();
+            wrong.extend(all.into_iter().filter_map(|h| h.join().unwrap().err()));
+        });
+    }
+    assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
+}
