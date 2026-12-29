@@ -1649,34 +1649,35 @@ fn an_outbox_entry_with_a_known_field_of_the_wrong_kind_goes_to_stuck_and_never_
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Each way a ledger's folder can be there without being readable as one; `at` holds a good ledger before.
+/// Each way a ledger's folder can be there without being readable as one (see `damage`).
 #[cfg(unix)]
-fn broken_ledgers() -> [(&'static str, fn(&Path)); 4] {
+const DAMAGES: [&str; 4] = [
+    "a link to nothing",
+    "a plain file",
+    "its files are links to nothing",
+    "a folder that cannot be entered",
+];
+/// Damage the good ledger at `at` in that way.
+#[cfg(unix)]
+fn damage(what: &str, at: &Path) {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    fn away(at: &Path) -> PathBuf {
-        let to = at.with_extension("away");
-        std::fs::rename(at, &to).unwrap();
-        to
-    }
-    [
-        ("a link to nothing", |at| {
-            away(at);
+    match what {
+        "a link to nothing" => {
+            std::fs::rename(at, at.with_extension("away")).unwrap();
             symlink("nowhere", at).unwrap();
-        }),
-        ("a plain file", |at| {
-            away(at);
+        }
+        "a plain file" => {
+            std::fs::rename(at, at.with_extension("away")).unwrap();
             std::fs::write(at, "").unwrap();
-        }),
-        ("its files are links to nothing", |at| {
+        }
+        "its files are links to nothing" => {
             for f in ["records.log", "checkpoints.log"] {
                 std::fs::remove_file(at.join(f)).unwrap();
                 symlink("nowhere", at.join(f)).unwrap();
             }
-        }),
-        ("a folder that cannot be entered", |at| {
-            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o000)).unwrap();
-        }),
-    ]
+        }
+        _ => std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o000)).unwrap(),
+    }
 }
 #[cfg(unix)]
 const DECISION: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"a","run_id":"r1","provider":"vertex","model_id":"m-1","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
@@ -1687,14 +1688,14 @@ const DECISION: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard
 fn t48_a_ledger_that_is_there_but_does_not_open_is_never_read_as_an_empty_one() {
     use std::os::unix::fs::PermissionsExt;
     let mut wrong = Vec::new();
-    for (what, damage) in broken_ledgers() {
+    for what in DAMAGES {
         let n = node();
         let a = appr_dir(&n, None, true);
         entropa_gate::node::record(&n.dir, DECISION).unwrap();
         record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
         ask(&n, &a, ActionClass::Publish, NOW);
         for sub in ["ledger", "work", "approvals"] {
-            damage(&n.dir.join(sub));
+            damage(what, &n.dir.join(sub));
         }
         let mut must_fail = |who: &str, got: Result<String, String>| {
             if let Ok(v) = got {
@@ -1752,12 +1753,12 @@ fn t48_a_ledger_that_is_there_but_does_not_open_is_never_read_as_an_empty_one() 
 #[test]
 fn t49_no_approval_is_recorded_beside_an_approvals_ledger_that_does_not_open() {
     use std::os::unix::fs::PermissionsExt;
-    for (what, damage) in broken_ledgers() {
+    for what in DAMAGES {
         let n = node();
         let a = appr_dir(&n, None, true);
         ask(&n, &a, ActionClass::Publish, NOW);
         let at = n.dir.join("approvals");
-        damage(&at);
+        damage(what, &at);
         let e = ApprovalEvent::request_for_node(
             &node_id_of(&n),
             &a.bob_id,
