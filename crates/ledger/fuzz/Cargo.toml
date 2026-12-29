@@ -31,3 +31,9 @@ name = "raw_reader"
 path = "fuzz_targets/raw_reader.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "witness_lines"
+path = "fuzz_targets/witness_lines.rs"
+test = false
+doc = false
