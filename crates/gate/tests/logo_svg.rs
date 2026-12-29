@@ -168,7 +168,8 @@ fn ls2_an_svg_logo_holds_only_what_is_on_the_allow_list() {
     assert!(accepted.is_empty(), "accepted: {accepted:#?}");
 }
 
-// Linux only: the kernel's symbol list says it is 0 bytes long and gives megabytes
+// Unix only: loads the node key; and Linux only: the kernel's symbol list says it is 0 bytes long and gives megabytes
+#[cfg(unix)]
 #[cfg(target_os = "linux")]
 #[test]
 fn ls3_a_logo_that_gives_more_than_its_size_says_is_refused() {

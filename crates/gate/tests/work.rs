@@ -1918,7 +1918,8 @@ fn t53_a_pipe_in_place_of_the_node_public_key_is_an_error_and_never_waited_for()
     std::fs::remove_file(&at).unwrap();
     let made = std::process::Command::new("mkfifo").arg(&at).status();
     assert!(made.unwrap().success());
-    let calls: [(&str, fn(&Path) -> bool); 3] = [
+    type Call = (&'static str, fn(&Path) -> bool);
+    let calls: [Call; 3] = [
         ("work verify", |d| verify_work(d).is_err()),
         ("work read", |d| read_work(d).is_err()),
         ("approvals read", |d| read_approvals(d).is_err()),
