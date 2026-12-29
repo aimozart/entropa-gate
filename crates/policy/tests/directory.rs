@@ -1,4 +1,4 @@
-//! S4c: with a signed actor directory bound, the principal's role comes only from the directory.
+//! S4c: with an actor directory bound (the directory itself carries no signature), the principal's role comes only from the directory.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 use common::*;

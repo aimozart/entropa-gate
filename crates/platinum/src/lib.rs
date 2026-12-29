@@ -22,6 +22,9 @@ pub mod lease;
 pub mod lease_gcs;
 pub mod serve;
 mod witnesses;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub use witnesses::fuzz_load_state;
 pub use witnesses::{
     ask_witnesses, kept_statements, plan_sync, sync_witnesses, write_back, SyncPlan, WitnessReply,
 };
