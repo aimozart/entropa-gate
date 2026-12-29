@@ -1,6 +1,8 @@
 # ARCHITECTURE-APPROVALS: signed approval records and a human gate (`entropa-approvals`)
 Status: **design only, no code** (stage S3a, 2026-10-20). A proposal for the reviewer and the owner. Items I could not confirm are marked **UNVERIFIED**; open decisions are in section 12.
 
+**Who is a human.** The approvals directory says who may approve each class of action and lists each actor as a human, an AI or a service. The code does not itself tell a human from an AI or a service: it checks the signature and that the directory allows that key to approve the class, not the listed role, and the client's directory file is not signed. Where this page says a human decides, that rests on the directory being set up and protected so.
+
 Note on role names: `builder-agent`, `orchestrator-agent` and `human-principal` (and the council's `critic-agent` and `contestor-agent`) are generic example roles of the access model, not a statement about how any particular team works.
 
 ## 1. Purpose

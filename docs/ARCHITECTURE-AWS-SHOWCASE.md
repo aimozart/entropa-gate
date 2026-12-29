@@ -1,5 +1,7 @@
 # ARCHITECTURE-AWS-SHOWCASE: agentic AI on AWS (Bedrock) and GCP (Gemini) for all three sites
 
+**Who is a human.** The approvals directory says who may approve each class of action and lists each actor as a human, an AI or a service. The code does not itself tell a human from an AI or a service: it checks the signature and that the directory allows that key to approve the class, not the listed role, and the client's directory file is not signed. The directory itself carries no signature. Where this page says a human decides, that rests on the directory being set up and protected so.
+
 Status: design for review. **No AWS or GCP resource is created by this document.** Written 2026-10-21 on branch
 Nothing here is billable until the owner says go with the price restated.
 Hard rules carried over: **never AWS Organizations, account changes, plan upgrades or "convert to paid"**; synthetic data only;
@@ -54,7 +56,7 @@ input_tokens, output_tokens, cost_micro_usd, guard_result, policy_set_hash, deci
 hashed, never stored; only hashes, counts, ids and decisions reach the log. A router picks the provider per task by a published rule
 (cheapest adequate model, quota, availability) and records why. Every agent action that changes something goes: Cedar gate (S4) ->
 approvals gate (S3) -> action; failure of either is a deny. Per-actor keys: the owner, the reviewer, the author each have an Entropa identity (the owner
-attested by the reviewer until he holds a key; Sulu later); the agents get their own actor identities, listed in the signed directory.
+attested by the reviewer until he holds a key; Sulu later); the agents get their own actor identities, listed in the directory.
 
 ## 4. The three agentic pieces
 1. **entropa.space: audit-explainer.** Reads only the read-only MCP tools (`log_head`, `verify_checkpoint`, `verify_receipt`, `list_records`,

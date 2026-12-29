@@ -158,6 +158,19 @@ async fn post_try(req: Request<Incoming>, peer: IpAddr, sh: &Shared) -> Resp {
         .filter(|o| *o == sh.origin)
         .map(str::to_string);
     let cors = cors.as_deref();
+    // one unreadable line makes the whole header unusable: dropping it would promote a line the client wrote
+    let forwarded: Option<Vec<&str>> = req
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(|v| v.to_str().ok())
+        .collect();
+    let joined = forwarded.filter(|f| !f.is_empty()).map(|f| f.join(","));
+    let key = client_key(joined.as_deref(), sh.hops, peer);
+    // the client's own limit comes first: a request it refuses spends nothing that the other clients share
+    if let Err(r) = sh.svc.admit_client(&key, now_secs()) {
+        return reply(r.status, r.body, r.retry_after_secs, cors, true);
+    }
     let verdict = sh.caps.lock().map_or(Ok(()), |mut c| c.admit(now_secs()));
     if let Err(c) = verdict {
         return error(503, c.code, Some(c.retry_after), cors);
@@ -171,22 +184,6 @@ async fn post_try(req: Request<Incoming>, peer: IpAddr, sh: &Shared) -> Resp {
         }
     }
     let content_type = header(&req, "content-type").unwrap_or("").to_string();
-    let forwarded: Vec<&str> = req
-        .headers()
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .collect();
-    let joined = forwarded.join(",");
-    let key = client_key(
-        if forwarded.is_empty() {
-            None
-        } else {
-            Some(joined.as_str())
-        },
-        sh.hops,
-        peer,
-    );
     let mut body = req.into_body();
     let mut buf: Vec<u8> = Vec::new();
     let deadline = Instant::now() + BODY_TIMEOUT;
@@ -206,7 +203,7 @@ async fn post_try(req: Request<Incoming>, peer: IpAddr, sh: &Shared) -> Resp {
             }
         }
     }
-    let out = sh.svc.handle(
+    let out = sh.svc.handle_admitted(
         &HttpRequest {
             content_type: &content_type,
             client: &key,

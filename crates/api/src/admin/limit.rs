@@ -140,13 +140,33 @@ pub(crate) fn client_of(
     headers: &axum::http::HeaderMap,
     peer: Option<std::net::SocketAddr>,
 ) -> String {
-    let forwarded: Vec<&str> = headers
+    // one unreadable line makes the whole header unusable: dropping it would promote a line the client wrote
+    let forwarded: Option<Vec<&str>> = headers
         .get_all("x-forwarded-for")
         .iter()
-        .filter_map(|v| v.to_str().ok())
+        .map(|v| v.to_str().ok())
         .collect();
-    let joined = forwarded.join(",");
-    let xff = (!forwarded.is_empty()).then_some(joined.as_str());
+    let joined = forwarded.filter(|f| !f.is_empty()).map(|f| f.join(","));
+    let xff = joined.as_deref();
     let ip = peer.map_or(std::net::IpAddr::from([0, 0, 0, 0]), |p| p.ip());
     entropa_contact::client_key(xff, ip).0
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod forwarded_tests {
+    use super::client_of;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn an_unreadable_forwarded_for_line_is_never_dropped_to_promote_an_earlier_one() {
+        let peer = "203.0.113.7:4000".parse().unwrap();
+        let mut h = HeaderMap::new();
+        h.append("x-forwarded-for", HeaderValue::from_static("198.51.100.1"));
+        h.append(
+            "x-forwarded-for",
+            HeaderValue::from_bytes(b"\xc3\xa9, 198.51.100.2").unwrap(),
+        );
+        assert_eq!(client_of(&h, Some(peer)), "203.0.113.7");
+    }
 }

@@ -1,0 +1,11 @@
+crate	target	budget_cpu_h	exit	seconds	executions	crash_files
+witness	request_decode	4	0	3638	1189567963	0
+ledger	raw_reader	2	0	1920	61821908	0
+ledger	bundle_verify	4	0	3636	322556	0
+witness	cosign_structured	4	1	2	2	3
+witnessd	http_request	4	0	3627	1104427	0
+try-http	try_request	4	0	3665	476134	3
+contact	contact_submit	4	0	3634	1448872843	0
+explorer	request	4	0	3632	613890968	0
+try-http	try_request (repaired harness, extra run 1)	4	0	3616	634225	0
+try-http	try_request (repaired harness, extra run 2)	4	0	3643	527913	0

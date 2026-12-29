@@ -1129,6 +1129,7 @@ dependencies = [
  "blake3",
  "entropa-contact",
  "entropa-core",
+ "entropa-http-limits",
  "hex",
  "hmac 0.12.1",
  "insta",
@@ -1288,6 +1289,20 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "entropa-http-limits"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "entropa-api",
+ "entropa-core",
+ "entropa-witnessd",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "tokio",
 ]
 
 [[package]]
@@ -1484,6 +1499,8 @@ dependencies = [
  "entropa-core",
  "hex",
  "proptest",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -1549,12 +1566,10 @@ dependencies = [
  "blake3",
  "cc",
  "entropa-core",
+ "entropa-http-limits",
  "entropa-kms",
  "entropa-witness",
  "hex",
- "http-body-util",
- "hyper",
- "hyper-util",
  "proptest",
  "serde_json",
  "tokio",

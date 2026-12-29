@@ -207,6 +207,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "entropa-http-limits"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "tokio",
+]
+
+[[package]]
 name = "entropa-winsec"
 version = "0.2.0"
 dependencies = [
@@ -231,11 +242,9 @@ dependencies = [
  "blake3",
  "cc",
  "entropa-core",
+ "entropa-http-limits",
  "entropa-witness",
  "hex",
- "http-body-util",
- "hyper",
- "hyper-util",
  "serde_json",
  "tokio",
 ]
@@ -759,6 +768,7 @@ version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",

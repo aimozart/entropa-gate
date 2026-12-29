@@ -15,11 +15,9 @@ path = "src/main.rs"
 [dependencies]
 entropa-core = { path = "../core", version = "0.2.0" }
 entropa-witness = { path = "../witness" }
+entropa-http-limits = { path = "../http-limits" }
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio", "server", "service", "http1"] }
-http-body-util = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
 serde_json = { workspace = true }
 blake3 = { workspace = true }
 hex = { workspace = true }
