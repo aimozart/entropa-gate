@@ -6,8 +6,9 @@ The owner's Azure credit "pot B" ends about 2026-11-17, so section 9 plans how t
 
 ## 1. What a witness is for, and the honest limit
 The log signs checkpoints (root, size, timestamp) with an ML-DSA-65 key held in AWS KMS. A log operator could show
-two different histories to two different readers (a split view). A **witness** is an independent party, here in a
-different cloud and account, that:
+two different histories to two different readers (a split view). A **witness** is meant to be a party independent of
+the log's operator. The one witness that runs today is not: we operate it ourselves, in the same cloud as the log, in a
+separate project with its own key. (This design, written before it, planned a witness on Azure.) A witness:
 1. checks the checkpoint signature under the log's public key,
 2. checks that the new checkpoint is an append-only extension of the last one *it* accepted (a Merkle consistency
    proof, RFC 6962/9162; `entropa_core::merkle::verify_consistency` already exists),
