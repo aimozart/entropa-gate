@@ -1224,7 +1224,7 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
         add(dir.join(f), out, f)?;
     }
-    let mut folders = vec![out.to_path_buf()];
+    let mut folders = Vec::new();
     for sub in [WORK, APPROVALS] {
         let from = dir.join(sub);
         if !FileStore::is_there(&from)
@@ -1238,6 +1238,7 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
         }
         folders.push(to);
     }
+    std::fs::create_dir_all(out).map_err(|_| fail())?;
     for d in &folders {
         std::fs::create_dir_all(d).map_err(|_| fail())?;
     }
