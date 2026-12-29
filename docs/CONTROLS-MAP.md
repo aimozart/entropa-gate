@@ -257,7 +257,7 @@ Rule of inheritance unchanged (section 1): ours by default; inherited only where
 | Group | Paths that trigger it | Packages |
 |---|---|---|
 | core | `crates/core/**`, `crates/kms/**` | entropa-core, entropa-kms |
-| gates | `crates/approvals/**`, `crates/policy/**`, `the agent guard (not published)**` | entropa-approvals, entropa-policy, the agent guard |
+| gates | `crates/approvals/**`, `crates/policy/**` | entropa-approvals, entropa-policy (and the agent guard, which is not published) |
 | council | `crates/council/**`, `crates/synthetic/**`, `crates/ledger/**` | entropa-council, entropa-synthetic, entropa-ledger |
 | edge | `crates/explorer/**`, `crates/mcp/**`, `crates/witness/**` | entropa-explorer, entropa-mcp, entropa-witness |
 | governance | `docs/**`, `scripts/**`, `policies/**` | the script tests, the preflight, `governance-checks.sh` |

@@ -6,5 +6,5 @@
   "platinum":  {"packages": ["entropa-platinum"],                  "paths": ["crates/platinum/"],  "release": "scripts/deploy-platinum.sh all"},
   "contact":   {"packages": ["entropa-contact"],                   "paths": ["crates/contact/"],   "release": "scripts/deploy-contact.sh all"},
   "council":   {"packages": ["entropa-council"],                   "paths": ["crates/council/"],   "release": null},
-  "governance":{"packages": ["entropa-approvals", "entropa-policy", "the agent guard", "entropa-mcp"], "paths": ["crates/approvals/", "crates/policy/", "the agent guard (not published)", "crates/mcp/"], "release": null}
+  "governance":{"packages": ["entropa-approvals", "entropa-policy", "entropa-mcp"], "paths": ["crates/approvals/", "crates/policy/", "crates/mcp/"], "release": null}
 }
