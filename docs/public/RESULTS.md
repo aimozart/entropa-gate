@@ -2,7 +2,7 @@
 
 Each run below used a set that was run once and is spent: it is never reused, and nothing was tuned after the run. Where part of a set was run again, the row says so under its flaws (INS-3 is the example). Everything is **tested against** the frozen code of the day. A failed bar is reported as failed. The data file this page is generated from is checked against the original reports before it is written; the page is regenerated from it, not typed. Most of those reports are kept in our private repository and the generator is not public, so a reader cannot repeat that check today. Public: the pre-registration, summary and counts-only report of round T1, in docs/research of the public repository. A row that says it was checked against less than a report was not checked against one.
 
-27 runs, 140 bars, 29 failed bars. [evidence: docs/results/results.json]
+28 runs, 144 bars, 29 failed bars. [evidence: docs/results/results.json]
 
 ## Failed bars
 
@@ -37,6 +37,16 @@ Each run below used a set that was run once and is spent: it is never reused, an
 - A4c, needs_human recall: 7/100 missed (bar: 0 missed (recall 1.0)) - FAILED. [evidence: docs/results/results.json]
 
 ## All runs
+
+### EG-9: Egress Guard, sealed round 9
+
+- Date 2026-12-29, 773 cases, set spent. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): 7 of the refused price texts hold a plural that the set's own generator misspelled; they are counted as refusals. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): One author for the set, the run and the reading: this is not an outside review. [evidence: docs/results/results.json]
+- secrets let through: 0/190 let through (bar: 0) - passed. [evidence: docs/results/results.json]
+- harmless price texts refused: 47/295 refused (bar: at most 25 percent) - passed. [evidence: docs/results/results.json]
+- typed bodies wrongly accepted: 0/38 accepted wrongly (bar: 0) - passed. [evidence: docs/results/results.json]
+- valid typed bodies refused: 0/30 refused (bar: at most 2 percent) - passed. [evidence: docs/results/results.json]
 
 ### L1: Ledger tamper, sealed round
 
