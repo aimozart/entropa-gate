@@ -1528,3 +1528,19 @@ mod outbox_off_unix_tests {
         assert!(pending_files(t.path()).is_empty());
     }
 }
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it. The target has put `data` in the files of `dir`.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_state_files(dir: &Path, data: &[u8]) {
+    let _ = read_newest(dir);
+    let _ = node_trust(dir);
+    let _ = entropa_tokens::revocation_list_stamp(data);
+    if let Ok(t) = std::str::from_utf8(data) {
+        let _ = parse_directory(t);
+        let _ = parse_request(t, 1_700_000_000);
+        if let Ok(v) = serde_json::from_str::<Value>(t) {
+            let _ = well_formed(&v);
+        }
+    }
+}

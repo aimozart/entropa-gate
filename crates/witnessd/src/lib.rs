@@ -700,3 +700,16 @@ mod state_text_props {
         }
     }
 }
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_state_text(text: &str) {
+    if let Ok((state, time)) = parse_state(text) {
+        let written = state_text(&state, time);
+        assert_eq!(
+            written.trim_end_matches('\n'),
+            text.strip_suffix('\n').unwrap_or(text)
+        );
+    }
+}
