@@ -1,4 +1,7 @@
 # ARCHITECTURE-CEDAR: a Cedar policy gate combined with the approvals gate (`entropa-policy`)
+
+**Who is a human.** The approvals directory says who may approve each class of action and lists each actor as a human, an AI or a service. The code does not itself tell a human from an AI or a service: it checks the signature and that the directory allows that key to approve the class, not the listed role, and the client's directory file is not signed. The directory itself carries no signature. Where this page says a human decides, that rests on the directory being set up and protected so.
+
 Status: **design only, no code** (stage S4a, 2026-10-21). A proposal for the reviewer and the owner. Items I could not confirm are marked **UNVERIFIED**; decisions are in section 12.
 
 ## 1. Purpose
@@ -58,7 +61,7 @@ Policies live in `policies/*.cedar` in the repo; the hook (S2h) already treats p
 - The engine refuses to start (every decision is Deny) if the schema or any policy fails to parse or validate, if the policy set is empty, or if limits are exceeded (policy text over 256 KiB, more than 256 policies: proposals).
 - Cedar skips erroring policies; we **do not**: any error entry in the diagnostics of a request makes the final decision Deny with reason `policy_error` and the erroring policy ids.
 - Unknown action class, unparsable entity id, oversize id (over 128 characters) or a context that does not match the schema: Deny, never a panic, never an echo of the offending value.
-- **Role source (S4d, ADR 0019; implemented deviation from the first design).** `principal.role` and `has_key` come only from the signed actor directory. The production constructor is `Engine::new_bound(schema, policies, directory)`; an unknown principal is Deny (`invalid_request`). The constructors that trust `role` and `has_key` from the request (`Engine::new`, `with_directory`) exist only with the cargo feature `trust-request-fields`, which is off by default and enabled only by the crate's own tests (self dev-dependency) and fuzz crate; `tests/feature_guard.rs` checks that no other manifest turns it on. The request fields stay in the `Request` struct and are ignored by the bound engine.
+- **Role source (S4d, ADR 0019; implemented deviation from the first design).** `principal.role` and `has_key` come only from the actor directory. The production constructor is `Engine::new_bound(schema, policies, directory)`; an unknown principal is Deny (`invalid_request`). The constructors that trust `role` and `has_key` from the request (`Engine::new`, `with_directory`) exist only with the cargo feature `trust-request-fields`, which is off by default and enabled only by the crate's own tests (self dev-dependency) and fuzz crate; `tests/feature_guard.rs` checks that no other manifest turns it on. The request fields stay in the `Request` struct and are ignored by the bound engine.
 - Observe mode (the analogue of AgentCore's `LOG_ONLY`): the same decision is computed and recorded with `enforced: false`, and the caller is told to allow; enforce mode returns the decision to act on.
 
 ## 7. Decision records (reuse of the approval record design)
