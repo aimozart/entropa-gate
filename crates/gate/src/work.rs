@@ -342,16 +342,19 @@ fn read_newest(dir: &Path) -> Res<Option<Vec<(String, u64)>>> {
     Ok(Some(newest))
 }
 
-/// The list in force and the kept newest times to compare it with. Both are read under the lock of the sets, so a record never
-/// sees the new time with the list before it, except when a set was cut off between the two (then nothing is recorded until a list is
-/// set again). Refused: no list (`revocation_missing`); newest times that do not read, or that lack the key of the list in force,
-/// which every set writes (`revocation_invalid`). A node set up before the times were kept has no such file and compares nothing.
+/// The list in force and the kept newest times to compare it with. They are read under the lock of the sets, so a record beside a set
+/// is not refused by chance; a set cut off between its two files leaves the new time with the list before it, and then nothing is
+/// recorded until a list is set again. Where the lock cannot be taken (a folder nobody may write to) they are read without it: the
+/// times are read first and written first, so that can only refuse more. Refused: no list (`revocation_missing`); newest times that do
+/// not read, or that lack the key of the list in force, which every set writes (`revocation_invalid`). A node set up before the times
+/// were kept has no such file and compares nothing.
 fn list_in_force(dir: &Path) -> Result<(Vec<u8>, RevocationsSeen), WorkError> {
     const BAD: WorkError = WorkError::Refused("revocation_invalid");
-    let _held = revocations_lock(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    let _held = revocations_lock(dir).ok();
+    let kept = read_newest(dir);
     let list = read_trusted(dir, IN_FORCE_FILE).ok_or(WorkError::Refused("revocation_missing"))?;
     let seen = RevocationsSeen::default();
-    if let Some(kept) = read_newest(dir).map_err(|_| BAD)? {
+    if let Some(kept) = kept.map_err(|_| BAD)? {
         let (key, _) = entropa_tokens::revocation_list_stamp(&list).ok_or(BAD)?;
         if !kept.iter().any(|(k, _)| *k == key) {
             return Err(BAD);
