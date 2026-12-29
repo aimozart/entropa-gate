@@ -64,6 +64,72 @@ for (const [id, bytes] of pinned) {
     console.log(`${ok ? "SAME  " : "DIFFER"} pinned ${id} ${what} wasm=${code}`);
   }
 }
+// the interface itself. This module has 32-bit addresses and sizes, the native tests run with 64 bits: a number that is cut to
+// 32 bits, or an address above 2 GiB read as negative, would show only here.
+const enc = new TextEncoder();
+const golden = pinned.at(-1)[1], g = JSON.parse(dec.decode(golden));
+function check(what, ok, got) {
+  ok ? same++ : differ++;
+  console.log(`${ok ? "SAME  " : "DIFFER"} interface ${what}${ok ? "" : ` got ${JSON.stringify(got)}`}`);
+}
+const code = (b) => { try { return verify(b).code; } catch (e) { return String(e); } };
+// every number in a bundle that verifies, written another way or moved by a power of two (the low 32 bits of two of them stay)
+const forms = { "+2^31": (n) => `${n + 2 ** 31}`, "+2^32": (n) => `${n + 2 ** 32}`, "+2^33": (n) => `${n + 2 ** 33}`, "+2^52": (n) => `${n + 2 ** 52}`, "+2^64": (n) => `${2n ** 64n + BigInt(n)}`, "minus": (n) => `-${n}`, ".0": (n) => `${n}.0`, "e0": (n) => `${n}e0` };
+const numbers = [];
+(function walk(v, at) {
+  if (typeof v === "number") numbers.push(at);
+  else if (v && typeof v === "object") for (const k of Object.keys(v)) walk(v[k], [...at, k]);
+})(g, []);
+check("the example bundle verifies when written again", code(enc.encode(JSON.stringify(g))) === 0);
+for (const [form, write] of Object.entries(forms)) {
+  const taken = numbers.filter((at) => {
+    const c = structuredClone(g);
+    const holder = at.slice(0, -1).reduce((o, k) => o[k], c), last = at.at(-1), n = holder[last];
+    holder[last] = "@number@";
+    const r = code(enc.encode(JSON.stringify(c).replace('"@number@"', write(n))));
+    return r !== 1 && r !== 2;
+  });
+  check(`each of ${numbers.length} numbers as ${form}: refused`, numbers.length > 50 && taken.length === 0, taken.map((at) => at.join(".")));
+}
+// sizes over the limit: nothing is reserved, the answer is "too large", and a good bundle after it still verifies
+const LIMIT = 5 * 1024 * 1024;
+for (const size of [LIMIT + 1, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1]) {
+  const reserved = x.input_reserve(size), answer = x.verify(), pins = x.pins_reserve(size);
+  check(`input of ${size} bytes`, reserved === 0 && answer === 3 && pins === 0, { reserved, answer, pins });
+  check(`a good bundle after ${size}`, code(golden) === 0);
+}
+check("input of exactly the limit is reserved", x.input_reserve(LIMIT) !== 0);
+check("an empty input", code(new Uint8Array(0)) === 1);
+check("an input that is not text", code(new Uint8Array([0xff, 0xfe])) === 1);
+// the witness pin file (verify_witnessed), as the native tests: the key of the example's witness, and its key id
+const WITNESS_KEY_ID = "645cc068344e7f5c6f2c7b90cb39aa691a95f54da8cde2737056e249711c615a";
+const witness = g.actors.find((a) => a.handle === "witness-azure");
+const pinFile = JSON.stringify({ witnesses: [{ key_id: WITNESS_KEY_ID, pubkey_hex: witness.pubkey_hex }] });
+function witnessed(pin, file) {
+  const put = (at, b) => { if (at !== 0) new Uint8Array(x.memory.buffer, at, b.length).set(b); };
+  put(x.input_reserve(golden.length), golden);
+  const p = enc.encode(pin);
+  put(x.pin_reserve(p.length), p);
+  // a number stands for a pin file of that size, of which nothing is written
+  if (typeof file === "number") x.pins_reserve(file);
+  else { const f = enc.encode(file); put(x.pins_reserve(f.length), f); }
+  const c = x.verify_witnessed();
+  return { c, v: JSON.parse(dec.decode(new Uint8Array(x.memory.buffer, x.output_ptr(), x.output_len()))) };
+}
+const logKey = g.log.fingerprint;
+const counted = (r) => r.c === 0 && r.v.witnesses_pinned === g.witnesses.length && r.v.witnesses_unknown === 0;
+let r = witnessed(logKey, pinFile);
+check("a pinned witness is counted", g.witnesses.length > 0 && counted(r), r);
+r = witnessed(logKey, "{}");
+check("a bad witness pin file", r.c === 1, r);
+r = witnessed((logKey[0] === "0" ? "1" : "0") + logKey.slice(1), pinFile);
+check("a pinned witness under another log key", r.c === 2, r);
+for (const size of [256 * 1024 + 1, 2 ** 31, 2 ** 32 - 1]) {
+  r = witnessed(logKey, size);
+  check(`a witness pin file of ${size} bytes`, r.c === 1, r);
+  r = witnessed(logKey, pinFile);
+  check(`a good witness pin file after ${size}`, counted(r), r);
+}
 // timing: repeated verification of the medium valid bundle until 10,000 records have been verified (a bundle is limited to 5 MiB, so 10,000 records are not one bundle)
 const med = fs.readFileSync(path.join(corpusDir, "valid-medium.json"));
 const r0 = verify(med).json.records;
