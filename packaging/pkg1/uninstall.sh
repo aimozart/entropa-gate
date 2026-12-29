@@ -12,5 +12,5 @@ done
 dirs=$(sed -n 's/^dir //p' "$record" | LC_ALL=C sort -r)
 rm -f "$record"
 rm -f "$here/uninstall.sh"
-for d in $dirs; do case "$d" in "$prefix"|"$prefix"/*) rmdir "$d" 2>/dev/null || true ;; esac; done
+printf '%s\n' "$dirs" | while IFS= read -r d; do case "$d" in "$prefix"|"$prefix"/*) rmdir "$d" 2>/dev/null || true ;; esac; done
 echo "entropa-gate removed from $prefix (your keys and ledgers were not touched)"
