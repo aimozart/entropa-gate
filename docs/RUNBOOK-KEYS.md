@@ -13,7 +13,8 @@ the node cannot write: that is the value to pin with `--log-key`.
 - A backup holds the key: `GATE=... sh scripts/node-backup.sh backup DIR ARCHIVE`. Encrypt the archive before it leaves the
   machine, and keep the printed sha256 and a recent signed anchor apart from it.
 - Restore: `sh scripts/node-backup.sh restore ARCHIVE NEW_DIR --sha256 HEX [--anchor FILE]`. Without a newer anchor from
-  elsewhere, an older backup cannot be told from the newest one. Never run two copies of a restored node.
+  elsewhere, an older backup cannot be told from the newest one. The restored node
+  is the subfolder `NEW_DIR/node`: that is the `--dir` to use. Never run two copies of a restored node.
 
 ## Rotate
 A key cannot be changed in place: every record and checkpoint is checked under one key. To rotate:
