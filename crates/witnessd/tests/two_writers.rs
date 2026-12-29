@@ -113,3 +113,27 @@ fn tw2_a_store_that_cannot_take_the_lock_file_refuses_the_write() {
         "the state was written without the lock"
     );
 }
+
+// Unix only: makes symbolic links and named pipes
+#[cfg(unix)]
+#[test]
+fn tw3_a_link_or_a_pipe_in_place_of_the_lock_file_is_refused_and_no_file_is_made_elsewhere() {
+    for what in ["link", "pipe"] {
+        let dir = tmp("tw3");
+        let (at, outside) = (dir.join(".lock"), tmp("tw3-other").join("outside"));
+        if what == "link" {
+            std::os::unix::fs::symlink(&outside, &at).unwrap();
+        } else {
+            let made = std::process::Command::new("mkfifo").arg(&at).status();
+            assert!(made.unwrap().success());
+        }
+        let r = FileStateStore::open(&dir)
+            .unwrap()
+            .compare_and_swap(LOG, None, &state(2, 0xaa));
+        assert_eq!(
+            (r.is_err(), outside.exists()),
+            (true, false),
+            "{what}: (refused, file made elsewhere)"
+        );
+    }
+}

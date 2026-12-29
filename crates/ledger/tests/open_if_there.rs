@@ -105,3 +105,30 @@ fn it3_a_pipe_or_a_folder_in_place_of_a_ledger_file_is_an_error_and_never_waited
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+// Unix only: makes symbolic links and named pipes
+#[cfg(unix)]
+#[test]
+fn it4_a_link_or_a_pipe_in_place_of_the_writer_lock_is_refused_and_no_file_is_made_elsewhere() {
+    let d = scratch("it4");
+    let outside = d.join("outside");
+    std::fs::create_dir(d.join("linked")).unwrap();
+    std::os::unix::fs::symlink(&outside, d.join("linked/.lock")).unwrap();
+    let linked = FileStore::open(&d.join("linked")).is_err();
+    std::fs::create_dir(d.join("piped")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(d.join("piped/.lock"))
+        .status();
+    assert!(made.unwrap().success());
+    let piped = FileStore::open(&d.join("piped")).is_err();
+    assert_eq!(
+        (linked, outside.exists(), piped),
+        (true, false, true),
+        "(link refused, file made elsewhere, pipe refused)"
+    );
+    // an ordinary lock is made, and used again
+    for _ in 0..2 {
+        drop(FileStore::open(&d.join("plain")).unwrap());
+    }
+    assert!(d.join("plain/.lock").is_file());
+}

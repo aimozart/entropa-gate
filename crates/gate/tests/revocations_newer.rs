@@ -638,3 +638,30 @@ fn rn19_a_record_does_not_wait_without_end_for_a_set_that_holds_the_lock_and_sti
     let stale = Err(WorkError::Refused("revocation_stale"));
     assert_eq!(held("b"), (false, stale), "(waited for the lock, answer)");
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn20_a_link_or_a_pipe_in_place_of_the_lock_of_the_sets_is_refused_and_no_file_is_made_elsewhere()
+{
+    for what in ["a link", "a pipe"] {
+        let n = node();
+        let lock = n.dir.join(".revocations.lock");
+        std::fs::rename(&lock, n._t.path().join("lock-before")).unwrap();
+        let outside = n._t.path().join("outside");
+        if what == "a link" {
+            std::os::unix::fs::symlink(&outside, &lock).unwrap();
+        } else {
+            let made = std::process::Command::new("mkfifo").arg(&lock).status();
+            assert!(made.unwrap().success());
+        }
+        let refused = set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 1)).is_err();
+        // a record reads without the lock then
+        let recorded = record(&n, "a");
+        assert_eq!(
+            (refused, outside.exists(), recorded),
+            (true, false, Ok(0)),
+            "{what}: (set refused, file made elsewhere, record)"
+        );
+    }
+}
