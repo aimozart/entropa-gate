@@ -1819,7 +1819,8 @@ pub fn fuzz_state_files(dir: &Path, data: &[u8]) -> Vec<&'static str> {
 mod fuzz_seeds {
     use super::*;
 
-    /// Every seed of the fuzz target is accepted by the readers its name says, so a seed that goes stale fails here.
+    /// Every seed of the fuzz target is accepted by the readers its name says, so a seed that goes stale fails here. The newest
+    /// times and the trust file are read only when they are owner-only, which is checked on Unix alone: elsewhere both are refused.
     #[test]
     fn every_seed_is_accepted_by_the_reader_it_is_for() {
         let seeds = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/state_files");
@@ -1831,6 +1832,7 @@ mod fuzz_seeds {
                 // kept as entries that are refused
                 "directory" | "directory-valid" => &[],
                 _ => match name.split('-').next().unwrap() {
+                    "newest" | "trust" if !cfg!(unix) => &[],
                     "newest" => &["newest"],
                     "trust" => &["trust"],
                     "revocations" => &["revocations"],
