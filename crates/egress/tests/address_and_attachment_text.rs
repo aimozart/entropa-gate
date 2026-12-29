@@ -568,3 +568,90 @@ fn da14_when_the_work_for_the_parts_runs_out_the_request_is_refused() {
         (Action::Block, Reason::BudgetExceeded)
     );
 }
+
+#[test]
+fn da15_base64_that_holds_a_slash_is_read_whole_whatever_follows_it() {
+    // the slash is not the last sign of a group of four, so what follows it does not decode on its own
+    let x = |start: &str| STANDARD.encode([start.as_bytes(), SECRET.as_bytes()].concat());
+    let mut cases = Vec::new();
+    for x in ["\u{ff}\u{ff} ", "to \u{ff}\u{ff}: ", "\u{ff}\u{ff}, a key "].map(x) {
+        assert!(x.rfind('/').is_some_and(|i| i % 4 != 3), "{x}");
+        let x = x.trim_end_matches('=');
+        for after in [
+            "/ok",
+            "/word-x",
+            "/a_b",
+            "/x.json",
+            ".json",
+            ".tar.gz",
+            "/a/b/c/d",
+            "/",
+            "/v1/ok?b=c",
+            "&b=c/d",
+            "/ok#f",
+        ] {
+            for place in [
+                "/",
+                "/v1/",
+                "/v1/word-x/",
+                "/a/b/c/",
+                "/v1?k=",
+                "/v1?q=1&k=",
+                "/v1?k=x/",
+                "/v1#",
+                "/v1#k=",
+            ] {
+                let url = format!("https://api.model.example{place}{x}{after}");
+                cases.push((format!("{place}<v>{after}"), to(url)));
+                let url = format!(
+                    "https://api.model.example{place}{}{after}",
+                    x.replace('/', "%2F")
+                );
+                cases.push((format!("{place}<v, escaped>{after}"), to(url)));
+            }
+            let mime = format!("text/plain; x={x}{after}");
+            cases.push((format!("type {after}"), with_file("a.txt", &mime)));
+            cases.push((
+                format!("name {after}"),
+                with_file(&format!("{x}{after}"), "text/plain"),
+            ));
+        }
+    }
+    none_through(cases);
+}
+
+#[test]
+fn da16_an_escape_in_a_name_or_a_type_hides_no_plain_secret() {
+    let mut cases = Vec::new();
+    for i in 0..SECRET.len() {
+        let one = format!(
+            "{}%{:02X}{}",
+            &SECRET[..i],
+            SECRET.as_bytes()[i],
+            &SECRET[i + 1..]
+        );
+        for (before, after) in [("", ""), ("", ".txt"), ("notes ", " end"), ("a%20", "%20b")] {
+            let text = format!("{before}{one}{after}");
+            cases.push((format!("name {text}"), with_file(&text, "text/plain")));
+            let mime = format!("text/plain; name=\"{text}\"");
+            cases.push((format!("type {text}"), with_file("a.txt", &mime)));
+        }
+    }
+    none_through(cases);
+}
+
+#[test]
+fn da17_an_address_of_four_kilobytes_with_paths_in_its_query_passes() {
+    for pair in ["&file=docs/api/v1/page", "&p=a/b/c/d/e/f/g/h/i/j/k/l/m"] {
+        let mut u = String::from("https://api.model.example/v1?a=1");
+        for i in 0.. {
+            if u.len() > 4_000 {
+                break;
+            }
+            u += &format!("{pair}{i}");
+        }
+        for (setting, action, r) in answers(&to(u.clone())) {
+            assert_eq!(action, Action::Allow, "{pair}, {setting}: {r}");
+        }
+    }
+}
