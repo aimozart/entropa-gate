@@ -14,7 +14,8 @@ Install (as an ordinary user, no root):
 
 Use:  entropa-gate init --dir ~/entropa-node     creates your signing key (platinum.key, mode 0600) and the ledger
       entropa-gate record --dir DIR < request.json   |   entropa-gate verify --dir DIR   |   entropa-gate status --dir DIR
-Upgrade: unpack the newer package, then: sh ./upgrade.sh --minisign-pubkey RW...   (same options and checks as install.sh)
+Upgrade: unpack the newer package, then: sh ./upgrade.sh --minisign-pubkey RW...   (same options and checks as install.sh; an
+         older package is refused unless you add --allow-downgrade)
 Go back:  sh ~/.local/share/entropa-gate/rollback.sh   (puts back the one version replaced by the last upgrade)
           Neither touches your keys or ledgers. An older version may not read what a newer one wrote: check with
           entropa-gate verify after going back.
