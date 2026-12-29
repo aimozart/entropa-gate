@@ -2,6 +2,7 @@
 
 use crate::LedgerError;
 use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
+use entropa_core::key_read::open_regular;
 use entropa_core::merkle::{leaf_hash, node_hash, Hash};
 use entropa_core::transparency_log::Checkpoint;
 use std::fs::{self, OpenOptions};
@@ -368,7 +369,8 @@ const NOT_TEXT: &str = "a ledger file is not text";
 fn file_text(path: &Path, read: &mut Option<u64>, wait: bool) -> Result<String, LoadError> {
     let failed = |e| LoadError::Fixed(io(e));
     let mut bytes = Vec::new();
-    match fs::File::open(path) {
+    // only a regular file: opening a named pipe that nobody writes to waits for ever
+    match open_regular(path) {
         Ok(mut f) => {
             f.read_to_end(&mut bytes).map_err(failed)?;
             if wait && !bytes.is_empty() && !bytes.ends_with(b"\n") {
@@ -576,8 +578,8 @@ impl FileStore {
     }
 
     /// Whether there is a ledger at `dir` to open: `false` only when nothing at all has that name (a ledger not started yet). Anything
-    /// else there that is not a readable folder, or a folder in which one of the ledger's files is a link that leads nowhere, is an
-    /// error: it would read as an empty ledger.
+    /// else there that is not a readable folder, or a folder in which one of the ledger's files is a link that leads nowhere or not
+    /// a regular file, is an error: it would read as an empty ledger, or be waited for.
     pub fn is_there(dir: &Path) -> Result<bool, LedgerError> {
         let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
         match fs::symlink_metadata(dir) {
@@ -593,7 +595,8 @@ impl FileStore {
         for f in LEDGER_FILES.iter().chain([&crate::header::HEADER_FILE]) {
             let p = dir.join(f);
             match fs::metadata(&p) {
-                Ok(_) => {}
+                Ok(m) if m.is_file() => {}
+                Ok(_) => return Err(LedgerError::Io(format!("{f} is not a regular file"))),
                 Err(e) if gone(&e) && fs::symlink_metadata(&p).is_err_and(|e| gone(&e)) => {}
                 Err(_) => {
                     return Err(LedgerError::Io(format!(

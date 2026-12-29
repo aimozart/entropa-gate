@@ -17,7 +17,8 @@ use entropa_approvals::{
 use entropa_core::merkle::{leaf_hash, root as merkle_root};
 use entropa_core::transparency_log::{decode_record, TransparencyLog};
 use entropa_ledger::{
-    decode_event, work_fields, FileStore, Handle, Kind, LedgerStore, Severity, WorkCode, WorkMeta,
+    decode_event, work_fields, FileStore, Handle, Kind, LedgerError, LedgerStore, Severity,
+    WorkCode, WorkMeta,
 };
 use entropa_nodecore::{
     append_record_v2, append_v2_to, verify_ledger, NodeError, Receipt, StoreStage,
@@ -1212,11 +1213,13 @@ pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
     Ok(out)
 }
 
-/// Copy `from` to `dir/name`, keeping its permissions. The bytes are read first and the file is replaced whole, so a link
-/// at the name is not written through and a file copied onto itself keeps its content.
-fn export_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
-    let permissions = std::fs::metadata(from)?.permissions();
-    let bytes = std::fs::read(from)?;
+/// Copy the open file `from` to `dir/name`, keeping its permissions. The bytes are read first and the file is replaced whole, so a
+/// link at the name is not written through and a file copied onto itself keeps its content.
+fn export_file(from: &mut std::fs::File, dir: &Path, name: &str) -> std::io::Result<()> {
+    use std::io::Read;
+    let permissions = from.metadata()?.permissions();
+    let mut bytes = Vec::new();
+    from.read_to_end(&mut bytes)?;
     entropa_ledger::durable::replace_durably(dir, name, &bytes)?;
     std::fs::set_permissions(dir.join(name), permissions)
 }
@@ -1233,16 +1236,19 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
             )));
         }
     }
-    let mut files: Vec<(PathBuf, PathBuf, &str)> = Vec::new();
+    let mut files: Vec<(std::fs::File, PathBuf, &str)> = Vec::new();
     let mut add = |from: PathBuf, to: &Path, name: &'static str| -> Res<()> {
         match std::fs::symlink_metadata(&from) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             _ => {}
         }
-        // followed: the file may be a link to one elsewhere
-        std::fs::File::open(&from)
-            .map_err(|_| GateError::Io(format!("cannot export: {name} cannot be read")))?;
-        files.push((from, to.to_path_buf(), name));
+        // a link to a file elsewhere is followed; only a regular file is opened, and what is copied is this open file
+        let open = entropa_core::key_read::open_regular(&from).map_err(|_| {
+            GateError::Io(format!(
+                "cannot export: {name} cannot be read, or is not a regular file"
+            ))
+        })?;
+        files.push((open, to.to_path_buf(), name));
         Ok(())
     };
     for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
@@ -1251,9 +1257,13 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let mut folders = Vec::new();
     for sub in [WORK, APPROVALS] {
         let from = dir.join(sub);
-        if !FileStore::is_there(&from)
-            .map_err(|_| GateError::Io(format!("cannot export: the {sub} ledger cannot be read")))?
-        {
+        if !FileStore::is_there(&from).map_err(|e| {
+            let why = match e {
+                LedgerError::Io(why) => why,
+                _ => "it does not open".into(),
+            };
+            GateError::Io(format!("cannot export the {sub} ledger: {why}"))
+        })? {
             continue;
         }
         let to = out.join(sub);
@@ -1266,7 +1276,7 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     for d in &folders {
         std::fs::create_dir_all(d).map_err(|_| fail())?;
     }
-    for (from, to, name) in &files {
+    for (from, to, name) in &mut files {
         export_file(from, to, name).map_err(|_| fail())?;
     }
     Ok(())

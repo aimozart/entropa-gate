@@ -30,7 +30,7 @@ fn bad() -> LedgerError {
 
 /// The header of the ledger in `dir`: `None` when there is no header file; refused when it is not exactly the strict shape.
 pub fn read_header(dir: &Path) -> Result<Option<LedgerId>, LedgerError> {
-    let f = match std::fs::File::open(dir.join(HEADER_FILE)) {
+    let f = match entropa_core::key_read::open_regular(&dir.join(HEADER_FILE)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(LedgerError::Io("the ledger header cannot be read".into())),
