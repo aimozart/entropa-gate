@@ -44,6 +44,11 @@ Contributions are not open yet; see `CONTRIBUTING.md`. To report a security prob
 ## Credits
 Built with AI engineering co-authors **Mr. Spock**, **Mr. Scotty**, **Mr. Sulu** and **Uhura**, who wrote, checked and tested this code alongside the maintainer. Their work is credited in the commit trailers.
 
+## How we work
+Forecast first where possible, failing tests first, sealed sets run once, failures published: [https://entropa.space/method](https://entropa.space/method).
+
+Four more crates (`entropa-egress`, `entropa-witness`, `entropa-approvals`, `entropa-winsec`) are planned and not yet published.
+
 ## Licence
 **Apache-2.0** for the code and **CC-BY-4.0** for the documentation: a full giveaway. Use it, change it, sell it; keep the copyright notice; provided as is, no warranty, use at your own risk (Apache-2.0 sections 7 and 8). `entropa-core` and `entropa-node` were published earlier under MIT and stay MIT (`LICENSE-MIT`). The name "Entropa" is not licensed: forks must rename. Contributions (DCO sign-off, no CLA) open after the first full release; forks are welcome now (see `CONTRIBUTING.md`). The project is paid for by custom work: setup, architecture review, attack tests and training (https://entropa.space/contact).
 
