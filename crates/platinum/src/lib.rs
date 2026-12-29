@@ -23,7 +23,8 @@ pub mod lease_gcs;
 pub mod serve;
 mod witnesses;
 pub use witnesses::{
-    ask_witnesses, kept_statements, plan_sync, sync_witnesses, write_back, SyncPlan, WitnessReply,
+    ask_witnesses, kept_statements, plan_sync, read_statements, sync_witnesses, write_back,
+    Statements, SyncPlan, WitnessReply,
 };
 
 /// Result with a short, input-free error text.
@@ -691,6 +692,13 @@ pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
         let entry = entry.map_err(|_| "cannot take a snapshot".to_string())?;
         let name = entry.file_name();
         let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
+        // left out, it would look like a ledger without witnesses
+        if !is_file && name == witnesses::STATEMENTS_FILE {
+            return Err(format!(
+                "cannot take a snapshot: {} is not a plain file",
+                witnesses::STATEMENTS_FILE
+            ));
+        }
         if is_file && name != ".lock" {
             copy_private(&entry.path(), &to.join(&name))
                 .map_err(|_| "cannot take a snapshot".to_string())?;
@@ -701,9 +709,11 @@ pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
 
 /// The export bundle of the ledger `dir/sub` (already verified as `verified`), without the witness sync. It only reads:
 /// the ledger is opened read-only (no writer lock, so it works while a writer holds the store; a last line cut off by a
-/// crash is refused, not repaired) and the kept witness statements are read; nothing is written.
+/// crash is refused, not repaired) and the kept witness statements are read; nothing is written. A statements file that cannot be
+/// read is refused; the lines in it that are not statements are counted (`witnesses_skipped`).
 pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
     let pubkey = pubkey_hex.to_string();
+    let statements = read_statements(dir, sub)?;
     let store = if dir.join(sub).is_dir() {
         Some(FileStore::open_read_only(&dir.join(sub)).map_err(|e| format!("{e:?}"))?)
     } else {
@@ -752,7 +762,9 @@ pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -
     Ok(json!({
         "v": 1, "generated_at": now(), "algorithm": "ML-DSA-65", "synthetic": true,
         "pubkey": pubkey, "verified": verified,
-        "records": records, "checkpoints": checkpoints, "witnesses": kept_statements(dir, sub),
+        "records": records, "checkpoints": checkpoints, "witnesses": statements.shown,
+        "witnesses_older": statements.older, "witnesses_skipped": statements.skipped,
+        "witnesses_last_line_cut": statements.last_line_cut,
     }))
 }
 
