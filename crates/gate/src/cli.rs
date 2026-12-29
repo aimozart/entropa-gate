@@ -366,7 +366,22 @@ fn work_cmd(
             let Some(f) = need("--file") else {
                 return usage(err);
             };
-            work::set_directory_file(&dir, Path::new(&f)).map(|()| "stored".to_string())
+            work::set_directory_file(&dir, Path::new(&f)).map(|()| {
+                // "stored" must never be read as "revoked"
+                match work::revocations_ahead(&dir) {
+                    Ok((ahead, len)) => {
+                        for (id, at) in ahead {
+                            // the id of a human without a key is only text from the file
+                            let id = id.escape_debug();
+                            let _ = writeln!(err, "warning: key {id}: revoked_at {at} is a log index, not a time, and the approvals log holds {len} events: this key is STILL ACTIVE");
+                        }
+                    }
+                    Err(e) => {
+                        let _ = writeln!(err, "warning: the approvals log cannot be read ({e}): whether each revocation is in force is not known");
+                    }
+                }
+                "stored".to_string()
+            })
         }
         "record" => {
             let Some(tok) = need("--token") else {
@@ -412,7 +427,14 @@ fn work_cmd(
                     Ok(terms) => format!("recorded index={i}\n{terms}"),
                     Err(_) => format!("recorded index={i}"),
                 }),
-                Err(e) => return work_err(e, err),
+                Err(e) => {
+                    let unset = matches!(e, WorkError::Refused("not_configured"));
+                    let code = work_err(e, err);
+                    if let Some(why) = work::directory_problem(&dir).filter(|_| unset) {
+                        let _ = writeln!(err, "no approvals directory in force: {why}");
+                    }
+                    return code;
+                }
             }
         }
         "verify" => {
