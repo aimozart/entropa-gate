@@ -220,7 +220,7 @@ pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
             GateError::Invalid("not a revocation list signed by the configured issuer".into())
         })?;
     // one set at a time, so two racing sets end with the newer list in force whatever their order
-    let _held = revocations_lock(dir)?;
+    let _held = revocations_lock(dir, None)?;
     let seen = entropa_tokens::RevocationsSeen::default();
     let kept = read_newest(dir)?;
     let in_force = stamp_in_force(dir, &trust, &key_id);
@@ -289,8 +289,12 @@ fn newest_text<'a>(newest: impl Iterator<Item = (&'a str, u64)>) -> String {
     newest.map(|(k, t)| format!("{k} {t}\n")).collect()
 }
 
+/// How long a record waits for a set to end. A set holds the lock for a few small writes; past this it is stopped or stuck.
+const RECORD_WAITS_FOR_SET: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The lock every revocation-list set holds (an operating-system lock on `.revocations.lock`, released when the process ends).
-fn revocations_lock(dir: &Path) -> Res<std::fs::File> {
+/// Waits for it without limit, or for `at_most`.
+fn revocations_lock(dir: &Path, at_most: Option<std::time::Duration>) -> Res<std::fs::File> {
     let fail = || GateError::Io("cannot take the revocation lock".into());
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true).create(true).truncate(false);
@@ -300,8 +304,20 @@ fn revocations_lock(dir: &Path) -> Res<std::fs::File> {
         o.mode(0o600);
     }
     let f = o.open(dir.join(".revocations.lock")).map_err(|_| fail())?;
-    f.lock().map_err(|_| fail())?;
-    Ok(f)
+    let Some(at_most) = at_most else {
+        f.lock().map_err(|_| fail())?;
+        return Ok(f);
+    };
+    let start = std::time::Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < at_most => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(_) => return Err(fail()),
+        }
+    }
 }
 
 /// The stored newest times: `None` when the file does not exist (a node set up before they were kept); refused when it exists
@@ -344,13 +360,13 @@ fn read_newest(dir: &Path) -> Res<Option<Vec<(String, u64)>>> {
 
 /// The list in force and the kept newest times to compare it with. They are read under the lock of the sets, so a record beside a set
 /// is not refused by chance; a set cut off between its two files leaves the new time with the list before it, and then nothing is
-/// recorded until a list is set again. Where the lock cannot be taken (a folder nobody may write to) they are read without it: the
-/// times are read first and written first, so that can only refuse more. Refused: no list (`revocation_missing`); newest times that do
-/// not read, or that lack the key of the list in force, which every set writes (`revocation_invalid`). A node set up before the times
-/// were kept has no such file and compares nothing.
+/// recorded until a list is set again. Where the lock cannot be taken (a folder nobody may write to, or a set that still holds it
+/// after [`RECORD_WAITS_FOR_SET`]) they are read without it: the times are read first and written first, so that can only refuse more.
+/// Refused: no list (`revocation_missing`); newest times that do not read, or that lack the key of the list in force, which every set
+/// writes (`revocation_invalid`). A node set up before the times were kept has no such file and compares nothing.
 fn list_in_force(dir: &Path) -> Result<(Vec<u8>, RevocationsSeen), WorkError> {
     const BAD: WorkError = WorkError::Refused("revocation_invalid");
-    let _held = revocations_lock(dir).ok();
+    let _held = revocations_lock(dir, Some(RECORD_WAITS_FOR_SET)).ok();
     let kept = read_newest(dir);
     let list = read_trusted(dir, IN_FORCE_FILE).ok_or(WorkError::Refused("revocation_missing"))?;
     let seen = RevocationsSeen::default();
