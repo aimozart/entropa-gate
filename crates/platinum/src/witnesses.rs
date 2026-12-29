@@ -54,7 +54,8 @@ fn load_state(p: &Path) -> Res<BTreeMap<String, Kept>> {
         .ok_or_else(|| STATE_UNREADABLE.to_string())
 }
 
-fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
+/// The text of the state file.
+fn state_text(s: &BTreeMap<String, Kept>) -> String {
     let v: Value = s
         .iter()
         .map(|(k, (pk, n, root))| match root {
@@ -63,11 +64,15 @@ fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
         })
         .collect::<serde_json::Map<_, _>>()
         .into();
+    v.to_string()
+}
+
+fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
     // replaced whole (temporary name, synced, renamed, directory synced): a crash never leaves a cut state
     let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
         return Err("cannot save the witness state".to_string());
     };
-    entropa_ledger::durable::replace_durably(dir, name, v.to_string().as_bytes())
+    entropa_ledger::durable::replace_durably(dir, name, state_text(s).as_bytes())
         .map_err(|_| "cannot save the witness state".to_string())
 }
 
@@ -333,9 +338,33 @@ pub fn kept_statements(dir: &Path, sub: &str) -> Vec<Value> {
     v
 }
 
-/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
-#[cfg(fuzzing)]
+/// For the fuzz target and the test over its seeds: no other build has it. Whether the state in `p` is accepted; then it is written
+/// back as the node writes it and must read as the same again.
+#[cfg(any(test, fuzzing))]
 #[doc(hidden)]
-pub fn fuzz_load_state(p: &Path) {
-    let _ = load_state(p);
+#[allow(clippy::expect_used)]
+pub fn fuzz_load_state(p: &Path) -> bool {
+    let Ok(state) = load_state(p) else {
+        return false;
+    };
+    std::fs::write(p, state_text(&state)).expect("written");
+    assert_eq!(load_state(p), Ok(state));
+    true
+}
+
+#[cfg(test)]
+mod fuzz_seeds {
+    #[test]
+    fn every_seed_is_accepted() {
+        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/seeds/witness_state");
+        let p = std::env::temp_dir().join(format!("witness-state-seeds-{}", std::process::id()));
+        let mut n = 0;
+        for e in std::fs::read_dir(seeds).unwrap() {
+            let seed = e.unwrap().path();
+            std::fs::copy(&seed, &p).unwrap();
+            assert!(super::fuzz_load_state(&p), "{}", seed.display());
+            n += 1;
+        }
+        assert!(n >= 2, "only {n} seeds");
+    }
 }
