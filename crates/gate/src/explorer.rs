@@ -118,13 +118,23 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
             if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "svg") {
                 return io("the logo must be a png, jpg, gif or svg file");
             }
-            let meta = std::fs::metadata(path)
-                .map_err(|_| GateError::Io("cannot read the logo file".into()))?;
-            if !meta.is_file() || meta.len() > MAX_LOGO_BYTES {
-                return io("the logo must be a file of at most 100 KiB");
+            let refused = "the logo must be a file of at most 100 KiB";
+            // opened once, and the limit is on what is read from it, whatever its size says
+            let logo = entropa_core::key_read::open_regular(path).map_err(|e| {
+                GateError::Io(match e.kind() {
+                    std::io::ErrorKind::InvalidInput => refused.into(),
+                    _ => "cannot read the logo file".into(),
+                })
+            })?;
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(logo, MAX_LOGO_BYTES + 1),
+                &mut bytes,
+            )
+            .map_err(|_| GateError::Io("cannot read the logo file".into()))?;
+            if bytes.len() as u64 > MAX_LOGO_BYTES {
+                return io(refused);
             }
-            let bytes = std::fs::read(path)
-                .map_err(|_| GateError::Io("cannot read the logo file".into()))?;
             if ext == "svg" {
                 if let Err(what) = crate::svg_allow::check(&bytes) {
                     return io(&format!("the svg logo holds {what}. Only shapes, gradients and text are allowed in an svg logo: use a PNG, or a plain svg"));

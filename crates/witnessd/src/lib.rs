@@ -113,13 +113,15 @@ impl FileStateStore {
     /// Take the directory's exclusive lock (waiting for another process that holds it); released when the handle is
     /// dropped, on every path. A lock that cannot be taken refuses the write.
     fn dir_lock(&self) -> Result<std::fs::File, StoreError> {
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.dir.join(".lock"))
-            .map_err(|_| fail("cannot take the state lock"))?;
+        let at = self.dir.join(".lock");
+        let f = entropa_core::key_read::open_lock(&at, || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&at)
+        })
+        .map_err(|_| fail("cannot take the state lock"))?;
         f.lock().map_err(|_| fail("cannot take the state lock"))?;
         Ok(f)
     }
@@ -264,18 +266,21 @@ impl StateStore for FileStateStore {
         let p = self
             .dir
             .join(format!("{}.equivocation.log", file_id(log_id)));
-        let n = std::fs::read_to_string(&p)
-            .map(|t| t.lines().count())
-            .unwrap_or(0);
+        let failed = |_| fail("cannot record evidence");
+        // the lines are counted as bytes, and a log that cannot be read takes no more: either way the limit holds
+        let (n, new) = match entropa_core::key_read::read_regular(&p) {
+            Ok(b) => (b.split_inclusive(|b| *b == b'\n').count(), false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (0, true),
+            Err(e) => return Err(failed(e)),
+        };
         if n >= MAX_EVIDENCE_LINES {
             return Ok(()); // capped so a flood of bad proofs cannot grow the file without bound
         }
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&p)
-            .map_err(|_| fail("cannot record evidence"))?;
+        let mut o = std::fs::OpenOptions::new();
+        // made only when new: through a link that leads nowhere it would be made somewhere else
+        o.append(true).create_new(new);
+        let mut f = o.open(&p).map_err(failed)?;
         writeln!(f, "{}", evidence.replace(['\n', '\r'], " "))
             .map_err(|_| fail("cannot record evidence"))
     }

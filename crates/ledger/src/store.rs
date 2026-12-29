@@ -2,6 +2,7 @@
 
 use crate::LedgerError;
 use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
+use entropa_core::key_read::{open_lock, open_regular};
 use entropa_core::merkle::{leaf_hash, node_hash, Hash};
 use entropa_core::transparency_log::Checkpoint;
 use std::fs::{self, OpenOptions};
@@ -328,13 +329,15 @@ fn cut_tail(bytes: &[u8]) -> Option<(usize, &[u8])> {
 /// Take the writer lock on `dir/.lock`: refused at once if another handle holds it.
 fn take_writer_lock(dir: &Path) -> Result<fs::File, LedgerError> {
     // read and write access: Windows can lock only a handle opened for reading or writing; the file holds no data
-    let f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(dir.join(".lock"))
-        .map_err(io)?;
+    let at = dir.join(".lock");
+    let f = open_lock(&at, || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&at)
+    })
+    .map_err(io)?;
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(fs::TryLockError::WouldBlock) => Err(LedgerError::Io(
@@ -368,7 +371,8 @@ const NOT_TEXT: &str = "a ledger file is not text";
 fn file_text(path: &Path, read: &mut Option<u64>, wait: bool) -> Result<String, LoadError> {
     let failed = |e| LoadError::Fixed(io(e));
     let mut bytes = Vec::new();
-    match fs::File::open(path) {
+    // only a regular file: opening a named pipe that nobody writes to waits for ever
+    match open_regular(path) {
         Ok(mut f) => {
             f.read_to_end(&mut bytes).map_err(failed)?;
             if wait && !bytes.is_empty() && !bytes.ends_with(b"\n") {
@@ -573,6 +577,46 @@ impl FileStore {
         store.repair_cut_tails()?;
         store.load()?;
         Ok(store)
+    }
+
+    /// Whether there is a ledger at `dir` to open: `false` only when nothing at all has that name (a ledger not started yet). Anything
+    /// else there that is not a readable folder, or a folder in which one of the ledger's files is a link that leads nowhere or not
+    /// a regular file, is an error: it would read as an empty ledger, or be waited for.
+    pub fn is_there(dir: &Path) -> Result<bool, LedgerError> {
+        let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        match fs::symlink_metadata(dir) {
+            Err(e) if gone(&e) => return Ok(false),
+            Err(_) => return Err(LedgerError::Io("the store directory cannot be read".into())),
+            Ok(_) if !dir.is_dir() => {
+                return Err(LedgerError::Io(
+                    "the store directory is not a directory, or a link that leads nowhere".into(),
+                ))
+            }
+            Ok(_) => {}
+        }
+        for f in LEDGER_FILES.iter().chain([&crate::header::HEADER_FILE]) {
+            let p = dir.join(f);
+            match fs::metadata(&p) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => return Err(LedgerError::Io(format!("{f} is not a regular file"))),
+                Err(e) if gone(&e) && fs::symlink_metadata(&p).is_err_and(|e| gone(&e)) => {}
+                Err(_) => {
+                    return Err(LedgerError::Io(format!(
+                        "{f} cannot be read, or is a link that leads nowhere"
+                    )))
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// [`FileStore::open_read_only`] for a ledger that may not have been started: `None` only when nothing at all is at `dir`
+    /// (see [`FileStore::is_there`]).
+    pub fn open_if_there(dir: &Path) -> Result<Option<FileStore>, LedgerError> {
+        if !FileStore::is_there(dir)? {
+            return Ok(None);
+        }
+        FileStore::open_read_only(dir).map(Some)
     }
 
     /// Open an EXISTING store for reading only: no directory is created, no lock file is written or removed, and every write is refused. It works on read-only

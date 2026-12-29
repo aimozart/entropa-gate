@@ -17,7 +17,8 @@ use entropa_approvals::{
 use entropa_core::merkle::{leaf_hash, root as merkle_root};
 use entropa_core::transparency_log::{decode_record, TransparencyLog};
 use entropa_ledger::{
-    decode_event, work_fields, FileStore, Handle, Kind, LedgerStore, Severity, WorkCode, WorkMeta,
+    decode_event, work_fields, FileStore, Handle, Kind, LedgerError, LedgerStore, Severity,
+    WorkCode, WorkMeta,
 };
 use entropa_nodecore::{
     append_record_v2, append_v2_to, verify_ledger, NodeError, Receipt, StoreStage,
@@ -301,13 +302,14 @@ const RECORD_WAITS_FOR_SET: std::time::Duration = std::time::Duration::from_secs
 fn revocations_lock(dir: &Path, at_most: Option<std::time::Duration>) -> Res<std::fs::File> {
     let fail = || GateError::Io("cannot take the revocation lock".into());
     let mut o = std::fs::OpenOptions::new();
-    o.read(true).write(true).create(true).truncate(false);
+    o.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let f = o.open(dir.join(".revocations.lock")).map_err(|_| fail())?;
+    let at = dir.join(".revocations.lock");
+    let f = entropa_core::key_read::open_lock(&at, || o.open(&at)).map_err(|_| fail())?;
     let Some(at_most) = at_most else {
         f.lock().map_err(|_| fail())?;
         return Ok(f);
@@ -673,7 +675,12 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
             let mut b = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-            b.create(&d).map_err(|_| fail())?;
+            match b.create(&d) {
+                Ok(()) => {}
+                // made at the same moment by another record; checked below like one that was there before
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(fail()),
+            }
         }
         if !plain_dir(&d) || !owner_only_writable(dir, &d) {
             return Err(fail());
@@ -1132,7 +1139,8 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => None,
             Err(_) => return Err(WorkError::Io("cannot read the outbox".into())),
         };
-        let v = match text.as_deref().map(serde_json::from_str::<Value>) {
+        // strict, as the trust file: of a key given twice one value would be dropped before the event is signed
+        let v = match text.as_deref().map(entropa_witness::strict_json::from_str) {
             Some(Ok(v)) if well_formed(&v) => v,
             _ => {
                 let aside = dir.join("outbox/stuck");
@@ -1166,10 +1174,18 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
     Ok(n)
 }
 
+/// The largest `node.pub` read; the key it holds is under 4 KiB of text.
+const MAX_NODE_PUB: u64 = 64 * 1024;
+
 fn node_pub(dir: &Path) -> Res<String> {
-    match std::fs::read_to_string(dir.join("node.pub")) {
-        Ok(s) => Ok(s.trim().to_string()),
-        Err(_) => io("no node public key (node.pub)"),
+    // a regular file only: a named pipe there would be waited for
+    let text = entropa_core::key_read::open_regular(&dir.join("node.pub"))
+        .and_then(|f| read_capped(f, Some(MAX_NODE_PUB)))
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok());
+    match text {
+        Some(s) => Ok(s.trim().to_string()),
+        None => io("no node public key (node.pub)"),
     }
 }
 /// The fingerprint of the work ledger's log key, from `node.pub`: the first 16 hex digits of BLAKE3 over the public key (the
@@ -1200,8 +1216,8 @@ pub fn verify_work(dir: &Path) -> Res<String> {
             NodeError::Verify(m) => GateError::Verify(m),
             other => GateError::Io(other.to_string()),
         })?;
-    let root = match FileStore::open_read_only(&dir.join(WORK)) {
-        Ok(s) => {
+    let root = match open_work(dir)? {
+        Some(s) => {
             let undecodable = || GateError::Verify("undecodable".into());
             let mut seen = std::collections::BTreeSet::new();
             for i in 0..s.len() {
@@ -1217,9 +1233,15 @@ pub fn verify_work(dir: &Path) -> Res<String> {
             }
             ledger_root(&s, s.len()).unwrap_or_default()
         }
-        Err(_) => String::new(),
+        None => String::new(),
     };
     Ok(format!("{line} root={root}"))
+}
+
+/// The work ledger for reading: `None` only while there is none yet.
+fn open_work(dir: &Path) -> Res<Option<FileStore>> {
+    FileStore::open_if_there(&dir.join(WORK))
+        .map_err(|_| GateError::Verify("the ledger does not open".into()))
 }
 
 /// Verify the work ledger and check that its first `size` records still have the Merkle root `root_hex` (the ledger extends the one
@@ -1245,7 +1267,7 @@ pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
 /// The work records, in ledger order, after a full verification.
 pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
     verify_work(dir)?;
-    let Ok(store) = FileStore::open_read_only(&dir.join(WORK)) else {
+    let Some(store) = open_work(dir)? else {
         return Ok(vec![]);
     };
     let undecodable = || GateError::Verify("undecodable".into());
@@ -1260,16 +1282,19 @@ pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
     Ok(out)
 }
 
-/// Copy `from` to `dir/name`, keeping its permissions. The bytes are read first and the file is replaced whole, so a link
-/// at the name is not written through and a file copied onto itself keeps its content.
-fn export_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
-    let permissions = std::fs::metadata(from)?.permissions();
-    let bytes = std::fs::read(from)?;
+/// Copy the open file `from` to `dir/name`, keeping its permissions. The bytes are read first and the file is replaced whole, so a
+/// link at the name is not written through and a file copied onto itself keeps its content.
+fn export_file(from: &mut std::fs::File, dir: &Path, name: &str) -> std::io::Result<()> {
+    use std::io::Read;
+    let permissions = from.metadata()?.permissions();
+    let mut bytes = Vec::new();
+    from.read_to_end(&mut bytes)?;
     entropa_ledger::durable::replace_durably(dir, name, &bytes)?;
     std::fs::set_permissions(dir.join(name), permissions)
 }
 
-/// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
+/// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key. What is not there yet is left out;
+/// anything that is there but cannot be read is an error, found before anything is written: an export that left it out would verify.
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
     // before anything is written: a link where a directory goes would put the files somewhere else
@@ -1280,23 +1305,48 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
             )));
         }
     }
-    std::fs::create_dir_all(out).map_err(|_| fail())?;
-    for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
-        if dir.join(f).exists() {
-            export_file(&dir.join(f), out, f).map_err(|_| fail())?;
+    let mut files: Vec<(std::fs::File, PathBuf, &str)> = Vec::new();
+    let mut add = |from: PathBuf, to: &Path, name: &'static str| -> Res<()> {
+        match std::fs::symlink_metadata(&from) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            _ => {}
         }
+        // a link to a file elsewhere is followed; only a regular file is opened, and what is copied is this open file
+        let open = entropa_core::key_read::open_regular(&from).map_err(|_| {
+            GateError::Io(format!(
+                "cannot export: {name} cannot be read, or is not a regular file"
+            ))
+        })?;
+        files.push((open, to.to_path_buf(), name));
+        Ok(())
+    };
+    for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
+        add(dir.join(f), out, f)?;
     }
+    let mut folders = Vec::new();
     for sub in [WORK, APPROVALS] {
         let from = dir.join(sub);
-        if !from.is_dir() {
+        if !FileStore::is_there(&from).map_err(|e| {
+            let why = match e {
+                LedgerError::Io(why) => why,
+                _ => "it does not open".into(),
+            };
+            GateError::Io(format!("cannot export the {sub} ledger: {why}"))
+        })? {
             continue;
         }
-        std::fs::create_dir_all(out.join(sub)).map_err(|_| fail())?;
+        let to = out.join(sub);
         for f in ["records.log", "checkpoints.log", "witnesses.log"] {
-            if from.join(f).exists() {
-                export_file(&from.join(f), &out.join(sub), f).map_err(|_| fail())?;
-            }
+            add(from.join(f), &to, f)?;
         }
+        folders.push(to);
+    }
+    std::fs::create_dir_all(out).map_err(|_| fail())?;
+    for d in &folders {
+        std::fs::create_dir_all(d).map_err(|_| fail())?;
+    }
+    for (from, to, name) in &mut files {
+        export_file(from, to, name).map_err(|_| fail())?;
     }
     Ok(())
 }
@@ -1515,16 +1565,15 @@ fn parse_directory(text: &str) -> Result<Directory, &'static str> {
 /// The approvals ledger as an in-memory log (records as stored), after its checkpoints are checked under the node key.
 fn approvals_log(dir: &Path) -> Res<TransparencyLog> {
     let mut log = TransparencyLog::new();
-    let sub = dir.join(APPROVALS);
-    if !sub.is_dir() {
-        return Ok(log);
-    }
-    let pubkey = node_pub(dir)?;
-    let store = FileStore::open_read_only(&sub).map_err(|_| {
+    let Some(store) = FileStore::open_if_there(&dir.join(APPROVALS)).map_err(|_| {
         GateError::Verify(
             "the approvals ledger does not match its checkpoints or is malformed".into(),
         )
-    })?;
+    })?
+    else {
+        return Ok(log);
+    };
+    let pubkey = node_pub(dir)?;
     for cp in store.any_checkpoints() {
         let ok = match &cp {
             entropa_core::anchor::AnyCheckpoint::V1(c) => c.verify_signature(&pubkey),
@@ -1811,6 +1860,33 @@ mod outbox_hook_tests {
         queue(t.path(), &serde_json::json!({"x": 2})).unwrap();
         assert_eq!(ran.get(), 1);
     }
+
+    #[test]
+    fn ob0_events_queued_at_the_same_time_in_a_node_without_an_outbox_are_all_kept() {
+        let mut lost = 0;
+        for _ in 0..200 {
+            let t = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(4);
+            let kept = std::thread::scope(|s| {
+                let all: Vec<_> = (0..4)
+                    .map(|i| {
+                        let (start, dir) = (&start, t.path());
+                        s.spawn(move || {
+                            start.wait();
+                            queue(dir, &serde_json::json!({ "x": i })).is_ok()
+                        })
+                    })
+                    .collect();
+                all.into_iter()
+                    .map(|h| h.join().unwrap())
+                    .filter(|ok| *ok)
+                    .count()
+            });
+            assert_eq!(pending_files(t.path()).len(), kept);
+            lost += 4 - kept;
+        }
+        assert_eq!(lost, 0, "events not kept, of 800");
+    }
 }
 
 /// An outbox entry another command can replay is never one still being written: a replay that runs while an entry is
@@ -1903,7 +1979,7 @@ pub fn fuzz_state_files(dir: &Path, data: &[u8]) -> Vec<&'static str> {
         accepted.push("request");
         assert_eq!(work_from_json(&work_json(&meta)), Some(meta));
     }
-    if let Ok(v) = serde_json::from_str::<Value>(t) {
+    if let Ok(v) = entropa_witness::strict_json::from_str(t) {
         if well_formed(&v) {
             accepted.push("outbox");
             let meta = work_from_json(&v["work"]).expect("well formed");

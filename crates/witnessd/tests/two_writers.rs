@@ -113,3 +113,111 @@ fn tw2_a_store_that_cannot_take_the_lock_file_refuses_the_write() {
         "the state was written without the lock"
     );
 }
+
+// Unix only: makes symbolic links and named pipes
+#[cfg(unix)]
+#[test]
+fn tw3_a_link_or_a_pipe_in_place_of_the_lock_file_is_refused_and_no_file_is_made_elsewhere() {
+    for what in ["link", "pipe"] {
+        let dir = tmp("tw3");
+        let (at, outside) = (dir.join(".lock"), tmp("tw3-other").join("outside"));
+        if what == "link" {
+            std::os::unix::fs::symlink(&outside, &at).unwrap();
+        } else {
+            let made = std::process::Command::new("mkfifo").arg(&at).status();
+            assert!(made.unwrap().success());
+        }
+        let r = FileStateStore::open(&dir)
+            .unwrap()
+            .compare_and_swap(LOG, None, &state(2, 0xaa));
+        assert_eq!(
+            (r.is_err(), outside.exists()),
+            (true, false),
+            "{what}: (refused, file made elsewhere)"
+        );
+    }
+}
+
+#[test]
+fn tw4_many_first_writes_at_once_to_a_directory_without_the_lock_file_are_all_taken() {
+    let mut wrong = Vec::new();
+    for _ in 0..50 {
+        let dir = tmp("tw4");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        let store = FileStateStore::open(&dir).unwrap();
+                        start.wait();
+                        store.record_equivocation(LOG, "{}")
+                    })
+                })
+                .collect();
+            wrong.extend(all.into_iter().filter_map(|h| h.join().unwrap().err()));
+        });
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "log"))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(kept).unwrap().lines().count(), 8);
+    }
+    assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
+}
+
+// Unix only: makes a symbolic link
+#[cfg(unix)]
+#[test]
+fn tw5_the_limit_of_the_evidence_log_holds_when_the_log_is_not_text_or_cannot_be_read() {
+    let mut wrong = Vec::new();
+    let log_of = |dir: &PathBuf| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "log"))
+            .unwrap()
+    };
+    let write = |dir: &PathBuf| {
+        FileStateStore::open(dir)
+            .unwrap()
+            .record_equivocation(LOG, "{}")
+    };
+    // not text: the lines still count
+    let dir = tmp("tw5");
+    write(&dir).unwrap();
+    let log = log_of(&dir);
+    std::fs::write(&log, b"\xff\n").unwrap();
+    for _ in 0..150 {
+        let _ = write(&dir);
+    }
+    let bytes = std::fs::read(&log).unwrap();
+    let lines = bytes.iter().filter(|b| **b == b'\n').count();
+    if lines != 100 {
+        wrong.push(format!("not text: {lines} lines"));
+    }
+    // it can be written but not read: nothing is added
+    let dir = tmp("tw5");
+    write(&dir).unwrap();
+    let log = log_of(&dir);
+    std::fs::set_permissions(&log, std::os::unix::fs::PermissionsExt::from_mode(0o200)).unwrap();
+    let r = write(&dir);
+    if r.is_ok() || std::fs::metadata(&log).unwrap().len() != 3 {
+        wrong.push(format!("not readable: {r:?}"));
+    }
+    // a link to nothing: no file is made at its other end
+    let dir = tmp("tw5");
+    write(&dir).unwrap();
+    let log = log_of(&dir);
+    let outside = tmp("tw5-other").join("outside");
+    std::fs::rename(&log, dir.join("before")).unwrap();
+    std::os::unix::fs::symlink(&outside, &log).unwrap();
+    let r = write(&dir);
+    if r.is_ok() || outside.exists() {
+        wrong.push(format!(
+            "a link to nothing: {r:?}, made {}",
+            outside.exists()
+        ));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

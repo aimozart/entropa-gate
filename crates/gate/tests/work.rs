@@ -1648,3 +1648,292 @@ fn an_outbox_entry_with_a_known_field_of_the_wrong_kind_goes_to_stuck_and_never_
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Each way a ledger's folder can be there without being readable as one (see `damage`).
+#[cfg(unix)]
+const DAMAGES: [&str; 4] = [
+    "a link to nothing",
+    "a plain file",
+    "its files are links to nothing",
+    "a folder that cannot be entered",
+];
+/// Damage the good ledger at `at` in that way.
+#[cfg(unix)]
+fn damage(what: &str, at: &Path) {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    match what {
+        "a link to nothing" => {
+            std::fs::rename(at, at.with_extension("away")).unwrap();
+            symlink("nowhere", at).unwrap();
+        }
+        "a plain file" => {
+            std::fs::rename(at, at.with_extension("away")).unwrap();
+            std::fs::write(at, "").unwrap();
+        }
+        "its files are links to nothing" => {
+            for f in ["records.log", "checkpoints.log"] {
+                std::fs::remove_file(at.join(f)).unwrap();
+                symlink("nowhere", at.join(f)).unwrap();
+            }
+        }
+        _ => std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o000)).unwrap(),
+    }
+}
+#[cfg(unix)]
+const DECISION: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"a","run_id":"r1","provider":"vertex","model_id":"m-1","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t48_a_ledger_that_is_there_but_does_not_open_is_never_read_as_an_empty_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut wrong = Vec::new();
+    for what in DAMAGES {
+        let n = node();
+        let a = appr_dir(&n, None, true);
+        entropa_gate::node::record(&n.dir, DECISION).unwrap();
+        record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+        ask(&n, &a, ActionClass::Publish, NOW);
+        for sub in ["ledger", "work", "approvals"] {
+            damage(what, &n.dir.join(sub));
+        }
+        let mut must_fail = |who: &str, got: Result<String, String>| {
+            if let Ok(v) = got {
+                wrong.push(format!("{what}, {who}: {v}"));
+            }
+        };
+        let d = &n.dir;
+        let text = |e: entropa_gate::GateError| e.to_string();
+        must_fail("verify", entropa_gate::node::verify(d).map_err(text));
+        must_fail(
+            "status",
+            entropa_gate::node::status(d)
+                .map(|s| format!("{} records", s.records))
+                .map_err(text),
+        );
+        must_fail("work verify", verify_work(d).map_err(text));
+        must_fail(
+            "work read",
+            read_work(d)
+                .map(|r| format!("{} events", r.len()))
+                .map_err(text),
+        );
+        must_fail(
+            "approvals read",
+            read_approvals(d)
+                .map(|r| format!("{} events", r.len()))
+                .map_err(text),
+        );
+        must_fail(
+            "approvals state",
+            approvals_state(d, NOW + 1)
+                .map(|_| "a state".into())
+                .map_err(text),
+        );
+        let out = n._t.path().join("out");
+        must_fail(
+            "work export",
+            export_work(d, &out)
+                .map(|()| "exported".into())
+                .map_err(text),
+        );
+        if out.exists() {
+            wrong.push(format!("{what}, work export: something was written"));
+        }
+        // the folders can be removed again
+        for sub in ["ledger", "work", "approvals"] {
+            let _ = std::fs::set_permissions(d.join(sub), std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t49_no_approval_is_recorded_beside_an_approvals_ledger_that_does_not_open() {
+    use std::os::unix::fs::PermissionsExt;
+    for what in DAMAGES {
+        let n = node();
+        let a = appr_dir(&n, None, true);
+        ask(&n, &a, ActionClass::Publish, NOW);
+        let at = n.dir.join("approvals");
+        damage(what, &at);
+        let e = ApprovalEvent::request_for_node(
+            &node_id_of(&n),
+            &a.bob_id,
+            NOW + 1,
+            ActionClass::Publish,
+            H2,
+            "work",
+            3600,
+        );
+        let r = record_approval(&n.dir, &signed(&a.bob, &e), NOW + 1);
+        assert!(matches!(r, Err(WorkError::Io(_))), "{what}: {r:?}");
+        assert!(!n.dir.join("nowhere").exists(), "{what}: a new ledger");
+        if at.is_dir() {
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t50_no_ledger_yet_reads_as_empty_and_a_link_to_a_ledger_folder_as_that_ledger() {
+    let n = node();
+    assert_eq!(
+        entropa_gate::node::verify(&n.dir).unwrap(),
+        "OK records=0 checkpoints=0"
+    );
+    assert_eq!(entropa_gate::node::status(&n.dir).unwrap().records, 0);
+    assert_eq!(records(&n), "OK records=0 checkpoints=0 root=");
+    assert_eq!(read_work(&n.dir).unwrap().len(), 0);
+    assert_eq!(read_approvals(&n.dir).unwrap().len(), 0);
+    let out = n._t.path().join("out");
+    export_work(&n.dir, &out).unwrap();
+    assert!(!out.join("work").exists() && !out.join("approvals").exists());
+    // the folder may be a link to a folder elsewhere
+    record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+    let whole = records(&n);
+    let elsewhere = n._t.path().join("elsewhere");
+    std::fs::rename(n.dir.join("work"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, n.dir.join("work")).unwrap();
+    assert_eq!(records(&n), whole);
+    let out = n._t.path().join("out2");
+    export_work(&n.dir, &out).unwrap();
+    assert_eq!(verify_work(&out).unwrap(), whole);
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t51_a_work_export_refuses_a_pipe_or_a_folder_where_a_file_goes_before_it_writes_anything() {
+    let mut wrong = Vec::new();
+    let public = ["node.pub", "work-trust.json", "approvals-directory.json"];
+    let of_a_ledger = ["records.log", "checkpoints.log", "witnesses.log"];
+    let mut sources: Vec<(&str, &str)> = public.iter().map(|f| ("", *f)).collect();
+    for sub in ["work", "approvals"] {
+        sources.extend(of_a_ledger.iter().map(|f| (sub, *f)));
+    }
+    for (sub, name) in sources {
+        for what in ["a pipe", "a folder"] {
+            let n = node();
+            let a = appr_dir(&n, None, true);
+            record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+            ask(&n, &a, ActionClass::Publish, NOW);
+            let at = n.dir.join(sub).join(name);
+            if at.exists() {
+                std::fs::remove_file(&at).unwrap();
+            }
+            if what == "a pipe" {
+                let made = std::process::Command::new("mkfifo").arg(&at).status();
+                assert!(made.unwrap().success());
+            } else {
+                std::fs::create_dir(&at).unwrap();
+            }
+            let (dir, out) = (n.dir.clone(), n._t.path().join("out"));
+            let to = out.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // a thread that waits on the pipe for ever ends with the test process
+            std::thread::spawn(move || tx.send(export_work(&dir, &to).map_err(|e| e.to_string())));
+            let case = format!("{what} at {sub}/{name}");
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Err(_) => wrong.push(format!("{case}: still waiting after 5 s")),
+                Ok(Ok(())) => wrong.push(format!("{case}: exported")),
+                Ok(Err(e)) if !e.contains(name) || !e.contains(sub) => {
+                    wrong.push(format!("{case}: not named: {e}"));
+                }
+                Ok(Err(_)) => {}
+            }
+            if out.exists() {
+                wrong.push(format!("{case}: something was written"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t52_an_outbox_entry_with_a_key_given_twice_is_set_aside_and_never_recorded() {
+    let mut wrong = Vec::new();
+    let id = format!("{:032x}", 2);
+    let work = |more: &str| {
+        format!(
+            r#""work":{{"event":"finding","subject":"bob","token_id":"{id}","id":"f-1","severity":"low","counts":[]{more}}}"#
+        )
+    };
+    let entry = |head: &str, work: &str| format!(r#"{{"handle":"builder-agent",{head},{work}}}"#);
+    let ts = format!(r#""ts":{NOW}"#);
+    let cases = [
+        ("control", entry(&ts, &work("")), Ok(1)),
+        ("id", entry(&ts, &work(r#","id":"f-2""#)), Ok(0)),
+        (
+            "severity",
+            entry(&ts, &work(r#","severity":"high""#)),
+            Ok(0),
+        ),
+        ("ts", entry(&format!("{ts},{ts}"), &work("")), Ok(0)),
+        (
+            "work",
+            entry(&ts, &format!("{},{}", work(""), work(""))),
+            Ok(0),
+        ),
+    ];
+    for (what, text, want) in cases {
+        let n = node();
+        let out = n.dir.join("outbox");
+        std::fs::create_dir(&out).unwrap();
+        // Unix only: the outbox must be the owner's alone
+        std::fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        std::fs::create_dir(out.join("done")).unwrap();
+        std::fs::set_permissions(
+            out.join("done"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        std::fs::write(out.join("00000001.json"), &text).unwrap();
+        let taken = replay_outbox(&n.dir, NOW);
+        let kept = std::fs::read_to_string(out.join("stuck/00000001.json")).ok();
+        let set_aside = kept.as_deref() == Some(text.as_str());
+        if taken != want || set_aside != (want == Ok(0)) {
+            wrong.push(format!("{what}: {taken:?}, set aside {set_aside}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t53_a_pipe_in_place_of_the_node_public_key_is_an_error_and_never_waited_for() {
+    let n = node();
+    let a = appr_dir(&n, None, true);
+    record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+    ask(&n, &a, ActionClass::Publish, NOW);
+    let at = n.dir.join("node.pub");
+    std::fs::remove_file(&at).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&at).status();
+    assert!(made.unwrap().success());
+    type Call = (&'static str, fn(&Path) -> bool);
+    let calls: [Call; 3] = [
+        ("work verify", |d| verify_work(d).is_err()),
+        ("work read", |d| read_work(d).is_err()),
+        ("approvals read", |d| read_approvals(d).is_err()),
+    ];
+    let mut wrong = Vec::new();
+    for (what, refused) in calls {
+        let (dir, (tx, rx)) = (n.dir.clone(), std::sync::mpsc::channel());
+        // a thread that waits on the pipe for ever ends with the test process
+        std::thread::spawn(move || tx.send(refused(&dir)));
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(true) => {}
+            Ok(false) => wrong.push(format!("{what}: accepted")),
+            Err(_) => wrong.push(format!("{what}: still waiting after 5 s")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

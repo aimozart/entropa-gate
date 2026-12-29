@@ -33,6 +33,29 @@ pub fn open_regular(path: &Path) -> std::io::Result<File> {
     Ok(f)
 }
 
+/// Open the lock file at `path` for reading and writing, or make it with `create`, which must use `create_new`: a link that leads
+/// nowhere is then an error, and no file is made at its other end. Only a regular file is opened (a link to one is followed).
+pub fn open_lock(
+    path: &Path,
+    create: impl FnOnce() -> std::io::Result<File>,
+) -> std::io::Result<File> {
+    use std::io::ErrorKind::{AlreadyExists, InvalidInput, NotFound};
+    let existing = || {
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(std::io::Error::new(InvalidInput, "not a regular file"));
+        }
+        File::options().read(true).write(true).open(path)
+    };
+    match existing() {
+        Err(e) if e.kind() == NotFound => match create() {
+            // made at the same moment by another process, or a link that leads nowhere (not found again)
+            Err(e) if e.kind() == AlreadyExists => existing(),
+            made => made,
+        },
+        opened => opened,
+    }
+}
+
 /// All of the regular file at `path`, opened by [`open_regular`].
 pub fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut b = Vec::new();

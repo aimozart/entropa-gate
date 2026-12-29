@@ -128,3 +128,59 @@ fn ac4_a_good_ledger_left_by_an_earlier_writer_still_takes_appends() {
     assert_eq!(w.append_event(&fields(4, &key_id("ac4"))), Ok(4));
     entropa_platinum::verify_evidence_with(&d, &seed_probe("ac4").pubkey_hex()).unwrap();
 }
+
+// Unix only: makes symbolic links and named pipes
+#[cfg(unix)]
+#[test]
+fn ac5_a_link_or_a_pipe_in_place_of_a_lock_file_is_refused_and_no_file_is_made_elsewhere() {
+    let mut wrong = Vec::new();
+    for lock in [".append.lock", ".lock"] {
+        for what in ["link", "pipe"] {
+            let d = dir("ac5");
+            let (at, outside) = (d.join("evidence-ledger").join(lock), d.join("outside"));
+            if what == "link" {
+                std::os::unix::fs::symlink(&outside, &at).unwrap();
+            } else {
+                let made = std::process::Command::new("mkfifo").arg(&at).status();
+                assert!(made.unwrap().success());
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            // a thread that waits on the pipe for ever ends with the test process
+            std::thread::spawn(move || {
+                tx.send(writer(&d, "ac5").append_event(&fields(0, &key_id("ac5"))))
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Err(_) => wrong.push(format!("{what} at {lock}: still waiting after 5 s")),
+                Ok(Ok(_)) => wrong.push(format!("{what} at {lock}: appended")),
+                Ok(Err(_)) => {}
+            }
+            if outside.exists() {
+                wrong.push(format!("{what} at {lock}: a file made elsewhere"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn ac6_many_first_appends_at_once_to_a_ledger_without_lock_files_are_all_taken() {
+    let mut wrong = Vec::new();
+    for _ in 0..30 {
+        let d = dir("ac6");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|i| {
+                    let (d, start) = (&d, &start);
+                    s.spawn(move || {
+                        let (w, f) = (writer(d, "ac6"), fields(i, &key_id("ac6")));
+                        start.wait();
+                        w.append_event(&f)
+                    })
+                })
+                .collect();
+            wrong.extend(all.into_iter().filter_map(|h| h.join().unwrap().err()));
+        });
+    }
+    assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
+}
