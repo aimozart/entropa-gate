@@ -1373,6 +1373,7 @@ dependencies = [
  "entropa-platinum",
  "entropa-witness",
  "hex",
+ "proptest",
  "serde_json",
 ]
 
