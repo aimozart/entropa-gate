@@ -527,3 +527,62 @@ fn q2_the_command_line_tool_prints_ok_refuses_with_exit_1_and_checks_its_argumen
     assert!(String::from_utf8_lossy(&o.stderr).contains("refused"));
     assert!(files(&bad).is_empty());
 }
+
+#[test]
+fn q3_a_page_size_that_is_not_a_whole_number_from_1_up_is_refused_with_the_reason() {
+    let (d, pk) = mock("q3", 3);
+    let bin = env!("CARGO_BIN_EXE_entropa-mockview");
+    for bad in ["0", "ten", "-5", "1.5", "", "99999999999999999999999"] {
+        let out = scratch("q3-out");
+        let o = std::process::Command::new(bin)
+            .args([d.to_str().unwrap(), &pk, out.to_str().unwrap(), bad])
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2), "{bad:?}");
+        let why = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(
+            why.contains("PAGE_SIZE") && why.contains("from 1 up"),
+            "{bad:?}: {why}"
+        );
+        assert!(files(&out).is_empty(), "{bad:?}");
+    }
+}
+
+// Unix only: makes symbolic links
+#[cfg(unix)]
+#[test]
+fn q4_nothing_is_written_through_a_link_in_the_output_directory() {
+    use std::os::unix::fs::symlink;
+    let (d, pk) = mock("q4", 3);
+    // a link where the data directory goes: refused before anything is written
+    let (out, elsewhere) = (scratch("q4-out"), scratch("q4-elsewhere"));
+    symlink(&elsewhere, out.join("data")).unwrap();
+    let r = generate(&d, &pk, &out, &Config::default());
+    assert!(files(&elsewhere).is_empty(), "written through the link");
+    assert!(r.is_err());
+    assert_eq!(
+        std::fs::read_dir(&out).unwrap().count(),
+        1,
+        "wrote before refusing"
+    );
+    // a link where a file goes: replaced, and the file it names keeps its bytes
+    let (out, keep) = (scratch("q4-out2"), scratch("q4-keep").join("keep"));
+    generate(&d, &pk, &out, &Config::default()).unwrap();
+    let names: Vec<String> = files(&out).into_iter().map(|(n, _)| n).collect();
+    assert!(names.len() > 3, "{names:?}");
+    std::fs::write(&keep, b"mine").unwrap();
+    for n in &names {
+        std::fs::rename(out.join(n), scratch("q4-aside").join(n.replace('/', "_"))).unwrap();
+        symlink(&keep, out.join(n)).unwrap();
+    }
+    generate(&d, &pk, &out, &Config::default()).unwrap();
+    assert_eq!(
+        std::fs::read(&keep).unwrap(),
+        b"mine",
+        "written through a link"
+    );
+    for n in &names {
+        let m = std::fs::symlink_metadata(out.join(n)).unwrap();
+        assert!(m.is_file(), "{n} is still a link");
+    }
+}
