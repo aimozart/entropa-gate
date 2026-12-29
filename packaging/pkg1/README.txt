@@ -13,12 +13,22 @@ Install (as an ordinary user, no root):
   Hostile download? Check it yourself first: minisign -V -P RW... -m SHA256SUMS && sha256sum -c SHA256SUMS
 
 Use:  entropa-gate init --dir ~/entropa-node     creates your signing key (platinum.key, mode 0600) and the ledger
-      entropa-gate record --dir DIR < request.json   |   entropa-gate verify --dir DIR   |   entropa-gate status --dir DIR
+      entropa-gate record --dir ~/entropa-node < request.json
+      entropa-gate verify --dir ~/entropa-node   |   entropa-gate status --dir ~/entropa-node
+      request.json holds one decision, for example (made-up values):
+        {"label":"nl_query","decision":"allow","reason":"guard_passed","input":"How many orders shipped last week?",
+         "output":"SELECT COUNT(*) FROM orders","run_id":"run-1","provider":"vertex","model_id":"example-model",
+         "input_tokens":120,"output_tokens":40,"cost_micro_usd":90}
+      The ledger keeps one hash of input, output and run_id, not the texts. label, reason and provider take only words of fixed lists.
+      Note the key_id that status prints somewhere the node cannot write.
 Upgrade: unpack the newer package, then: sh ./upgrade.sh --minisign-pubkey RW...   (same options and checks as install.sh; an
          older package is refused unless you add --allow-downgrade)
 Go back:  sh ~/.local/share/entropa-gate/rollback.sh   (puts back the one version replaced by the last upgrade)
           Neither touches your keys or ledgers. An older version may not read what a newer one wrote: check with
           entropa-gate verify after going back.
+Back up: stop writing first. The node directory holds your private key, and so does every copy of it: keep a copy as you keep the key.
+         The backup script is in the source repository, not in this package: scripts/node-backup.sh (steps in docs/RUNBOOK-KEYS.md).
+         Restoring puts the node into a subfolder named node of the directory you name.
 Remove: sh ~/.local/share/entropa-gate/uninstall.sh   (the INSTALLED copy, in the share directory of your prefix, not the one in the tarball folder;
         it removes only what was installed; your keys and ledgers stay)
 
