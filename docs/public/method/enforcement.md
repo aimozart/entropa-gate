@@ -16,7 +16,7 @@ flowchart LR
 |---|---|---|---|
 | Who may do what, for how long, within what budget | signed capability tokens | Tested against named attack cases; delegated block tokens are refused. | [evidence: crates/tokens/tests/battery.rs, crates/tokens/tests/c_no_delegation.rs] |
 | Actions allowed by policy | a policy engine | Default is to deny. | [evidence: crates/tiers/tests/cedar.rs] |
-| A human decides before a sensitive action | signed approvals, replayed from the log | Binds one node; an approval cannot be the requester's own. | [evidence: crates/approvals/tests/flow.rs, crates/gate/tests/approval_node.rs] |
+| An approval before a sensitive action, meant to be a person's | signed approvals, replayed from the log; an approvals directory says who may approve each class and lists each as a human, an AI or a service | The code does not itself tell a human from an AI or a service: whoever the directory allows can approve, whatever role it lists. On the client the directory is a file in the node directory and is not signed. Binds one node; an approval cannot be the requester's own. | [evidence: crates/approvals/src/replay.rs, crates/gate/src/work.rs, crates/approvals/tests/flow.rs, crates/gate/tests/approval_node.rs] |
 | What may leave toward a model | a deterministic scanner | A heuristic: it missed cases in the published rounds. | [evidence: crates/egress/tests/decide.rs, docs/public/RESULTS.md] |
 | Unsafe code, unpinned CI actions and process files stay out | guard scripts run by CI | Checks of the repository, not of a running system. | [evidence: scripts/check.sh, scripts/tests/no-unsafe-outside-winsec.sh, scripts/tests/actions-pinned.sh, .github/workflows/no-process-files.yml] |
 

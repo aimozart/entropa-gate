@@ -81,10 +81,23 @@ fn cc1_a_connection_beyond_the_cap_is_closed_and_a_freed_slot_is_served() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    // two idle connections hold both slots (they send nothing; the header timeout is long)
-    let a = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let _b = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // two idle connections hold both slots (they send nothing; the header timeout is long). A health check's connection may
+    // still hold its slot for a moment, and then one of these is refused: the pair is taken again until both stay open
+    let t = Instant::now();
+    let (a, _b) = loop {
+        let mut a = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut b = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let open = Duration::from_millis(300);
+        if !closed_within(&mut a, open) && !closed_within(&mut b, open) {
+            break (a, b);
+        }
+        if t.elapsed() > Duration::from_secs(10) {
+            panic!("setup: two idle connections never both stayed open");
+        }
+        // the pair is let go and given time to free its slot before the next try
+        drop((a, b));
+        std::thread::sleep(Duration::from_millis(300));
+    };
     let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
     assert!(
         closed_within(&mut c, Duration::from_secs(2)),

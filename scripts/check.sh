@@ -17,6 +17,7 @@ source "$(dirname "$0")/lib-docker.sh"
 if want lint; then
 scripts/check-site-links.sh
 scripts/tests/windows-names.sh
+scripts/tests/one-serve-layer.sh
 scripts/tests/pkg1-atomic.sh
 scripts/tests/gitattributes-lf.sh
 scripts/tests/cfg-unix.sh
@@ -24,6 +25,7 @@ scripts/tests/no-urandom-keys.sh
 scripts/tests/cfg-unix-tests.sh
 scripts/tests/ci-browser-verifier.sh
 scripts/tests/actions-pinned.sh
+scripts/tests/node-backup-rule.sh
 scripts/tests/approval-vectors.sh
 scripts/tests/served-pages-safe.sh
 scripts/tests/no-urandom.sh

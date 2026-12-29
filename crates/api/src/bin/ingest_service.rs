@@ -18,5 +18,11 @@ async fn main() {
         .await
         .expect("bind :8080");
     println!("📥 Ingest tier live at http://localhost:8080 — stateless, elastic, auth required");
-    axum::serve(listener, router(state)).await.expect("serve");
+    entropa_http_limits::serve(
+        listener,
+        router(state),
+        entropa_http_limits::Limits::api_from_env(),
+    )
+    .await
+    .expect("serve");
 }

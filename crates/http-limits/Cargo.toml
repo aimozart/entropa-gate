@@ -1,0 +1,24 @@
+[package]
+name = "entropa-http-limits"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license = "Apache-2.0"
+publish = false
+description = "The connection limits shared by the Entropa HTTP services."
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["net", "sync", "time", "rt", "io-util"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "service", "http1"] }
+http-body-util = "0.1"
+
+[dev-dependencies]
+entropa-api = { path = "../api" }
+entropa-core = { path = "../core" }
+entropa-witnessd = { path = "../witnessd" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true
