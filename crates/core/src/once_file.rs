@@ -1,5 +1,6 @@
 //! The report of a run that may happen only once: its file is made before the first case, so that a run with nowhere to report to
 //! never starts, and until the run ends it holds a text that nobody can take for a report.
+//! For this project's own programs only: not part of the crate's stable interface, it may change or go in any version.
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
