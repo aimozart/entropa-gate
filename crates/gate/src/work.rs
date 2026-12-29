@@ -1085,7 +1085,8 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => None,
             Err(_) => return Err(WorkError::Io("cannot read the outbox".into())),
         };
-        let v = match text.as_deref().map(serde_json::from_str::<Value>) {
+        // strict, as the trust file: of a key given twice one value would be dropped before the event is signed
+        let v = match text.as_deref().map(entropa_witness::strict_json::from_str) {
             Some(Ok(v)) if well_formed(&v) => v,
             _ => {
                 let aside = dir.join("outbox/stuck");
@@ -1119,10 +1120,18 @@ pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
     Ok(n)
 }
 
+/// The largest `node.pub` read; the key it holds is under 4 KiB of text.
+const MAX_NODE_PUB: u64 = 64 * 1024;
+
 fn node_pub(dir: &Path) -> Res<String> {
-    match std::fs::read_to_string(dir.join("node.pub")) {
-        Ok(s) => Ok(s.trim().to_string()),
-        Err(_) => io("no node public key (node.pub)"),
+    // a regular file only: a named pipe there would be waited for
+    let text = entropa_core::key_read::open_regular(&dir.join("node.pub"))
+        .and_then(|f| read_capped(f, Some(MAX_NODE_PUB)))
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok());
+    match text {
+        Some(s) => Ok(s.trim().to_string()),
+        None => io("no node public key (node.pub)"),
     }
 }
 /// The fingerprint of the work ledger's log key, from `node.pub`: the first 16 hex digits of BLAKE3 over the public key (the
@@ -1916,7 +1925,7 @@ pub fn fuzz_state_files(dir: &Path, data: &[u8]) -> Vec<&'static str> {
         accepted.push("request");
         assert_eq!(work_from_json(&work_json(&meta)), Some(meta));
     }
-    if let Ok(v) = serde_json::from_str::<Value>(t) {
+    if let Ok(v) = entropa_witness::strict_json::from_str(t) {
         if well_formed(&v) {
             accepted.push("outbox");
             let meta = work_from_json(&v["work"]).expect("well formed");
