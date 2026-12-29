@@ -206,7 +206,8 @@ fn trust_text(issuer: &str, audience: &str, subjects: Map<String, Value>) -> Str
 
 /// Store the issuer's signed revocation list (the node refuses every token without a current one). The list must carry the
 /// configured issuer's signature, checked before anything is stored or remembered. Only a list not older than the
-/// newest one already set from its issuer key replaces the one in force (an equal time is taken), which is kept as
+/// newest one already set from its issuer key replaces the one in force (an equal time is taken); how new that is, is known both
+/// from the time kept beside it and from the list in force itself, whichever is later. The one replaced is kept as
 /// `work-revocations.bin.prev-N`; the list in force is never missing or partly written. Something that is not a revocation list
 /// is refused.
 pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
@@ -221,9 +222,27 @@ pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
     // one set at a time, so two racing sets end with the newer list in force whatever their order
     let _held = revocations_lock(dir)?;
     let seen = entropa_tokens::RevocationsSeen::default();
-    for (k, t) in read_newest(dir)? {
+    let kept = read_newest(dir)?;
+    let in_force = stamp_in_force(dir, &trust, &key_id);
+    if kept.is_none() && in_force.is_err() {
+        return Err(GateError::Io(format!(
+            "the list in force ({IN_FORCE_FILE}) does not read and {NEWEST_FILE} is missing, so nothing says how new it was and no revocation list is taken: its owner must put the list back, the ones before it are kept as {IN_FORCE_FILE}.prev-N"
+        )));
+    }
+    for (k, t) in kept.unwrap_or_default() {
         seen.admit(&k, t)
             .map_err(|_| GateError::Io("the stored newest revocation time does not read".into()))?;
+    }
+    if let Ok(Some((k, t))) = in_force {
+        // the kept time is the later one when a set was cut off between the two files: then it stands
+        match seen.admit(&k, t) {
+            Ok(()) | Err(entropa_tokens::Deny::RevocationStale) => {}
+            Err(_) => {
+                return Err(GateError::Io(
+                    "the stored newest revocation time does not read".into(),
+                ))
+            }
+        }
     }
     seen.admit(&key_id, issued_at).map_err(|_| {
         GateError::Invalid("the revocation list is older than the one in force".into())
@@ -234,7 +253,32 @@ pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
     let text = newest_text(newest.iter().map(|(k, t)| (k.as_str(), *t)));
     // the newest time is kept before the new list takes effect
     replace_file(dir, NEWEST_FILE, text.as_bytes())?;
-    replace_file(dir, "work-revocations.bin", list)
+    replace_file(dir, IN_FORCE_FILE, list)
+}
+
+/// The revocation list in force.
+const IN_FORCE_FILE: &str = "work-revocations.bin";
+
+/// The key id and issue time of the list in force: `Ok(None)` when there is no such file, an error when there is one that does not
+/// read. A list of the configured issuer (`issuer_key_id`) counts only with its signature; one of an issuer configured before cannot
+/// be checked any more, and its time holds back lists of that issuer only.
+fn stamp_in_force(
+    dir: &Path,
+    trust: &entropa_tokens::Trust,
+    issuer_key_id: &str,
+) -> Result<Option<(String, u64)>, ()> {
+    if std::fs::symlink_metadata(dir.join(IN_FORCE_FILE))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    let bytes = read_trusted(dir, IN_FORCE_FILE).ok_or(())?;
+    entropa_tokens::signed_revocation_list_stamp(&bytes, trust)
+        .or_else(|| {
+            entropa_tokens::revocation_list_stamp(&bytes).filter(|(k, _)| k != issuer_key_id)
+        })
+        .map(Some)
+        .ok_or(())
 }
 
 /// The newest revocation-list issue time taken from each issuer key, kept next to the list (every command is a new process).
@@ -260,18 +304,18 @@ fn revocations_lock(dir: &Path) -> Res<std::fs::File> {
     Ok(f)
 }
 
-/// The stored newest times: none when the file does not exist (a node set up before they were kept); refused when it exists
+/// The stored newest times: `None` when the file does not exist (a node set up before they were kept); refused when it exists
 /// but is not an owner-only plain file of at most 64 KiB holding exactly the text [`newest_text`] writes (fail closed): a line cut
-/// short would read as an earlier time, and an older list would be taken again.
-fn read_newest(dir: &Path) -> Res<Vec<(String, u64)>> {
+/// short would read as an earlier time, and an older list would be taken again. The node never writes an empty one.
+fn read_newest(dir: &Path) -> Res<Option<Vec<(String, u64)>>> {
     let p = dir.join(NEWEST_FILE);
     let unreadable = || {
         GateError::Io(format!(
-            "{NEWEST_FILE} does not read as the node writes it, so no revocation list is taken: its owner must put it right, one line `<key id> <time>` for each issuer key with a time not before that of the list in force (work-revocations.bin)"
+            "{NEWEST_FILE} does not read as the node writes it, so no revocation list is taken: its owner must put it right, one line `<key id> <time>` for each issuer key with a time not before that of the list in force ({IN_FORCE_FILE})"
         ))
     };
     match std::fs::symlink_metadata(&p) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unreadable()),
         Ok(_) => {}
     }
@@ -292,10 +336,10 @@ fn read_newest(dir: &Path) -> Res<Vec<(String, u64)>> {
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(unreadable)?;
-    if newest_text(newest.iter().map(|(k, t)| (k.as_str(), *t))) != text {
+    if newest.is_empty() || newest_text(newest.iter().map(|(k, t)| (k.as_str(), *t))) != text {
         return Err(unreadable());
     }
-    Ok(newest)
+    Ok(Some(newest))
 }
 
 struct NodeTrust {
@@ -315,7 +359,7 @@ pub const MAX_REVOCATIONS_FILE: u64 = entropa_tokens::MAX_LIST_BYTES as u64;
 /// (a larger file is refused before it is read).
 fn read_trusted(dir: &Path, name: &str) -> Option<Vec<u8>> {
     let cap = match name {
-        "work-revocations.bin" => MAX_REVOCATIONS_FILE,
+        IN_FORCE_FILE => MAX_REVOCATIONS_FILE,
         "approvals-directory.json" => MAX_DIRECTORY_FILE,
         _ => MAX_TRUST_FILE,
     };
@@ -323,7 +367,12 @@ fn read_trusted(dir: &Path, name: &str) -> Option<Vec<u8>> {
 }
 fn node_trust(dir: &Path) -> Option<NodeTrust> {
     let t = String::from_utf8(read_trusted(dir, "work-trust.json")?).ok()?;
-    let v: Value = serde_json::from_str(&t).ok()?;
+    // exactly the fields the node writes, each once: another one would be ignored without a word
+    let v = entropa_witness::strict_json::from_str(&t).ok()?;
+    let fields = ["issuer", "audience", "subjects"];
+    if !v.as_object()?.keys().all(|k| fields.contains(&k.as_str())) {
+        return None;
+    }
     let mut subjects = BTreeMap::new();
     for (k, h) in v["subjects"].as_object()? {
         subjects.insert(k.clone(), Handle::parse(h.as_str()?)?);
@@ -469,8 +518,8 @@ pub fn record_work(
 ) -> Result<WorkReceipt, WorkError> {
     node_dir_private(dir)?;
     let trust = node_trust(dir).ok_or(WorkError::Refused("not_configured"))?;
-    let revocations = read_trusted(dir, "work-revocations.bin")
-        .ok_or(WorkError::Refused("revocation_missing"))?;
+    let revocations =
+        read_trusted(dir, IN_FORCE_FILE).ok_or(WorkError::Refused("revocation_missing"))?;
     let mut t = Trust::default();
     t.add(&trust.issuer);
     let policy = Policy {
@@ -528,13 +577,18 @@ fn work_json(m: &WorkMeta) -> Value {
         "other_commit": m.other_commit, "sha256": m.sha256, "other_sha256": m.other_sha256, "pr": m.pr,
         "counts": m.counts, "severity": m.severity.map(Severity::as_str)})
 }
-/// The work block of an outbox entry; none when a field is missing that every event has, or a known field is neither null nor of its
-/// kind (it would be lost without a word).
+/// The work block of an outbox entry; none when a field is missing that every event has, when a known field is neither null nor of
+/// its kind, or when there is a field no event has (either would be lost without a word).
 fn work_from_json(v: &Value) -> Option<WorkMeta> {
     let opt = |k: &str| v[k].as_str().map(String::from);
     let text = ["id", "commit", "other_commit", "sha256", "other_sha256"];
     if text.iter().any(|k| !v[k].is_null() && !v[k].is_string())
         || (!v["pr"].is_null() && v["pr"].as_u64().is_none())
+        || !v.as_object()?.keys().all(|k| {
+            text.contains(&k.as_str())
+                || ["event", "subject", "token_id", "pr", "counts", "severity"]
+                    .contains(&k.as_str())
+        })
     {
         return None;
     }
@@ -1706,7 +1760,7 @@ mod outbox_off_unix_tests {
 #[allow(clippy::expect_used)]
 pub fn fuzz_state_files(dir: &Path, data: &[u8]) -> Vec<&'static str> {
     let mut accepted = Vec::new();
-    if let Ok(newest) = read_newest(dir) {
+    if let Ok(Some(newest)) = read_newest(dir) {
         accepted.push("newest");
         // this file has one written form, so nothing else may read as it
         let text = newest_text(newest.iter().map(|(k, t)| (k.as_str(), *t)));
