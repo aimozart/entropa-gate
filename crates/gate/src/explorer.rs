@@ -98,7 +98,9 @@ const JS: &str = "(function () {\n\
 })();\n";
 
 fn write(out: &Path, name: &str, bytes: &[u8]) -> Res<()> {
-    std::fs::write(out.join(name), bytes).map_err(|_| GateError::Io(format!("cannot write {name}")))
+    // written beside the name and renamed over it: a link already there is replaced, never written through
+    entropa_ledger::durable::replace_durably(out, name, bytes)
+        .map_err(|_| GateError::Io(format!("cannot write {name}")))
 }
 
 /// Whether an svg could run script when its file is opened by itself. This is a refusal of the plain spellings, not a
