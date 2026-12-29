@@ -1,8 +1,10 @@
 //! LS2 (a stage record (not published)): a STATIC explorer bundle from a mock evidence ledger. Nothing is written unless the ledger verifies and the mock marker is present.
+use entropa_core::key_read::open_regular;
 use entropa_core::merkle::leaf_hash;
 use entropa_core::transparency_log::decode_record;
-use entropa_ledger::{decode_event, plain_english, Kind, LedgerStore, MemoryStore};
+use entropa_ledger::{decode_event, plain_english, FileStore, Kind, LedgerStore, MemoryStore};
 use serde_json::{json, Value};
+use std::io::Read as _;
 use std::path::Path;
 
 /// The label every page and every JSON file carries.
@@ -219,7 +221,7 @@ pub type Files = Vec<(String, Vec<u8>)>;
 /// when missing or over its size limit, and the ledger when its directory is missing, so nothing larger is read than is needed.
 pub fn read_ledger(ledger_dir: &Path) -> Result<LedgerBytes, ViewError> {
     let bad = |m: &str| ViewError::NoMockMarker(m.to_string());
-    let mut f = std::fs::File::open(ledger_dir.join("MOCK-DATA.txt"))
+    let mut f = open_regular(&ledger_dir.join("MOCK-DATA.txt"))
         .map_err(|_| bad("MOCK-DATA.txt is missing"))?;
     let mut marker = Vec::new();
     std::io::Read::read_to_end(
@@ -231,13 +233,18 @@ pub fn read_ledger(ledger_dir: &Path) -> Result<LedgerBytes, ViewError> {
         return Err(bad("MOCK-DATA.txt is too large"));
     }
     let sub = ledger_dir.join("evidence-ledger");
-    if !sub.is_dir() {
-        return Err(ViewError::NotVerified("the ledger does not open".into()));
+    let unopened = || ViewError::NotVerified("the ledger does not open".into());
+    // refuses what is not a ledger folder, a link that leads nowhere, and anything but a regular file where a file goes
+    if !matches!(FileStore::is_there(&sub), Ok(true)) {
+        return Err(unopened());
     }
-    let read = |f: &str| match std::fs::read(sub.join(f)) {
-        Ok(b) => Ok(b),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(_) => Err(ViewError::NotVerified("the ledger does not open".into())),
+    let read = |f: &str| {
+        let mut bytes = Vec::new();
+        match open_regular(&sub.join(f)).and_then(|mut f| f.read_to_end(&mut bytes)) {
+            Ok(_) => Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(_) => Err(unopened()),
+        }
     };
     Ok(LedgerBytes {
         marker,
