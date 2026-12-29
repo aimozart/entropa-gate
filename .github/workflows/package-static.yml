@@ -1,7 +1,7 @@
 # The tests of the static Linux package: a reproducible double build, install in every mode, and the installer's mutation
-# check. Weekly or by hand only, never on a pull request or a push, and not a required check. It needs more from the runner
-# than the other jobs (a user systemd scope, minisign, a container engine and 25 GB free). UNPROVEN until a first run on a
-# runner has passed: it was written without one.
+# check; and the operator drills. Weekly or by hand only, never on a pull request or a push, and not a required check. It needs more from the runner
+# than the other jobs (a user systemd scope, minisign, a container engine and 25 GB free). The job package-static
+# first passed on a runner on 2026-12-29; node-drills is UNPROVEN until its first run on a runner has passed.
 # Not here: scripts/tests/doc-install1.sh. It checks an install guide that is not part of this repository.
 name: package-static
 on:
@@ -51,3 +51,18 @@ jobs:
           scripts/tests/pkg1-bite.sh "$HOME/pkg1-out" | tee "$HOME/bite.log"
           [ "$(grep -c '^BITE ' "$HOME/bite.log")" -ge 5 ]
           if grep -q 'survived' "$HOME/bite.log"; then exit 1; fi
+  # backup and restore, clock jumps and key rotation, as the runbooks describe them, on throwaway nodes
+  node-drills:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          echo "RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
+      - name: build the gate
+        run: cargo build --release --locked -p entropa-gate
+      - name: the operator drills
+        run: scripts/tests/node-drills.sh

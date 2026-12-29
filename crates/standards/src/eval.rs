@@ -253,7 +253,8 @@ pub fn bars(
             (n - failures) as f64 / n as f64
         },
         upper95: upper95(failures as u64, n as u64),
-        passed,
+        // over no cases nothing was measured
+        passed: passed && n > 0,
     };
     vec![
         mk(

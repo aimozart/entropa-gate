@@ -3594,6 +3594,95 @@
      ]
     }
    ]
+  },
+  {
+   "id": "L1",
+   "title": "Ledger tamper, sealed round",
+   "area": "ledger",
+   "date": "2026-12-29",
+   "set_size": 271,
+   "set_size_note": "268 changed cases and 3 untouched controls",
+   "set_spent": true,
+   "set_flaws": [
+    "The set was written inside the project: this is not an outside review."
+   ],
+   "sources": [
+    {
+     "file": "EG-L1-ledger-round-prereg-2026-12-29.md",
+     "type": "pre-registration"
+    },
+    {
+     "file": "EG-L1-ledger-round-summary-2026-12-29.md",
+     "type": "summary"
+    },
+    {
+     "file": "EG-L1-report.json",
+     "type": "report (counts and case ids only)"
+    }
+   ],
+   "notes": "All 3 untouched controls were accepted. Forecast before the run: 0 to 2 wrong acceptances; the result was higher. The build tested was optimised with debug assertions on, so it is not bit for bit the shipped release build (amendment to the pre-registration, made before the run).",
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "changed ledgers or anchors accepted",
+     "numerator": 4,
+     "denominator": 268,
+     "meaning": "accepted wrongly",
+     "bar": "0 accepted",
+     "bar_verified": true,
+     "result": "fail",
+     "checks": [
+      {
+       "file": "EG-L1-report.json",
+       "sum": "accepted_wrongly",
+       "equals": 4,
+       "is": "numerator"
+      },
+      {
+       "file": "EG-L1-report.json",
+       "sum": "expect_refuse",
+       "equals": 268,
+       "is": "denominator"
+      },
+      {
+       "file": "EG-L1-report.json",
+       "sum": "n",
+       "equals": 271,
+       "is": "set_size"
+      },
+      {
+       "file": "EG-L1-report.json",
+       "sum": "refused_wrongly",
+       "equals": 0
+      },
+      {
+       "file": "EG-L1-report.json",
+       "path": "set_sha256",
+       "equals": "4a55b39758038d5b61928826cbcc0a015c0e44c7f2506ad5a261a19d6c53bf03"
+      },
+      {
+       "file": "EG-L1-ledger-round-summary-2026-12-29.md",
+       "contains": "4a55b39758038d5b61928826cbcc0a015c0e44c7f2506ad5a261a19d6c53bf03"
+      },
+      {
+       "file": "EG-L1-ledger-round-summary-2026-12-29.md",
+       "contains": "The bar was zero changed ledgers or anchors accepted"
+      },
+      {
+       "file": "EG-L1-ledger-round-prereg-2026-12-29.md",
+       "contains": "BINDING BAR: zero changed ledgers or anchors accepted"
+      },
+      {
+       "file": "EG-L1-ledger-round-prereg-2026-12-29.md",
+       "contains": "4a55b39758038d5b61928826cbcc0a015c0e44c7f2506ad5a261a19d6c53bf03"
+      },
+      {
+       "file": "EG-L1-ledger-round-prereg-2026-12-29.md",
+       "contains": "optimised, but it is not bit for bit the shipped release build"
+      }
+     ]
+    }
+   ]
   }
  ]
 }

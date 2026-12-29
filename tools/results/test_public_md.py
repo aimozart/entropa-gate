@@ -28,7 +28,7 @@ class T(unittest.TestCase):
         self.assertIn("tested against", text.lower())
         self.assertLess(text.index("## Failed bars"), text.index("## All runs"))
         failed_part = text.split("## All runs")[0]
-        self.assertEqual(sum(1 for l in failed_part.splitlines() if l.startswith("- ")), 28)  # Test change (RESULTS-V5): 25 + 3 failed bars
+        self.assertEqual(sum(1 for l in failed_part.splitlines() if l.startswith("- ")), 29)  # Test change (L1 row, bar not met): 28 + 1 failed bars
         for l in text.splitlines():
             if l.startswith("- "):
                 self.assertIn("[evidence: docs/results/results.json]", l)

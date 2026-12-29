@@ -8,7 +8,7 @@
 It is easy to fool yourself with your own tests: look at the failures, tweak the guard, re-run until it passes, then report the last run. `entropa-check` makes that hard to do by accident:
 - **The set is pinned.** You give the SHA-256 of the set file; if the file differs by one byte the run is refused before anything is read.
 - **You write down what you expect first.** The forecast says, per measure, the range you expect. The report then shows hit or miss for each, so a surprise stays visible.
-- **One run per report.** A second run into the same report file is refused. A new run needs a new report, and the old one stays.
+- **One run per report.** The report file is made before the first case runs; a second run into the same file is refused, and a run that was interrupted leaves a file that begins with `NOT A REPORT`. A new run needs a new report, and the old one stays.
 - **The report keeps the cases private.** It holds counts, 95% bounds, case ids, class names and hashes. It never holds a case input, anything your guard printed, or a secret.
 
 ## Ten-minute tour (with the sample that ships in `crates/check/sample`)
@@ -67,6 +67,9 @@ Counts, 95% bounds (rule of three when there are no failures, Wilson otherwise),
 
 ## Honest limits
 - A signature over hashes shows who committed to what. It shows when only if the record is anchored (a ledger you trust, or a timestamp service); unanchored, the date is whatever the file says.
+- "Run once" is held only by the report path. The same set can be run again into another path, and nothing records that it was: an anchored pre-registration and the word of the person who ran it are all there is.
+- `--runner FILE` records the hash of whatever file is named, and a pre-registration is compared with that hash. It does not prove which program made the report.
+- A set needs at least one case, and a case that expects `block` must say `"attack": true` or `"attack": false`.
 - The guard hash covers the guard file only, not the programs it calls or the files it reads.
 - The run reads your guard file once, hashes those bytes and runs every case from a private copy of them, so a guard file changed at its path during the run does not answer any case. The copy sits in a new temporary directory, so a guard that finds its own files by its own location (next to itself) will not find them there: give it absolute paths.
 - The tool measures what your guard does on your cases. It cannot tell you the set is unbiased: a set written by someone who has already seen the guard will flatter it. Have someone else write the sealed set.

@@ -368,3 +368,56 @@ fn z8_a_report_that_appears_during_the_run_is_never_overwritten() {
         "the file that appeared is untouched"
     );
 }
+
+/// A guard that leaves a mark for every case it is asked, and a copy of the report file as it finds it.
+fn marking(name: &str) -> (Env, PathBuf, PathBuf) {
+    let dir = scratch(name);
+    let (mark, seen) = (dir.join("mark"), dir.join("seen"));
+    let body = format!(
+        "echo x >> {}; cp {} {} 2>/dev/null; {GUARD}",
+        mark.display(),
+        dir.join("r.json").display(),
+        seen.display()
+    );
+    let e = Env {
+        sha: sha(set_json().as_bytes()),
+        set: write(&dir, "set.json", &set_json()),
+        target: script(&dir, "guard", &body),
+        dir,
+    };
+    (e, mark, seen)
+}
+
+#[test]
+fn z9_a_report_that_cannot_be_created_refuses_before_the_first_case_and_says_why() {
+    let (e, mark, _) = marking("z9");
+    let err = run(&opts(&e, "no-such-dir/r.json")).unwrap_err();
+    assert!(!mark.exists(), "cases ran with nowhere to report: {err}");
+    assert!(
+        err.0.contains("directory") && !err.0.contains("already exists"),
+        "not the true reason: {err}"
+    );
+}
+
+// Unix only: makes a symbolic link
+#[cfg(unix)]
+#[test]
+fn z10_a_link_that_leads_nowhere_at_the_report_path_refuses_before_the_first_case() {
+    let (e, mark, _) = marking("z10");
+    std::os::unix::fs::symlink(e.dir.join("nowhere"), e.dir.join("r.json")).unwrap();
+    let err = run(&opts(&e, "r.json")).unwrap_err();
+    assert!(!mark.exists(), "cases ran with nowhere to report: {err}");
+    assert!(err.0.contains("link"), "not the true reason: {err}");
+    assert!(!e.dir.join("nowhere").exists(), "written through the link");
+}
+
+#[test]
+fn z11_what_an_interrupted_run_leaves_is_no_report_and_says_so() {
+    let (e, _, seen) = marking("z11");
+    let text = run(&opts(&e, "r.json")).unwrap();
+    assert_eq!(std::fs::read_to_string(e.dir.join("r.json")).unwrap(), text);
+    // the file as it was while a case ran: what stays if the run is stopped there
+    let during = std::fs::read_to_string(&seen).expect("no file at the report path during the run");
+    assert!(serde_json::from_str::<serde_json::Value>(&during).is_err());
+    assert!(during.starts_with("NOT A REPORT"), "{during:?}");
+}

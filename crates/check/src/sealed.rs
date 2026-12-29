@@ -1,8 +1,9 @@
-//! The one scored run: every refusal happens before the first case runs; the report is created once (create-new) and holds counts, bounds and ids only.
+//! The one scored run: every refusal happens before the first case runs; the report file is created once (create-new), also before the first
+//! case, and holds counts, bounds and ids only.
 use crate::forecast::{self, Forecast};
 use crate::report::{self, PreregInfo};
 use crate::{prereg, set, target, Refusal};
-use std::io::Write;
+use entropa_core::once_file::OnceFile;
 use std::path::{Path, PathBuf};
 
 /// Everything `sealed` needs.
@@ -166,6 +167,8 @@ pub fn run(o: &Options) -> Result<String, Refusal> {
             PreregInfo::Matched { stage, anchored }
         }
     };
+    // the last thing before the first case: every refusal above leaves no file
+    let report_file = OnceFile::create(&o.out).map_err(Refusal::new)?;
     let outcomes: Vec<target::Outcome> = set
         .cases
         .iter()
@@ -181,15 +184,7 @@ pub fn run(o: &Options) -> Result<String, Refusal> {
     let text = serde_json::to_string_pretty(&v)
         .map_err(|_| Refusal::new("the report could not be written"))?
         + "\n";
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&o.out)
-        .map_err(|_| {
-            Refusal::new("a report already exists at that path; a sealed set is run once")
-        })?;
-    f.write_all(text.as_bytes())
-        .map_err(|_| Refusal::new("the report could not be written"))?;
+    report_file.finish(&text).map_err(Refusal::new)?;
     Ok(text)
 }
 
