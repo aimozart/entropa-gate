@@ -12,5 +12,12 @@
   "detector":  {"packages": ["entropa-detector-runtime", "entropa-pack"], "paths": ["crates/detector-runtime/", "crates/pack/"], "release": null},
   "explorer":  {"packages": ["entropa-explorer", "entropa-synthetic"], "paths": ["crates/explorer/", "crates/synthetic/"], "release": null},
   "release":   {"packages": ["entropa-release"],                   "paths": ["crates/release/"],   "release": null},
-  "try-http":  {"packages": ["entropa-try-http"],                  "paths": ["crates/try-http/"],  "release": null}
+  "try-http":  {"packages": ["entropa-try-http"],                  "paths": ["crates/try-http/"],  "release": null},
+  "try":       {"packages": ["entropa-try"],                       "paths": ["crates/try/"],       "release": null},
+  "api":       {"packages": ["entropa-api"],                       "paths": ["crates/api/"],       "release": null},
+  "egress":    {"packages": ["entropa-egress"],                    "paths": ["crates/egress/"],    "release": null},
+  "tokens":    {"packages": ["entropa-tokens"],                    "paths": ["crates/tokens/"],    "release": null},
+  "tiers":     {"packages": ["entropa-tiers"],                     "paths": ["crates/tiers/"],     "release": null},
+  "nodecore":  {"packages": ["entropa-nodecore"],                  "paths": ["crates/nodecore/"],  "release": null},
+  "standards": {"packages": ["entropa-standards"],                 "paths": ["crates/standards/"], "release": null}
 }

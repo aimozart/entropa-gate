@@ -3,7 +3,7 @@
 #   scripts/ci/run-changed.sh [base]      (ALL=1 runs every module)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-if [ "${ALL:-0}" = 1 ]; then mods=$(jq -r 'keys[]' scripts/ci/modules.json); else mods=$(scripts/ci/changed.sh "${1:-HEAD~1}"); fi
+if [ "${ALL:-0}" = 1 ]; then mods=$(jq -r 'keys[]' scripts/ci/modules.json); else mods=$(scripts/ci/changed.sh "${1:-HEAD~1}") || exit 1; fi
 [ -n "$mods" ] || { echo "no module changed: nothing to run"; exit 0; }
 fail=0; summary=""
 for m in $mods; do

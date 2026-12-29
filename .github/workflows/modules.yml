@@ -4,10 +4,13 @@ name: modules
 on:
   push:
     branches: [main, platinum-p1]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "scripts/ci/**", ".github/workflows/modules.yml"]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "scripts/ci/**", ".github/workflows/modules.yml"]
   workflow_dispatch: {}
 permissions:
   contents: read
+env:
+  # a test whose tool (node, minisign) is missing fails here instead of skipping itself
+  ENTROPA_REQUIRE_TOOLS: "1"
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -17,7 +20,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: { fetch-depth: 0 }
       - id: p
-        run: echo "modules=$(scripts/ci/changed.sh "${{ github.event.before || 'HEAD~1' }}" | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+        # each command on its own line: inside echo "$( )" a failure is lost, and an empty list is a green run that tested nothing
+        run: |
+          set -euo pipefail
+          list=$(scripts/ci/changed.sh "${{ github.event.before || 'all' }}")
+          json=$(jq -Rsc 'split("\n") | map(select(. != ""))' <<< "$list")
+          echo "modules=$json" >> "$GITHUB_OUTPUT"
   module:
     needs: plan
     if: ${{ needs.plan.outputs.modules != '[]' }}
@@ -29,4 +37,5 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - run: rustup component add rustfmt clippy
+      - run: sudo apt-get update -q && sudo apt-get install -y -q minisign   # the release signature tests
       - run: scripts/ci/module.sh "${{ matrix.module }}"
