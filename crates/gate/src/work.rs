@@ -1084,13 +1084,22 @@ pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
     Ok(out)
 }
 
+/// Copy `from` to `dir/name`, keeping its permissions. The bytes are read first and the file is replaced whole, so a link
+/// at the name is not written through and a file copied onto itself keeps its content.
+fn export_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
+    let permissions = std::fs::metadata(from)?.permissions();
+    let bytes = std::fs::read(from)?;
+    entropa_ledger::durable::replace_durably(dir, name, &bytes)?;
+    std::fs::set_permissions(dir.join(name), permissions)
+}
+
 /// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
     std::fs::create_dir_all(out).map_err(|_| fail())?;
     for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
         if dir.join(f).exists() {
-            std::fs::copy(dir.join(f), out.join(f)).map_err(|_| fail())?;
+            export_file(&dir.join(f), out, f).map_err(|_| fail())?;
         }
     }
     for sub in [WORK, APPROVALS] {
@@ -1101,7 +1110,7 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
         std::fs::create_dir_all(out.join(sub)).map_err(|_| fail())?;
         for f in ["records.log", "checkpoints.log", "witnesses.log"] {
             if from.join(f).exists() {
-                std::fs::copy(from.join(f), out.join(sub).join(f)).map_err(|_| fail())?;
+                export_file(&from.join(f), &out.join(sub), f).map_err(|_| fail())?;
             }
         }
     }
@@ -1142,40 +1151,178 @@ pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
     )
 }
 /// Set the approvals directory from a file in the format [`set_directory`] writes; the file is read and checked first.
-pub fn set_directory_file(dir: &Path, file: &Path) -> Res<()> {
+/// Returns the warnings to show, one line each: "stored" does not mean that every key named as revoked is, or stays, revoked.
+pub fn set_directory_file(dir: &Path, file: &Path) -> Res<Vec<String>> {
     let text = std::fs::read_to_string(file)
         .map_err(|_| GateError::Io("cannot read the directory file".into()))?;
-    let d = parse_directory(&text)
-        .ok_or_else(|| GateError::Invalid("the directory file is not valid".into()))?;
-    set_directory(dir, &d)
+    let new = parse_directory(&text)
+        .map_err(|e| GateError::Invalid(format!("the directory file is not valid: {e}")))?;
+    // read before it is replaced
+    let old = directory_is_set(dir).then(|| load_directory(dir));
+    set_directory(dir, &new)?;
+    let mut warnings = Vec::new();
+    let old = match old {
+        Some(Ok(d)) => d,
+        Some(Err(why)) => {
+            warnings.push(format!("the directory stored before does not load ({why}): its revocations could not be compared with the new ones"));
+            Directory::new()
+        }
+        None => Directory::new(),
+    };
+    warnings.extend(revocation_warnings(dir, &old, &new));
+    Ok(warnings)
 }
-fn load_directory(dir: &Path) -> Option<Directory> {
-    parse_directory(&String::from_utf8(read_trusted(dir, "approvals-directory.json")?).ok()?)
-}
-fn parse_directory(text: &str) -> Option<Directory> {
-    let v: Value = serde_json::from_str(text).ok()?;
-    let mut d = Directory::new();
-    for a in v["actors"].as_array()? {
-        let actor = Actor {
-            pubkey_hex: a["pubkey"].as_str()?.to_string(),
-            role: role_parse(a["role"].as_str()?)?,
-            may_approve: a["may_approve"]
-                .as_array()?
-                .iter()
-                .map(|c| c.as_str().and_then(ActionClass::parse))
-                .collect::<Option<Vec<_>>>()?,
-            may_attest_for: a["may_attest_for"]
-                .as_array()?
-                .iter()
-                .map(|c| c.as_str().map(String::from))
-                .collect::<Option<Vec<_>>>()?,
-            revoked_at: a["revoked_at"]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok()),
-        };
-        d.actors.insert(a["key_id"].as_str()?.to_string(), actor);
+
+/// One line for each key whose revocation is not in force yet, or was in the old directory and is dropped, raised or left out.
+fn revocation_warnings(dir: &Path, old: &Directory, new: &Directory) -> Vec<String> {
+    let mut out = Vec::new();
+    if [old, new]
+        .iter()
+        .all(|d| d.actors.values().all(|a| a.revoked_at.is_none()))
+    {
+        return out;
     }
-    Some(d)
+    let len = match approvals_log(dir) {
+        Ok(log) => Some(log.len()),
+        Err(e) => {
+            out.push(format!("the approvals log cannot be read ({e}): whether each revocation is in force is not known"));
+            None
+        }
+    };
+    // an index equal to the length refuses the very next event; with no log to compare, nothing is said to be ahead of it
+    let ahead = |at: usize| len.is_some_and(|len| at > len);
+    // the id of a human without a key is only text from the file: escaped, so that it cannot break the line
+    for (id, a) in &old.actors {
+        let gone = !new.actors.contains_key(id);
+        if let Some(was) = a.revoked_at.filter(|_| gone) {
+            let id = id.escape_debug();
+            out.push(format!("key {id}: it was revoked from index {was} and is now gone from the directory: nothing it signs is accepted, but the revocation is forgotten, so if the key is added again it is active"));
+        }
+    }
+    for (id, a) in &new.actors {
+        let was = old.actors.get(id).and_then(|a| a.revoked_at);
+        let id = id.escape_debug();
+        let again = |was: usize| {
+            if ahead(was) {
+                "this key is STILL ACTIVE"
+            } else {
+                "this key is ACTIVE AGAIN"
+            }
+        };
+        match (was, a.revoked_at) {
+            (Some(was), None) => out.push(format!(
+                "key {id}: it was revoked from index {was} and now has no revocation: {}",
+                again(was)
+            )),
+            (was, Some(at)) if ahead(at) => {
+                let len = len.unwrap_or(0);
+                let raised = was
+                    .filter(|was| *was < at)
+                    .map(|was| format!(" (it was revoked from index {was}: {})", again(was)))
+                    .unwrap_or_default();
+                out.push(format!("key {id}: revoked_at {at} is a log index, not a time, and the approvals log holds {len} events: this key is STILL ACTIVE{raised}"));
+            }
+            (Some(was), Some(at)) if was < at => out.push(format!("key {id}: it was revoked from index {was} and now has revoked_at {at}: its events from index {was} to just before {at} count again")),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn directory_is_set(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join("approvals-directory.json")).is_ok()
+}
+
+/// The directory in force, or why there is none, as a fixed sentence.
+fn load_directory(dir: &Path) -> Result<Directory, &'static str> {
+    const FILE: &str = "approvals-directory.json";
+    if !directory_is_set(dir) {
+        return Err("no approvals directory is set");
+    }
+    let text = read_trusted(dir, FILE)
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or("the file cannot be read, is too large, is a link, or others may write it")?;
+    parse_directory(&text)
+}
+
+/// Why approvals have no directory to go by (none set, or one that is not taken); `None` when there is one.
+pub fn directory_problem(dir: &Path) -> Option<&'static str> {
+    load_directory(dir).err()
+}
+
+/// The whole directory or nothing: a field that is not known, repeated or of another kind, a key named twice, or a key id that
+/// is not the key's refuses it, so a revocation written wrongly is never read as an active key. The error is a fixed sentence.
+fn parse_directory(text: &str) -> Result<Directory, &'static str> {
+    const FIELDS: [&str; 6] = [
+        "key_id",
+        "pubkey",
+        "role",
+        "may_approve",
+        "may_attest_for",
+        "revoked_at",
+    ];
+    // ML-DSA-65, the one signature kind of approval events
+    const PUBKEY_BYTES: usize = 1952;
+    const ACTORS: &str = "actors is not a list of entries";
+    let v = entropa_witness::strict_json::from_str(text)
+        .map_err(|_| "not JSON, or a field is repeated")?;
+    if v.as_object().ok_or(ACTORS)?.keys().any(|k| k != "actors") {
+        return Err("an unknown field beside actors");
+    }
+    let mut d = Directory::new();
+    for a in v["actors"].as_array().ok_or(ACTORS)? {
+        let known = |k: &String| FIELDS.contains(&k.as_str());
+        if !a.as_object().ok_or(ACTORS)?.keys().all(known) {
+            return Err("an unknown field in an entry");
+        }
+        let actor = Actor {
+            pubkey_hex: a["pubkey"]
+                .as_str()
+                .ok_or("a pubkey is not text")?
+                .to_string(),
+            role: a["role"]
+                .as_str()
+                .and_then(role_parse)
+                .ok_or("a role is not human, ai or service")?,
+            may_approve: a["may_approve"]
+                .as_array()
+                .and_then(|l| {
+                    l.iter()
+                        .map(|c| c.as_str().and_then(ActionClass::parse))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or("a may_approve is not a list of known action classes")?,
+            may_attest_for: a["may_attest_for"]
+                .as_array()
+                .and_then(|l| {
+                    l.iter()
+                        .map(|c| c.as_str().map(String::from))
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or("a may_attest_for is not a list of key ids")?,
+            revoked_at: match &a["revoked_at"] {
+                Value::Null => None,
+                n => Some(
+                    n.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or("a revoked_at is not null or a plain whole number")?,
+                ),
+            },
+        };
+        let id = a["key_id"].as_str().ok_or("a key_id is not text")?;
+        let key_len = hex::decode(&actor.pubkey_hex).map(|k| k.len());
+        if !matches!(key_len, Ok(0 | PUBKEY_BYTES)) {
+            return Err("a pubkey is neither empty nor a public key in hex");
+        }
+        // a human without a key has an id made from a name, which is not in the file
+        if !actor.pubkey_hex.is_empty() && entropa_approvals::key_id(&actor.pubkey_hex) != id {
+            return Err("a key_id is not the one of its pubkey");
+        }
+        if d.actors.insert(id.to_string(), actor).is_some() {
+            return Err("a key is listed twice");
+        }
+    }
+    Ok(d)
 }
 
 /// The approvals ledger as an in-memory log (records as stored), after its checkpoints are checked under the node key.
@@ -1265,7 +1412,7 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
             return Err(WorkError::Refused("wrong_node"));
         }
     }
-    let directory = load_directory(dir).ok_or(WorkError::Refused("not_configured"))?;
+    let directory = load_directory(dir).map_err(|_| WorkError::Refused("not_configured"))?;
     let mut log = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
     // a decision or consume is dated by its signer; it is recorded only when that time is not more than the clock skew
     // behind this node's clock, nor behind the newest event already recorded or this node's clock, whichever is earlier
@@ -1362,8 +1509,8 @@ pub fn approval_terms(dir: &Path, index: u64) -> Res<String> {
 
 /// Replay the approvals ledger under the current directory.
 pub fn approvals_state(dir: &Path, now: u64) -> Res<State> {
-    let directory =
-        load_directory(dir).ok_or_else(|| GateError::Invalid("no approvals directory".into()))?;
+    let directory = load_directory(dir)
+        .map_err(|e| GateError::Invalid(format!("no approvals directory: {e}")))?;
     Ok(replay(&approvals_log(dir)?, &directory, now))
 }
 
@@ -1526,5 +1673,21 @@ mod outbox_off_unix_tests {
         let t = tempfile::tempdir().unwrap();
         assert!(queue(t.path(), &serde_json::json!({"x": 1})).is_err());
         assert!(pending_files(t.path()).is_empty());
+    }
+}
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it. The target has put `data` in the files of `dir`.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_state_files(dir: &Path, data: &[u8]) {
+    let _ = read_newest(dir);
+    let _ = node_trust(dir);
+    let _ = entropa_tokens::revocation_list_stamp(data);
+    if let Ok(t) = std::str::from_utf8(data) {
+        let _ = parse_directory(t);
+        let _ = parse_request(t, 1_700_000_000);
+        if let Ok(v) = serde_json::from_str::<Value>(t) {
+            let _ = well_formed(&v);
+        }
     }
 }

@@ -21,14 +21,16 @@ fn bin(args: &[&str], stdin: Option<&str>) -> (i32, String, String) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut ch = c.spawn().unwrap();
+    let mut ch = c.spawn().expect("spawn: the gate program did not start");
     if let Some(s) = stdin {
         // a command may refuse and exit before it reads all of a large input: a broken pipe is not a test failure
         let _ = ch.stdin.take().unwrap().write_all(s.as_bytes());
     } else {
         drop(ch.stdin.take());
     }
-    let o = ch.wait_with_output().unwrap();
+    let o = ch
+        .wait_with_output()
+        .expect("spawn: the gate program's output could not be read");
     (
         o.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -45,14 +47,14 @@ fn key_hex(dir: &Path) -> String {
         .to_string()
 }
 fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
+    std::fs::create_dir_all(to).expect("copy: cannot make the directory");
+    for e in std::fs::read_dir(from).expect("copy: cannot list the source") {
+        let e = e.expect("copy: cannot read a directory entry");
         let (p, q) = (e.path(), to.join(e.file_name()));
         if p.is_dir() {
             copy_dir(&p, &q);
         } else {
-            std::fs::copy(&p, &q).unwrap();
+            std::fs::copy(&p, &q).expect("copy: cannot copy a file");
         }
     }
 }
@@ -260,23 +262,28 @@ fn a5_300_planted_canaries_never_reach_a_file_a_receipt_or_stdout() {
 #[cfg(unix)]
 #[test]
 fn a6_one_changed_byte_in_a_copy_fails_verification_at_five_of_five_positions() {
-    let t = tempfile::tempdir().unwrap();
+    let t = tempfile::tempdir().expect("init: no temporary directory");
     let d = node_dir(&t);
-    keys::init(&d).unwrap();
+    keys::init(&d).expect("init");
     for _ in 0..5 {
-        node::record(&d, REQ).unwrap();
+        node::record(&d, REQ).expect("record");
     }
-    assert!(node::verify(&d).unwrap().starts_with("OK records=5"));
+    assert!(node::verify(&d)
+        .expect("the untouched ledger does not verify")
+        .starts_with("OK records=5"));
     let before: Vec<(PathBuf, Vec<u8>)> = files(&d)
         .into_iter()
         .map(|p| {
-            let b = std::fs::read(&p).unwrap();
+            let b = std::fs::read(&p).expect("read: a file of the original");
             (p, b)
         })
         .collect();
     let rec = "ledger/records.log";
-    let len = std::fs::metadata(d.join(rec)).unwrap().len() as usize;
+    let len = std::fs::metadata(d.join(rec))
+        .expect("read: no records.log")
+        .len() as usize;
     let mut detected = 0;
+    let mut seen = Vec::new();
     for (n, how) in ["first", "middle", "last", "append", "truncate"]
         .iter()
         .enumerate()
@@ -284,7 +291,7 @@ fn a6_one_changed_byte_in_a_copy_fails_verification_at_five_of_five_positions() 
         let c = t.path().join(format!("copy{n}"));
         copy_dir(&d, &c);
         let p = c.join(rec);
-        let mut b = std::fs::read(&p).unwrap();
+        let mut b = std::fs::read(&p).expect("read: the copy's records.log");
         match *how {
             "first" => b[0] = if b[0] == b'0' { b'1' } else { b'0' },
             "middle" => {
@@ -298,19 +305,21 @@ fn a6_one_changed_byte_in_a_copy_fails_verification_at_five_of_five_positions() 
             "append" => b.extend_from_slice(b"00\n"),
             _ => b.truncate(len - 40),
         }
-        std::fs::write(&p, &b).unwrap();
+        std::fs::write(&p, &b).expect("write: the changed records.log");
         let r = node::verify(&c);
         let (code, _, _) = bin(&["verify", "--dir", c.to_str().unwrap()], None);
         if r.is_err() && code != 0 {
             detected += 1;
-        } else {
-            eprintln!("not detected: {how}");
         }
+        seen.push(format!("{how}: library {r:?}, program exit code {code}"));
     }
-    assert_eq!(detected, 5, "tamper detected at {detected} of 5 positions");
+    assert_eq!(
+        detected, 5,
+        "tamper detected at {detected} of 5 positions: {seen:#?}"
+    );
     for (p, b) in before {
         assert_eq!(
-            std::fs::read(&p).unwrap(),
+            std::fs::read(&p).expect("read: a file of the original, again"),
             b,
             "the original changed: {}",
             p.display()

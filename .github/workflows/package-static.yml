@@ -1,0 +1,53 @@
+# The tests of the static Linux package: a reproducible double build, install in every mode, and the installer's mutation
+# check. Weekly or by hand only, never on a pull request or a push, and not a required check. It needs more from the runner
+# than the other jobs (a user systemd scope, minisign, a container engine and 25 GB free). UNPROVEN until a first run on a
+# runner has passed: it was written without one.
+# Not here: scripts/tests/doc-install1.sh. It checks an install guide that is not part of this repository.
+name: package-static
+on:
+  schedule:
+    - cron: "43 4 * * 1" # Mondays
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package-static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      # the sources under test
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      # the same compiler as everywhere else, on the runner itself: the build script is not run in the dev image
+      - name: toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          echo "RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_ENV"
+      # the package build itself runs offline, so the locked crates have to be here first
+      - name: fetch the locked crates
+        run: cargo fetch --locked
+      # the package is signed with a run-time test key and verified by an independent program, which the runner lacks
+      - name: install minisign
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      # the build script caps its memory with a systemd user scope, which needs a user session on the runner
+      - name: user session for systemd-run
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      # the install test runs the package in this image with no network, and would skip that check without it
+      - name: the image for the clean-container install
+        run: docker pull rust:1.99.1-bookworm
+      # both scripts refuse to start with less than 25 GB free; this line shows what there was
+      - name: free disk
+        run: df -h /
+      # builds the package twice, installs it in both verification modes, all in throwaway directories
+      - name: package install tests
+        run: PKG1_OUT="$HOME/pkg1-out" scripts/tests/pkg1-install.sh
+      # each named loosening of the installer must make the install test fail; the script itself exits 0 either way
+      - name: the installer mutation check
+        shell: bash
+        run: |
+          set -o pipefail
+          scripts/tests/pkg1-bite.sh "$HOME/pkg1-out" | tee "$HOME/bite.log"
+          [ "$(grep -c '^BITE ' "$HOME/bite.log")" -ge 5 ]
+          if grep -q 'survived' "$HOME/bite.log"; then exit 1; fi
