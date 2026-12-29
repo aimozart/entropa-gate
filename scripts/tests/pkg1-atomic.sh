@@ -65,5 +65,19 @@ every upgrade-again 3.0.0 1.0.0 2.0.0
 p="$W/limit"; run 1.0.0 "$p" >/dev/null || bad "limit: setup"; before=$(state "$p")
 o=$(cd "$W/pkg-4.0.0" && PATH="$W/fake:$PATH" sh -c "trap '' XFSZ; ulimit -f 200; exec sh ./install.sh --minisign-pubkey test --prefix '$p'" 2>&1) && bad "limit: the install succeeded"
 [ "$(state "$p")" = "$before" ] && ok "a program too large to write leaves the prefix as it was" || bad "limit: the prefix changed"
+# rollback: from 2.0.0 back to 1.0.0
+n=0; wrong=""
+while [ $n -lt 40 ]; do
+  n=$((n + 1)); p="$W/back-$n"
+  run 1.0.0 "$p" >/dev/null && run 2.0.0 "$p" >/dev/null || { bad "rollback: setup"; break; }
+  before=$(state "$p")
+  echo 0 > "$W/count"
+  o=$(COUNT="$W/count" FAIL_AT=$n PATH="$W/fake:$PATH" sh "$p/share/entropa-gate/rollback.sh" 2>&1) && break
+  [ "$(state "$p")" = "$before" ] || wrong="$wrong $n"
+  case $o in *"as they were"*) ;; *) wrong="$wrong $n(message)" ;; esac
+done
+[ $n -ge 5 ] || bad "rollback: only $((n - 1)) failure points"
+[ -z "$wrong" ] && ok "rollback: a failure at each of $((n - 1)) writes and renames leaves the prefix as it was" || bad "rollback: changed after failing at:$wrong"
+grep -q '^version 1.0.0$' "$p/share/entropa-gate/install-record" && ok "rollback: and with no failure 1.0.0 is back" || bad "rollback: 1.0.0 is not back"
 echo "work directory: $W"
 exit $fail
