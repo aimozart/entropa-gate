@@ -19,21 +19,38 @@ pub enum KeyRead {
     Unreadable,
 }
 
+/// Open the regular file at `path` (or at the end of a link). Anything else is an `InvalidInput` error, asked before it is
+/// opened, since opening a named pipe that nobody writes to waits for ever, and once more on the open file.
+pub fn open_regular(path: &Path) -> std::io::Result<File> {
+    let refused = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file");
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(refused());
+    }
+    let f = File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(refused());
+    }
+    Ok(f)
+}
+
+/// All of the regular file at `path`, opened by [`open_regular`].
+pub fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    open_regular(path)?.read_to_end(&mut b)?;
+    Ok(b)
+}
+
 /// Open `path` once, check the open file with `private`, and read it from the same handle.
 pub fn read_checked(path: &Path, private: impl FnOnce(&Metadata) -> bool) -> KeyRead {
-    let mut f = match File::open(path) {
+    let mut f = match open_regular(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return KeyRead::Missing,
-        // Windows does not open a directory as a file: say what it is
-        Err(_) if path.is_dir() => return KeyRead::NotAFile,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => return KeyRead::NotAFile,
         Err(_) => return KeyRead::Unreadable,
     };
     let Ok(meta) = f.metadata() else {
         return KeyRead::Unreadable;
     };
-    if !meta.is_file() {
-        return KeyRead::NotAFile;
-    }
     if !private(&meta) {
         return KeyRead::NotPrivate;
     }

@@ -138,6 +138,10 @@ impl Worker {
 /// read as a regular file, `program_mismatch` when the bytes do not hash to the pin.
 fn open_pinned(path: &Path, pin: &str) -> Result<std::fs::File, &'static str> {
     use sha2::{Digest, Sha256};
+    // asked before it is opened too: opening a named pipe that nobody writes to waits for ever
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err("program_unreadable");
+    }
     let mut f = std::fs::File::open(path).map_err(|_| "program_unreadable")?;
     if !f.metadata().map_err(|_| "program_unreadable")?.is_file() {
         return Err("program_unreadable");
