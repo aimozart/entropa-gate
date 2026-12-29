@@ -8,21 +8,26 @@
 //!   "byte": 0..255 (insert), "expect": "refuse"|"accept"}]}
 //! "at" picks the byte, or for line operations the line, as a fraction of the file. A case counts as accepted when
 //! `check --anchor` on the changed copy succeeds; the anchor is a signed one taken before the change.
-// Unix only: loads the node key
-#![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
     clippy::print_stdout
 )]
+#[cfg(unix)]
 use serde_json::{json, Value};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::io::Write;
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 
+#[cfg(unix)]
 fn gate(args: &[&str], stdin: &[u8]) -> bool {
     let mut child = Command::new(env!("CARGO_BIN_EXE_entropa-gate"))
         .args(args)
@@ -36,6 +41,7 @@ fn gate(args: &[&str], stdin: &[u8]) -> bool {
     child.wait().unwrap().success()
 }
 
+#[cfg(unix)]
 /// A copy of the node directory, directory modes included.
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir(to).unwrap();
@@ -51,6 +57,7 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+#[cfg(unix)]
 fn change(data: &[u8], op: &str, at: f64, byte: Option<u64>) -> Vec<u8> {
     let pick = |len: usize| ((at * len as f64) as usize).min(len.saturating_sub(1));
     let mut out = data.to_vec();
@@ -94,6 +101,7 @@ fn change(data: &[u8], op: &str, at: f64, byte: Option<u64>) -> Vec<u8> {
     out
 }
 
+#[cfg(unix)]
 /// The counts for the set in `bytes`; nothing is parsed unless the bytes have the hash `sha`.
 fn round(bytes: &[u8], sha: &str) -> Value {
     assert!(
@@ -205,6 +213,8 @@ fn round(bytes: &[u8], sha: &str) -> Value {
     json!({"schema": "ledger-tamper-report-v1", "set_sha256": sha, "records": records, "cases": cases.len(), "classes": classes})
 }
 
+// Unix only: loads the node key
+#[cfg(unix)]
 #[test]
 #[ignore = "a round on a given set: see the head of this file"]
 fn the_round_on_the_given_set() {
@@ -228,8 +238,10 @@ fn the_round_on_the_given_set() {
     println!("{report}");
 }
 
+#[cfg(unix)]
 const DEV: &[u8] = include_bytes!("fixtures/ledger_round_dev.json");
 
+#[cfg(unix)]
 fn failed(report: &Value) -> Vec<String> {
     report["classes"]
         .as_object()
@@ -240,6 +252,8 @@ fn failed(report: &Value) -> Vec<String> {
         .collect()
 }
 
+// Unix only: loads the node key
+#[cfg(unix)]
 #[test]
 fn the_runner_finds_nothing_wrong_on_the_development_set() {
     let report = round(DEV, &hex::encode(Sha256::digest(DEV)));
@@ -247,6 +261,8 @@ fn the_runner_finds_nothing_wrong_on_the_development_set() {
     assert_eq!(failed(&report), Vec::<String>::new());
 }
 
+// Unix only: loads the node key
+#[cfg(unix)]
 #[test]
 fn the_runner_counts_a_wrong_answer_in_each_direction() {
     let set = br#"{"schema":"ledger-tamper-v1","records":3,"cases":[
@@ -258,6 +274,8 @@ fn the_runner_counts_a_wrong_answer_in_each_direction() {
     assert_eq!(failed(&report), ["a", "b"]);
 }
 
+// Unix only: loads the node key
+#[cfg(unix)]
 #[test]
 #[should_panic(expected = "nothing was parsed")]
 fn the_runner_refuses_a_set_with_another_hash() {
