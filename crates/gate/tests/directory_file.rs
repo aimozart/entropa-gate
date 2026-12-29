@@ -438,7 +438,11 @@ fn df10_revocations_that_cannot_be_compared_are_said_so() {
     use std::os::unix::fs::PermissionsExt;
     let n = node();
     let good = actor(&entropa_core::Probe::spawn().pubkey_hex());
-    assert_eq!(set(&n, &[good.clone()]), "", "nothing was stored before");
+    assert_eq!(
+        set(&n, std::slice::from_ref(&good)),
+        "",
+        "nothing was stored before"
+    );
     let stored = n.dir.join("approvals-directory.json");
     std::fs::write(&stored, with("revokedat", json!(0))).unwrap();
     std::fs::set_permissions(&stored, PermissionsExt::from_mode(0o600)).unwrap();
