@@ -24,7 +24,7 @@ Each stage was built on its own working branch off the previous one. "Red" is th
 | S3b approvals tests | (this branch) | entropa-approvals stubs and 25 contract tests; 23 red | s3b-red.txt | s3b-tooling.txt | red by design |
 | S3c approvals implementation | (this branch) | entropa-approvals green; attestation = direction only; mutation 132/133; fuzz clean | s3b-red.txt, s3c-red.txt | s3c-check.txt, s3c-count-tests.txt, s3c-mutants-final.txt, s3c-fuzz.txt | 401 / 412 |
 | S4b Cedar tests | (this branch) | ADR 0018, entropa-policy stubs and 21 tests (19 red), reference Cedar schema and policies | s4b-red.txt | s4b-tooling.txt, docs/adr/0018 | red by design |
-| S4c Cedar implementation | (this branch) | entropa-policy green; role from signed directory; fail closed; approvals key-order fix | s4b-red.txt | s4c-check.txt, s4c-count-tests.txt, s4c-mutants-fuzz.txt | 442 default |
+| S4c Cedar implementation | (this branch) | entropa-policy green; role from the actor directory, which carries no signature; fail closed; approvals key-order fix | s4b-red.txt | s4c-check.txt, s4c-count-tests.txt, s4c-mutants-fuzz.txt | 442 default |
 | S4d policy hardening | (this branch) | request-trusting engine behind off-by-default feature; new_bound | s4d-red-mutants.txt | s4d-check.txt, s4d-count-tests.txt | see file |
 | S2i hook heredocs | (this branch) | heredoc/here-string/continuation handling, nothing hidden; false positives on replay 6/32 to 0/32; fuzz clean | s2i-red.txt | s2i-green.txt, s2i-replay.txt, s2i-fuzz.txt, s2i-check.txt | 370 / 381 |
 | S2j hook audit order | (this branch) | audit seal and verifier independent of serde_json key order | s2j-red-and-trial.txt | s2j-check.txt, s2j-count-tests.txt | see file |
