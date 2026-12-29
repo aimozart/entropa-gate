@@ -691,3 +691,42 @@ fn rn21_many_sets_at_once_in_a_node_without_the_lock_file_all_end_well() {
     }
     assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn22_a_set_does_not_wait_without_end_for_another_that_holds_the_lock_and_says_why() {
+    let n = node();
+    let before = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
+    // another set holds the lock for `secs` (at most: it lets go as soon as this one has answered)
+    let held = |secs: u64, list: &[u8]| {
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(n.dir.join(".revocations.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let start = std::time::Instant::now();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| set_revocations(&n.dir, list));
+            while !t.is_finished() && start.elapsed().as_secs() < secs {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let waited = !t.is_finished();
+            lock.unlock().unwrap();
+            (waited, t.join().unwrap().map_err(|e| e.to_string()))
+        })
+    };
+    // one that never goes on
+    let (waited, answer) = held(20, &empty_revocations(&n.issuer, NOW + 1));
+    assert!(!waited, "still waiting after 20 s");
+    let e = answer.unwrap_err();
+    assert!(
+        e.contains(".revocations.lock") && e.contains("10 s") && e.contains("not set"),
+        "{e}"
+    );
+    assert!(std::fs::read(n.dir.join("work-revocations.bin")).unwrap() == before);
+    // control: one that ends after 3 s is waited for
+    let list = empty_revocations(&n.issuer, NOW + 2);
+    assert_eq!(held(3, &list), (true, Ok(())));
+    assert!(std::fs::read(n.dir.join("work-revocations.bin")).unwrap() == list);
+}

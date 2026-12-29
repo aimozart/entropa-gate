@@ -16,16 +16,17 @@ use entropa_approvals::{
 };
 use entropa_core::merkle::{leaf_hash, root as merkle_root};
 use entropa_core::transparency_log::{decode_record, TransparencyLog};
+use entropa_core::Probe;
 use entropa_ledger::{
-    decode_event, work_fields, FileStore, Handle, Kind, LedgerError, LedgerStore, Severity,
-    WorkCode, WorkMeta,
+    decode_event, work_fields, EventFields, FileStore, Handle, Kind, LedgerError, LedgerStore,
+    Severity, WorkCode, WorkMeta,
 };
 use entropa_nodecore::{
-    append_record_v2, append_v2_to, verify_ledger, NodeError, Receipt, StoreStage,
+    append_record_v2, append_v2_to, covered_records, verify_ledger, NodeError, Receipt, StoreStage,
 };
 use entropa_tokens::{verify_a_seen, Policy, RevocationsSeen, Trust};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// The event types a work ledger records (closed).
@@ -225,7 +226,7 @@ pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
             GateError::Invalid("not a revocation list signed by the configured issuer".into())
         })?;
     // one set at a time, so two racing sets end with the newer list in force whatever their order
-    let _held = revocations_lock(dir, None)?;
+    let _held = revocations_lock(dir, SET_WAITS_FOR_SET)?;
     let seen = entropa_tokens::RevocationsSeen::default();
     let kept = read_newest(dir)?;
     let in_force = stamp_in_force(dir, &trust, &key_id);
@@ -297,9 +298,12 @@ fn newest_text<'a>(newest: impl Iterator<Item = (&'a str, u64)>) -> String {
 /// How long a record waits for a set to end. A set holds the lock for a few small writes; past this it is stopped or stuck.
 const RECORD_WAITS_FOR_SET: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long a set waits for another one before it gives up and says so.
+const SET_WAITS_FOR_SET: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The lock every revocation-list set holds (an operating-system lock on `.revocations.lock`, released when the process ends).
-/// Waits for it without limit, or for `at_most`.
-fn revocations_lock(dir: &Path, at_most: Option<std::time::Duration>) -> Res<std::fs::File> {
+/// Waits for it for `at_most`.
+fn revocations_lock(dir: &Path, at_most: std::time::Duration) -> Res<std::fs::File> {
     let fail = || GateError::Io("cannot take the revocation lock".into());
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true).create_new(true);
@@ -310,10 +314,6 @@ fn revocations_lock(dir: &Path, at_most: Option<std::time::Duration>) -> Res<std
     }
     let at = dir.join(".revocations.lock");
     let f = entropa_core::key_read::open_lock(&at, || o.open(&at)).map_err(|_| fail())?;
-    let Some(at_most) = at_most else {
-        f.lock().map_err(|_| fail())?;
-        return Ok(f);
-    };
     let start = std::time::Instant::now();
     loop {
         match f.try_lock() {
@@ -321,7 +321,13 @@ fn revocations_lock(dir: &Path, at_most: Option<std::time::Duration>) -> Res<std
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < at_most => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            Err(_) => return Err(fail()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(GateError::Io(format!(
+                    "another process has held .revocations.lock for {} s, so the revocation list was not set: end that process (it may be stopped or stuck), then set the list again",
+                    at_most.as_secs()
+                )))
+            }
+            Err(std::fs::TryLockError::Error(_)) => return Err(fail()),
         }
     }
 }
@@ -372,7 +378,7 @@ fn read_newest(dir: &Path) -> Res<Option<Vec<(String, u64)>>> {
 /// writes (`revocation_invalid`). A node set up before the times were kept has no such file and compares nothing.
 fn list_in_force(dir: &Path) -> Result<(Vec<u8>, RevocationsSeen), WorkError> {
     const BAD: WorkError = WorkError::Refused("revocation_invalid");
-    let _held = revocations_lock(dir, Some(RECORD_WAITS_FOR_SET)).ok();
+    let _held = revocations_lock(dir, RECORD_WAITS_FOR_SET).ok();
     let kept = read_newest(dir);
     let list = read_trusted(dir, IN_FORCE_FILE).ok_or(WorkError::Refused("revocation_missing"))?;
     let seen = RevocationsSeen::default();
@@ -598,12 +604,16 @@ pub fn record_work(
     // what is kept in the outbox: the checked work block, the handle and the time (never the token)
     let pending = json!({"handle": handle.as_str(), "ts": ts, "work": work_json(&meta)});
     // older events waiting in the outbox go first; if they cannot, this one waits behind them
-    if replay_outbox(dir, now).is_err() {
+    let mut ledger = WorkLedger::default();
+    if ledger.replay_outbox(dir).is_err() {
+        drop(ledger);
         queue(dir, &pending)?;
         return Err(WorkError::Queued);
     }
     // the receipt is the one the append made under the writer lock, never a later re-read
-    match append_pending(dir, &pending) {
+    let appended = append_pending(dir, &mut ledger, &pending, Holds::Any);
+    drop(ledger);
+    match appended {
         Ok(Some(r)) => Ok(WorkReceipt {
             index: r.index,
             size: r.size,
@@ -1014,30 +1024,123 @@ fn event_key(handle: Handle, ts: u64, meta: &WorkMeta) -> String {
     format!("{}|{ts}|{}", handle.as_str(), work_json(meta))
 }
 
-/// Whether the open work store already holds this event (same writer handle, time and work block).
-fn already_recorded(store: &FileStore, key: &str) -> Result<bool, WorkError> {
-    let undecodable = || WorkError::Io("the work ledger does not decode".into());
-    for i in 0..store.len() {
-        let rec = store.record(i).ok_or_else(undecodable)?;
-        let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
-        let ev = decode_event(&payload).map_err(|_| undecodable())?;
-        if let Some(w) = &ev.fields.work {
-            if event_key(ev.fields.handle, ev.fields.ts, w) == key {
-                return Ok(true);
+/// Which records count as holding an event when it is looked for before an append.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// Only a record a checkpoint covers. A record a stopped writer left without its checkpoint is set aside by the next append,
+    /// so an event waiting in the outbox may leave it only when a covered record holds it.
+    Covered,
+    /// Any record in the file.
+    Any,
+}
+
+/// The work ledger as one call uses it: opened for writing, read and checked whole once, at the call's first append, and then held
+/// open (with its writer lock) for every later append of the same call.
+#[derive(Default)]
+struct WorkLedger {
+    /// The node's signer and its key id.
+    signer: Option<(Probe, String)>,
+    open: Option<OpenLedger>,
+}
+
+/// An open work store with the events it holds.
+struct OpenLedger {
+    store: FileStore,
+    /// Each event's identity and the first record that holds it, up to the first record that does not decode.
+    events: HashMap<String, usize>,
+    /// The first record that does not decode, if there is one.
+    undecodable: Option<usize>,
+}
+
+impl OpenLedger {
+    fn open(dir: &Path) -> Result<OpenLedger, WorkError> {
+        let store = FileStore::open(&dir.join(WORK)).map_err(|_| WorkError::Queued)?;
+        let mut l = OpenLedger {
+            store,
+            events: HashMap::new(),
+            undecodable: None,
+        };
+        for i in 0..l.store.len() {
+            let ev = l
+                .store
+                .record(i)
+                .and_then(|rec| decode_record(&rec).ok())
+                .and_then(|(payload, _)| decode_event(&payload).ok());
+            let Some(ev) = ev else {
+                l.undecodable = Some(i);
+                break;
+            };
+            if let Some(w) = &ev.fields.work {
+                let key = event_key(ev.fields.handle, ev.fields.ts, w);
+                l.events.entry(key).or_insert(i);
             }
         }
+        Ok(l)
     }
-    Ok(false)
+
+    /// Whether the ledger already holds this event (same writer handle, time and work block). An event not found before a record
+    /// that does not decode is an error: that record might hold it.
+    fn holds(&self, key: &str, holds: Holds) -> Result<bool, WorkError> {
+        let upto = match holds {
+            Holds::Covered => covered_records(&self.store),
+            Holds::Any => self.store.len(),
+        };
+        if self.events.get(key).is_some_and(|i| *i < upto) {
+            return Ok(true);
+        }
+        match self.undecodable {
+            Some(i) if i < upto => Err(WorkError::Io("the work ledger does not decode".into())),
+            _ => Ok(false),
+        }
+    }
+
+    /// Append one event under a checkpoint. The append sets aside the records no checkpoint covers, so they are forgotten here too.
+    fn append(
+        &mut self,
+        signer: &Probe,
+        fields: &EventFields,
+        key: String,
+    ) -> Result<Receipt, NodeError> {
+        let covered = covered_records(&self.store);
+        let uncovered = covered < self.store.len();
+        let r = append_v2_to(&mut self.store, signer, fields)?;
+        if uncovered {
+            self.events.retain(|_, i| *i < covered);
+            self.undecodable = self.undecodable.filter(|i| *i < covered);
+        }
+        self.events.insert(key, covered);
+        Ok(r)
+    }
+}
+
+/// Say on stderr, in one line each, which records without a checkpoint this append set aside. A stderr that takes nothing never
+/// stops the append (the writer lock is held here).
+fn say_set_aside(r: &Receipt) {
+    use std::io::Write;
+    for line in &r.set_aside {
+        let _ = writeln!(std::io::stderr(), "ledger: {line}");
+    }
 }
 
 /// Append one checked pending event (work block, handle, time) to the work ledger, unless the ledger already holds it: `Some`
 /// receipt when appended, `None` when it was already there (nothing written). The check, the append and the receipt happen under
 /// one hold of the writer lock, so two writers never append one event twice and a receipt always names its own record. A store
 /// that cannot be opened (another writer holds it) or written gives `Queued`.
-fn append_pending(dir: &Path, v: &Value) -> Result<Option<Receipt>, WorkError> {
+fn append_pending(
+    dir: &Path,
+    ledger: &mut WorkLedger,
+    v: &Value,
+    holds: Holds,
+) -> Result<Option<Receipt>, WorkError> {
     let malformed = || WorkError::Io("an outbox entry is malformed".into());
-    let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
-    let key_id = entropa_approvals::key_id(&probe.pubkey_hex());
+    if ledger.signer.is_none() {
+        let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+        let key_id = entropa_approvals::key_id(&probe.pubkey_hex());
+        ledger.signer = Some((probe, key_id));
+    }
+    let Some((probe, key_id)) = &ledger.signer else {
+        return Err(malformed());
+    };
     let meta = work_from_json(&v["work"]).ok_or_else(malformed)?;
     let handle = v["handle"]
         .as_str()
@@ -1045,13 +1148,19 @@ fn append_pending(dir: &Path, v: &Value) -> Result<Option<Receipt>, WorkError> {
         .ok_or_else(malformed)?;
     let ts = v["ts"].as_u64().ok_or_else(malformed)?;
     let key = event_key(handle, ts, &meta);
-    let fields = work_fields(meta, handle, &key_id, ts).map_err(|_| malformed())?;
-    let mut store = FileStore::open(&dir.join(WORK)).map_err(|_| WorkError::Queued)?;
-    if already_recorded(&store, &key)? {
+    let fields = work_fields(meta, handle, key_id, ts).map_err(|_| malformed())?;
+    let open = match &mut ledger.open {
+        Some(o) => o,
+        none => none.insert(OpenLedger::open(dir)?),
+    };
+    if open.holds(&key, holds)? {
         return Ok(None);
     }
-    match append_v2_to(&mut store, &probe, &fields) {
-        Ok(r) => Ok(Some(r)),
+    match open.append(probe, &fields, key) {
+        Ok(r) => {
+            say_set_aside(&r);
+            Ok(Some(r))
+        }
         Err(NodeError::Store(StoreStage::Open | StoreStage::Append, _)) => Err(WorkError::Queued),
         Err(e) => Err(WorkError::Io(e.to_string())),
     }
@@ -1084,8 +1193,12 @@ pub fn outbox_status(dir: &Path) -> OutboxStatus {
     }
 }
 
-/// Whether a pending entry has every part an append needs, in the shape its event needs.
+/// Whether a pending entry has every part an append needs, in the shape its event needs, and nothing the node does not write.
 fn well_formed(v: &Value) -> bool {
+    let known = |k: &String| ["handle", "ts", "work"].contains(&k.as_str());
+    if !v.as_object().is_some_and(|o| o.keys().all(known)) {
+        return false;
+    }
     let Some(meta) = work_from_json(&v["work"]) else {
         return false;
     };
@@ -1101,77 +1214,85 @@ pub fn outbox_pending(dir: &Path) -> usize {
 
 /// Append every event waiting in the outbox, in order; returns how many were appended. An event is moved to `outbox/done/` only after
 /// its record and checkpoint are written; a failed append leaves it (and every later one) waiting. An event the ledger already holds
-/// (its move to `done/` failed after the append) is not appended again, only moved. An entry that can never be appended (not JSON,
+/// under a checkpoint (its move to `done/` failed after the append) is not appended again, only moved; one whose record a stop left
+/// without a checkpoint is appended again. An entry that can never be appended (not JSON,
 /// or not the shape of a work event) is moved to `outbox/stuck/`, named by [`outbox_status`], and the later events go on.
 pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
-    node_dir_private(dir)?;
-    let out = dir.join("outbox");
-    // the outbox and its done/ and stuck/ directories, where they exist, follow no link
-    for d in [out.clone(), out.join("done"), out.join("stuck")] {
-        if std::fs::symlink_metadata(&d).is_ok() && !plain_dir(&d) {
-            return Err(WorkError::Io("the outbox is not a plain directory".into()));
+    WorkLedger::default().replay_outbox(dir)
+}
+
+impl WorkLedger {
+    /// [`replay_outbox`] into this ledger, which the caller may go on to append to.
+    fn replay_outbox(&mut self, dir: &Path) -> Result<usize, WorkError> {
+        node_dir_private(dir)?;
+        let out = dir.join("outbox");
+        // the outbox and its done/ and stuck/ directories, where they exist, follow no link
+        for d in [out.clone(), out.join("done"), out.join("stuck")] {
+            if std::fs::symlink_metadata(&d).is_ok() && !plain_dir(&d) {
+                return Err(WorkError::Io("the outbox is not a plain directory".into()));
+            }
+            if std::fs::symlink_metadata(&d).is_ok() && !owner_only_writable(dir, &d) {
+                return Err(WorkError::Io("the outbox may be written by others".into()));
+            }
         }
-        if std::fs::symlink_metadata(&d).is_ok() && !owner_only_writable(dir, &d) {
-            return Err(WorkError::Io("the outbox may be written by others".into()));
-        }
-    }
-    let mut n = 0;
-    for p in pending_files(dir) {
-        // an entry anyone but the node user could have written is not replayed (it stays where it is)
-        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file())
-            && !owner_only_writable(dir, &p)
-        {
-            return Err(WorkError::Io(
-                "an outbox entry may be written by others".into(),
-            ));
-        }
-        let text = match read_entry(dir, &p) {
-            Ok(t) => t,
-            // replaced since the check above by one others may write: refused like it
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+        let mut n = 0;
+        for p in pending_files(dir) {
+            // an entry anyone but the node user could have written is not replayed (it stays where it is)
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file())
+                && !owner_only_writable(dir, &p)
+            {
                 return Err(WorkError::Io(
                     "an outbox entry may be written by others".into(),
-                ))
+                ));
             }
-            // another writer replayed it meanwhile
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            // a link, not a plain file, or larger than any event: set aside unread, like a malformed entry
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => None,
-            Err(_) => return Err(WorkError::Io("cannot read the outbox".into())),
-        };
-        // strict, as the trust file: of a key given twice one value would be dropped before the event is signed
-        let v = match text.as_deref().map(entropa_witness::strict_json::from_str) {
-            Some(Ok(v)) if well_formed(&v) => v,
-            _ => {
-                let aside = dir.join("outbox/stuck");
-                let mut b = std::fs::DirBuilder::new();
-                // owner-only whatever the umask, so the next replay never refuses it
-                #[cfg(unix)]
-                std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-                b.recursive(true)
-                    .create(&aside)
-                    .and_then(|()| {
-                        std::fs::rename(&p, aside.join(p.file_name().unwrap_or_default()))
-                    })
-                    .map_err(|_| {
-                        WorkError::Io("cannot set a malformed outbox entry aside".into())
-                    })?;
-                continue;
+            let text = match read_entry(dir, &p) {
+                Ok(t) => t,
+                // replaced since the check above by one others may write: refused like it
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(WorkError::Io(
+                        "an outbox entry may be written by others".into(),
+                    ))
+                }
+                // another writer replayed it meanwhile
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                // a link, not a plain file, or larger than any event: set aside unread, like a malformed entry
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => None,
+                Err(_) => return Err(WorkError::Io("cannot read the outbox".into())),
+            };
+            // strict, as the trust file: of a key given twice one value would be dropped before the event is signed
+            let v = match text.as_deref().map(entropa_witness::strict_json::from_str) {
+                Some(Ok(v)) if well_formed(&v) => v,
+                _ => {
+                    let aside = dir.join("outbox/stuck");
+                    let mut b = std::fs::DirBuilder::new();
+                    // owner-only whatever the umask, so the next replay never refuses it
+                    #[cfg(unix)]
+                    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+                    b.recursive(true)
+                        .create(&aside)
+                        .and_then(|()| {
+                            std::fs::rename(&p, aside.join(p.file_name().unwrap_or_default()))
+                        })
+                        .map_err(|_| {
+                            WorkError::Io("cannot set a malformed outbox entry aside".into())
+                        })?;
+                    continue;
+                }
+            };
+            let appended = append_pending(dir, self, &v, Holds::Covered)?.is_some();
+            let to = dir
+                .join("outbox/done")
+                .join(p.file_name().unwrap_or_default());
+            match std::fs::rename(&p, &to) {
+                Ok(()) => {}
+                // another writer moved it after it was appended once (the check above is under the writer lock)
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(WorkError::Io("cannot move an outbox entry to done".into())),
             }
-        };
-        let appended = append_pending(dir, &v)?.is_some();
-        let to = dir
-            .join("outbox/done")
-            .join(p.file_name().unwrap_or_default());
-        match std::fs::rename(&p, &to) {
-            Ok(()) => {}
-            // another writer moved it after it was appended once (the check above is under the writer lock)
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(WorkError::Io("cannot move an outbox entry to done".into())),
+            n += usize::from(appended);
         }
-        n += usize::from(appended);
+        Ok(n)
     }
-    Ok(n)
 }
 
 /// The largest `node.pub` read; the key it holds is under 4 KiB of text.

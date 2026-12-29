@@ -92,17 +92,22 @@ fn after_v3() -> NodeError {
     )
 }
 
-/// Set aside the records no checkpoint covers (a writer died between a record line and its checkpoint), so the store again
-/// holds only acknowledged, checkpointed records before this append is written.
-fn set_aside_uncovered(store: &mut FileStore) -> Result<Vec<String>, NodeError> {
-    let covered = match store.any_checkpoints().last() {
+/// How many records of the store its last checkpoint covers. Any after them were never acknowledged, and the next append sets them
+/// aside.
+pub fn covered_records(store: &FileStore) -> usize {
+    match store.any_checkpoints().last() {
         Some(AnyCheckpoint::V1(c)) => c.size,
         Some(AnyCheckpoint::V2(c)) => c.size,
         Some(AnyCheckpoint::V3(c)) => c.size,
         None => 0,
-    };
+    }
+}
+
+/// Set aside the records no checkpoint covers (a writer died between a record line and its checkpoint), so the store again
+/// holds only acknowledged, checkpointed records before this append is written.
+fn set_aside_uncovered(store: &mut FileStore) -> Result<Vec<String>, NodeError> {
     store
-        .set_aside_records_after(covered)
+        .set_aside_records_after(covered_records(store))
         .map(|line| line.into_iter().collect())
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))
 }
