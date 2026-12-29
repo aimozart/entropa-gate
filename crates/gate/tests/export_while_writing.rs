@@ -151,3 +151,61 @@ fn ew2_a_ledger_that_stays_half_written_is_copied_as_it_is_and_soon() {
         assert!(verify_work(&out).is_err(), "{what}: verifies");
     }
 }
+
+// Unix only: makes a node key, a named pipe and a link
+#[cfg(unix)]
+#[test]
+fn ew3_a_file_that_becomes_a_pipe_or_a_broken_link_between_two_reads_is_refused_and_nothing_is_written(
+) {
+    let t = tempfile::tempdir().unwrap();
+    let (_, first, second) = two_records(t.path());
+    // an append under way: the first read is not taken, so there is a second one
+    let under_way = [second[0].clone(), first[1].clone()];
+    let mut wrong = Vec::new();
+    for name in ["records.log", "checkpoints.log", "witnesses.log"] {
+        for kind in ["a pipe", "a broken link"] {
+            let what = format!("{name} becomes {kind}");
+            let mut judged = false;
+            for round in 0..20 {
+                let dir = t.path().join(format!("{what} {round}"));
+                std::fs::create_dir_all(dir.join("work")).unwrap();
+                std::fs::copy(t.path().join("node/node.pub"), dir.join("node.pub")).unwrap();
+                for (f, bytes) in LOGS.iter().zip(&under_way) {
+                    std::fs::write(dir.join("work").join(f), bytes).unwrap();
+                }
+                let other = dir.join("other");
+                if kind == "a pipe" {
+                    let made = std::process::Command::new("mkfifo").arg(&other).status();
+                    assert!(made.unwrap().success());
+                } else {
+                    std::os::unix::fs::symlink("nowhere", &other).unwrap();
+                }
+                let out = dir.join("out");
+                let (tx, rx) = std::sync::mpsc::channel();
+                let start = Instant::now();
+                let (from, to) = (dir.clone(), out.clone());
+                // not joined: an export that waits for the pipe never ends
+                std::thread::spawn(move || {
+                    tx.send(export_work(&from, &to).map_err(|e| e.to_string()))
+                });
+                std::thread::sleep(Duration::from_millis(40));
+                std::fs::rename(&other, dir.join("work").join(name)).unwrap();
+                if start.elapsed() > Duration::from_millis(120) {
+                    continue;
+                }
+                judged = true;
+                match rx.recv_timeout(Duration::from_secs(20)) {
+                    Ok(Err(e)) if e.contains(name) => {}
+                    Err(_) => wrong.push(format!("{what}: waited for")),
+                    other => wrong.push(format!("{what}: {other:?}")),
+                }
+                if out.exists() {
+                    wrong.push(format!("{what}: something was written"));
+                }
+                break;
+            }
+            assert!(judged, "{what}: the machine is too busy to judge");
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
