@@ -132,3 +132,46 @@ fn b8_policy_count_limit_at_the_edge() {
     assert!(load(256).is_ok());
     assert!(is_limit(load(257)));
 }
+
+#[test]
+fn b9_two_policies_that_show_the_same_id_are_refused() {
+    let load = |p: &str| Engine::new_bound(SCHEMA, p, entropa_approvals::Directory::default());
+    let policy =
+        |id: &str| format!("{id} permit(principal, action == Action::\"read_log\", resource);\n");
+    assert!(load(&(policy("@id(\"a\")") + &policy("@id(\"b\")"))).is_ok());
+    // policies without an @id show the parser's own ids, which differ
+    assert!(load(&(policy("") + &policy(""))).is_ok());
+    for two in [
+        policy("@id(\"a\")") + &policy("@id(\"a\")"),
+        // the second one's own id, given to the first by hand
+        policy("@id(\"policy1\")") + &policy(""),
+    ] {
+        assert!(
+            matches!(load(&two), Err(PolicyError::Validation(_))),
+            "taken: {two}"
+        );
+    }
+}
+
+#[test]
+fn b10_the_policy_count_limit_counts_templates() {
+    let many = |policies: usize, templates: usize| {
+        let mut s: String = (0..policies)
+            .map(|i| {
+                format!(
+                    "@id(\"p{i}\") permit(principal, action == Action::\"read_log\", resource);\n"
+                )
+            })
+            .collect();
+        for i in 0..templates {
+            s += &format!("@id(\"t{i}\") permit(principal == ?principal, action == Action::\"read_log\", resource);\n");
+        }
+        s
+    };
+    let load = |p: usize, t: usize| {
+        Engine::new_bound(SCHEMA, &many(p, t), entropa_approvals::Directory::default())
+    };
+    assert!(load(255, 1).is_ok());
+    assert!(is_limit(load(256, 1)));
+    assert!(is_limit(load(0, 257)));
+}
