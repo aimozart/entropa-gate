@@ -4,11 +4,16 @@
 #   sh node-backup.sh restore ARCHIVE NEW_DIR --sha256 HEX [--anchor FILE]
 # THE ARCHIVE HOLDS THE PRIVATE KEY. Keep it as you keep the key, and encrypt it before it leaves the machine.
 # Keep the printed sha256, and a later anchor, somewhere else: without them an older backup cannot be told from the newest.
-# GATE names the entropa-gate program (default: entropa-gate on PATH).
+# GATE names the entropa-gate program (default: entropa-gate on PATH, or else the one installed together with this script).
 set -eu
 umask 077
-GATE=${GATE:-entropa-gate}
 die() { echo "refused: $*" >&2; exit 1; }
+if [ -z "${GATE:-}" ]; then
+  GATE=entropa-gate
+  # installed as PREFIX/share/entropa-gate/node-backup.sh, the program is PREFIX/bin/entropa-gate
+  here=$(cd "$(dirname "$0")" && pwd)
+  case "$here" in */share/entropa-gate) command -v "$GATE" >/dev/null 2>&1 || [ ! -x "$here/../../bin/entropa-gate" ] || GATE="$here/../../bin/entropa-gate" ;; esac
+fi
 # What an archive may hold. The one rule, judged on the archive itself, by backup (on the one it has just made) and by
 # restore: no path leaving the archive or holding two dots in a row, and nothing but plain files and directories.
 judge() {
@@ -26,6 +31,7 @@ while [ $# -gt 0 ]; do
   case "$1" in --config) config=$2 ;; --sha256) want=$2 ;; --anchor) outside=$2 ;; *) usage ;; esac
   shift 2
 done
+command -v "$GATE" >/dev/null 2>&1 || die "the program $GATE was not found; name it: GATE=/path/to/entropa-gate sh $0 ..."
 stage=""
 trap '[ -z "$stage" ] || rm -rf "$stage"' EXIT
 # a signal must end in that cleanup too: some shells do not run the EXIT trap when a signal kills them

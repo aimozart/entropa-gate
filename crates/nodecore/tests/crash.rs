@@ -5,9 +5,11 @@
 //! Synthetic data only.
 #![cfg(all(unix, feature = "faults"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod scratch;
 use entropa_core::Probe;
 use entropa_ledger::Kind;
 use entropa_nodecore::{append, decision_fields, verify_ledger, NodeError};
+use scratch::Scratch;
 use std::io::{BufRead, BufReader};
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
@@ -19,11 +21,9 @@ use std::time::Duration;
 const CHILD_DIR: &str = "ENTROPA_CRASH_CHILD_DIR";
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
-fn dir(tag: &str) -> PathBuf {
+fn dir(tag: &str) -> Scratch {
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("nodecore-crash-{tag}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    Scratch::new(&format!("nodecore-crash-{tag}-{}-{n}", std::process::id()))
 }
 fn probe() -> Probe {
     Probe::from_signing_key_hex(&format!("{:02x}", 11u8).repeat(32)).unwrap()

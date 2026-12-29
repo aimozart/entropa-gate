@@ -2,6 +2,8 @@
 //! returns an answer, counts as an accepted attack. Bar: 0 accepted per class (95 percent upper bound for 0 of 300 is 0.0099), plus a control of 300 valid requests that must all be
 //! allowed. Tokens are real and signed. The seeds are fixed. Synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../../nodecore/tests/scratch/mod.rs"]
+mod scratch;
 use entropa_core::Probe;
 use entropa_tiers::adapters::{EgressAdapter, LedgerSink, MemoryMeter, SealedRetrieval};
 use entropa_tiers::cedar::CedarPolicy;
@@ -53,7 +55,7 @@ impl Lcg {
 
 struct Sw {
     seed: String,
-    dirs: RefCell<Vec<std::path::PathBuf>>,
+    dirs: RefCell<Vec<scratch::Scratch>>,
     cur: RefCell<Option<LedgerSink>>,
     count: Cell<u32>,
     total: Cell<u32>,
@@ -69,13 +71,13 @@ impl RecordSink for Sw {
             return self.badsink.write(r);
         }
         if self.count.get() >= 300 || self.cur.borrow().is_none() {
-            let dir = std::env::temp_dir().join(format!(
+            let own = scratch::Scratch::new(&format!(
                 "at2b-bat-{}-{}",
                 std::process::id(),
                 self.dirs.borrow().len()
             ));
-            std::fs::create_dir_all(&dir).unwrap();
-            self.dirs.borrow_mut().push(dir.clone());
+            let dir = own.to_path_buf();
+            self.dirs.borrow_mut().push(own);
             *self.cur.borrow_mut() = Some(LedgerSink::new(dir, Box::new(seed_probe(&self.seed))));
             self.count.set(0);
         }

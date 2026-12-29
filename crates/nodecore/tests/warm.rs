@@ -4,9 +4,11 @@
 //! to the same length and the modification time was put back. A verify is always a full read, and the append after it is
 //! checked in full again. Synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod scratch;
 use entropa_core::Probe;
 use entropa_ledger::Kind;
 use entropa_nodecore::{append, decision_fields, verify_ledger, NodeError};
+use scratch::Scratch;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -16,11 +18,9 @@ const K: u64 = 1000;
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
-fn dir(tag: &str) -> PathBuf {
+fn dir(tag: &str) -> Scratch {
     let k = SEQ.fetch_add(1, Ordering::SeqCst);
-    let d = std::env::temp_dir().join(format!("nodecore-warm-{tag}-{}-{k}", std::process::id()));
-    fs::create_dir_all(&d).unwrap();
-    d
+    Scratch::new(&format!("nodecore-warm-{tag}-{}-{k}", std::process::id()))
 }
 fn probe() -> Probe {
     Probe::from_signing_key_hex(&format!("{:02x}", 15u8).repeat(32)).unwrap()

@@ -7,7 +7,7 @@ fail=0
 ok()  { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
 P="$W/pkg"; mkdir -p "$P"
-cp packaging/pkg1/*.sh "$P/"
+cp packaging/pkg1/*.sh scripts/node-backup.sh "$P/"
 for f in entropa-gate entropa-release; do printf '#!/bin/sh\nexit 0\n' > "$P/$f"; chmod 755 "$P/$f"; done
 echo 1.0 > "$P/VERSION"; : > "$P/MANIFEST.json"; : > "$P/SHA256SUMS"
 ins() { sh "$P/install.sh" --pubkey ab --prefix "$1" >/dev/null 2>&1; }

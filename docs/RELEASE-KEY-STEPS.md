@@ -2,7 +2,7 @@
 
 These keys sign the Linux package. Only the owner makes, keeps and uses them, by hand. They are not the key of a node
 (`docs/RUNBOOK-KEYS.md`). No real release key exists yet. The commands under Make and Keep were tried with throwaway keys on 2026-12-29, and
-the package build with a throwaway key directory without a password. `release-rehearsal.sh` as a whole has not been run with a key directory yet.
+`release-rehearsal.sh` as a whole with a throwaway key directory and a password, but only with `--no-image`: its container steps have not been run with a key directory.
 
 | key | signs | protected by |
 |---|---|---|
@@ -42,8 +42,11 @@ On two channels that one intruder would not hold together (for example the repos
 ## Use
 1. Check out the commit to release; `git status` must be clean. Fetch the crates first (`cargo fetch --locked`), then go off the network.
 2. `scripts/release-rehearsal.sh --key-dir KEYS --out OUT`. It builds twice, signs, installs, checks with a verifier built from a clean checkout, and
-   tries a changed copy. minisign needs the password twice, once for each assembly. It publishes nothing. It needs Docker for the container steps.
+   tries a changed copy. minisign needs the password twice, once for each assembly; the script says so on the terminal, and what you type is not shown.
+   It publishes nothing. It needs Docker for the container steps. With `--no-image` it leaves them out and ends with `NOT COMPLETE` (exit 3).
 3. Compare the key lines it prints with the published ones. Then take the medium out.
+4. Never publish an older package that does not hold the backup script (`node-backup.sh`) beside a newer one that does: an upgrade or
+   rollback between the two is not tested.
 
 ## A key is lost (nobody else has it)
 Use the second medium, prove it as above, and make a new second copy. If both are gone, make new keys and publish them on both channels, with the date

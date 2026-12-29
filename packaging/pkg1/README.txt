@@ -23,12 +23,13 @@ Use:  entropa-gate init --dir ~/entropa-node     creates your signing key (plati
       Note the key_id that status prints somewhere the node cannot write.
 Upgrade: unpack the newer package, then: sh ./upgrade.sh --minisign-pubkey RW...   (same options and checks as install.sh; an
          older package is refused unless you add --allow-downgrade)
+Back up: sh ~/.local/share/entropa-gate/node-backup.sh backup ~/entropa-node ARCHIVE   (stop writing first. The archive holds your private
+         key: keep it as you keep the key. Keep the sha256 it prints somewhere else.)
+Restore: sh ~/.local/share/entropa-gate/node-backup.sh restore ARCHIVE NEW_DIR --sha256 HEX   (the node is then NEW_DIR/node)
+Version: entropa-gate --version
 Go back:  sh ~/.local/share/entropa-gate/rollback.sh   (puts back the one version replaced by the last upgrade)
           Neither touches your keys or ledgers. An older version may not read what a newer one wrote: check with
           entropa-gate verify after going back.
-Back up: stop writing first. The node directory holds your private key, and so does every copy of it: keep a copy as you keep the key.
-         The backup script is in the source repository, not in this package: scripts/node-backup.sh (steps in docs/RUNBOOK-KEYS.md).
-         Restoring puts the node into a subfolder named node of the directory you name.
 Remove: sh ~/.local/share/entropa-gate/uninstall.sh   (the INSTALLED copy, in the share directory of your prefix, not the one in the tarball folder;
         it removes only what was installed; your keys and ledgers stay)
 

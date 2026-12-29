@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# PKG1: build the Linux package of entropa-gate (a stage record (not published)). Usage: scripts/pkg1-build.sh OUT_DIR
+# PKG1: build the Linux package of entropa-gate (a stage record (not published)). Usage: scripts/pkg1-build.sh [--no-image] OUT_DIR
 # Builds entropa-gate and entropa-release (static glibc) TWICE in different target directories, assembles the tarball TWICE from the two sets, signs (SHA256SUMS with
-# minisign, the manifest with ML-DSA-65), compares everything and builds the FROM-scratch image. TEST KEYS are generated in OUT_DIR/testkeys unless PKG1_KEY_DIR
+# minisign, the manifest with ML-DSA-65), compares everything and builds the FROM-scratch image (not with --no-image, for a machine without a container engine: the
+# report then says that there is no image). TEST KEYS are generated in OUT_DIR/testkeys unless PKG1_KEY_DIR
 # names a key directory laid out as in docs/RELEASE-KEY-STEPS.md (the owner's offline stick, or a throwaway one for a rehearsal).
 # Limits: 6 GB cap, nothing pulled, nothing deleted (old builds stay), no network use by any step.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC="$PWD"
 source "$SRC/scripts/lib-pkg1.sh"
-OUT="${1:?usage: pkg1-build.sh OUT_DIR}"
+usage() { echo "usage: pkg1-build.sh [--no-image] OUT_DIR" >&2; exit 2; }
+OUT=""; IMAGE=yes
+for a in "$@"; do case "$a" in --no-image) IMAGE=no ;; -*) usage ;; *) [ -z "$OUT" ] || usage; OUT=$a ;; esac; done
+[ -n "$OUT" ] || usage
 free_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9); [ "$free_gb" -ge 25 ] || { echo "refusing to start: only ${free_gb} GB free on / (rule: at least 25 GB)" >&2; exit 1; }
 mkdir -p "$OUT"
 export CARGO_NET_OFFLINE=true SOURCE_DATE_EPOCH=1700000000
@@ -51,12 +55,15 @@ assemble() { # $1 = binaries directory, $2 = work directory (new), $3 = tarball 
   mkdir -p "$stage"
   cp "$1/entropa-gate" "$1/entropa-release" "$stage/"
   cp packaging/pkg1/install.sh packaging/pkg1/uninstall.sh packaging/pkg1/upgrade.sh packaging/pkg1/rollback.sh packaging/pkg1/README.txt "$stage/"
+  cp scripts/node-backup.sh "$stage/"
   cp "$(pkg1_license_file "$SRC")" "$stage/LICENSE"
   printf '%s\n' "$VERSION" > "$stage/VERSION"
-  chmod 0755 "$stage/entropa-gate" "$stage/entropa-release" "$stage/install.sh" "$stage/uninstall.sh" "$stage/upgrade.sh" "$stage/rollback.sh"; chmod 0644 "$stage/README.txt" "$stage/LICENSE" "$stage/VERSION"
+  chmod 0755 "$stage/entropa-gate" "$stage/entropa-release" "$stage/install.sh" "$stage/uninstall.sh" "$stage/upgrade.sh" "$stage/rollback.sh" "$stage/node-backup.sh"; chmod 0644 "$stage/README.txt" "$stage/LICENSE" "$stage/VERSION"
   "$stage/entropa-release" sbom --lock Cargo.lock --product entropa-gate --version "$VERSION" --out "$stage/SBOM.cdx.json" >/dev/null
   chmod 0644 "$stage/SBOM.cdx.json"
   (cd "$stage" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > ../SHA256SUMS.tmp && mv ../SHA256SUMS.tmp SHA256SUMS)
+  # with a password on the key, minisign waits for it, and its own prompt goes where this script's output goes, often a log
+  if [ -n "${PKG1_KEY_DIR:-}" ]; then { echo "minisign signs now. If the release key has a password, type it and press Enter (nothing is shown; asked once for each of the two packages)." > /dev/tty; } 2>/dev/null || true; fi
   minisign -S -s "$MSK" -t "entropa-gate $VERSION" -x "$stage/SHA256SUMS.minisig" -m "$stage/SHA256SUMS" >/dev/null
   chmod 0644 "$stage/SHA256SUMS" "$stage/SHA256SUMS.minisig"
   "$stage/entropa-release" sign --dir "$stage" --product entropa-gate --version "$VERSION" --sbom "$stage/SBOM.cdx.json" --key "$MLK" --out "$stage/MANIFEST.json" >/dev/null
@@ -70,11 +77,13 @@ assemble "$OUT/bin2" "$OUT/asm2-$stamp" "$OUT/second-$VERSION.tar.gz"
 A=$(sha256sum "$T1" | cut -d' ' -f1); B=$(sha256sum "$OUT/second-$VERSION.tar.gz" | cut -d' ' -f1)
 
 # the image (FROM scratch) from the first binary
+if [ "$IMAGE" = yes ]; then
 CTX="$OUT/ctx"; mkdir -p "$CTX/data"
 cp packaging/Dockerfile "$CTX/Dockerfile"; cp packaging/data/.keep "$CTX/data/.keep"; cp "$OUT/bin1/entropa-gate" "$CTX/entropa-gate"; chmod 0555 "$CTX/entropa-gate"
 TAG="entropa-gate:pkg1-${A:0:12}"
 docker build -q -t "$TAG" "$CTX" >/dev/null
 SIZE=$(docker image inspect --format '{{.Size}}' "$TAG")
+fi
 
 {
   echo "PKG1 package report ($stamp)"
@@ -89,8 +98,8 @@ SIZE=$(docker image inspect --format '{{.Size}}' "$TAG")
   echo "link: $(file -b "$OUT/bin1/entropa-gate")"
   echo "toolchain: $(rustc --version)"
   echo "keys: $keykind"
-  echo "image tag: $TAG"
-  echo "image bytes: $SIZE"
+  if [ "$IMAGE" = yes ]; then echo "image tag: $TAG"; echo "image bytes: $SIZE"
+  else echo "image: NOT built (--no-image was given); this package was made without its container image and nothing here says anything about one"; fi
   echo "scope: built and tested on this machine only (linux x86_64, glibc static); the two builds share host, kernel, toolchain and crate cache; no independent review; nothing published"
 } > "$OUT/report.txt"
 cat "$OUT/report.txt"

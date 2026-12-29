@@ -1,6 +1,8 @@
 //! LEDGER-INCREMENTAL L1 at size: 3,000 appends by two interleaved writers (random order, fixed seed); the unchanged verifier accepts the ledger and the last checkpoint root equals an independent
 //! Merkle root of the stored records. Also a checkpoint at EVERY size is checked by the verifier's own load (it re-derives each root).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../../nodecore/tests/scratch/mod.rs"]
+mod scratch;
 
 /// The suite's size: the variable unset or empty gives `full` (today's count, the only size the stated results are claimed from); a smaller
 /// whole number gives a quicker run that says it is not a result.
@@ -31,7 +33,8 @@ use entropa_tiers::append::IncrementalLedger;
 #[test]
 fn l1_at_size_two_interleaved_writers_3000_records_verify_and_roots_match_an_independent_computation(
 ) {
-    let d = std::env::temp_dir().join(format!("inc-big-{}", std::process::id()));
+    let own = scratch::Scratch::new(&format!("inc-big-{}", std::process::id()));
+    let d = own.to_path_buf();
     std::fs::create_dir_all(d.join("evidence-ledger")).unwrap();
     let probe =
         || Probe::from_signing_key_hex(&hex::encode(blake3::hash(b"inc-big").as_bytes())).unwrap();

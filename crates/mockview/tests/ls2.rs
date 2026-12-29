@@ -1,6 +1,8 @@
 //! LS2 red tests (a stage record (not published)). The ledger under test is built here from synthetic requests with a fixed synthetic key; the expected record fields come from the INDEPENDENT platinum export
 //! (`entropa_platinum::export_evidence`), not from the crate under test. Synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../../nodecore/tests/scratch/mod.rs"]
+mod scratch;
 use entropa_core::Probe;
 use entropa_ledger::Kind;
 use entropa_mockview::{generate, Config, ViewError, LABEL};
@@ -87,6 +89,9 @@ fn text(b: &[u8]) -> String {
 
 #[test]
 fn l1_a_verified_mock_ledger_becomes_a_paged_bundle_with_the_label_everywhere() {
+    // the largest ones: both go when this test passes
+    let _own =
+        ["l1", "l1-out"].map(|t| scratch::Scratch::new(&format!("ls2-{t}-{}", std::process::id())));
     let (d, pk) = mock("l1", 450);
     let out = scratch("l1-out");
     let r = generate(&d, &pk, &out, &Config::default()).unwrap();

@@ -2,6 +2,8 @@
 //! rotated every 300 records because append replays the ledger, verified offline at the end). 18 attack classes x 300: a case counts as ACCEPTED if the attack leaves a sealed version
 //! or its final call is Ok; each case must also end with the exact expected denial word. Control: 300 valid two-person changes, all activated. Seeds fixed; synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[path = "../../nodecore/tests/scratch/mod.rs"]
+mod scratch;
 use entropa_core::Probe;
 use entropa_tiers::adapters::LedgerSink;
 use entropa_tiers::change::{
@@ -44,7 +46,7 @@ const ALL: [&str; 4] = [
 
 /// A ledger sink that rotates to a new directory every 300 records.
 struct Sw {
-    dirs: RefCell<Vec<std::path::PathBuf>>,
+    dirs: RefCell<Vec<scratch::Scratch>>,
     cur: RefCell<Option<LedgerSink>>,
     count: Cell<u32>,
     total: Cell<u32>,
@@ -59,13 +61,13 @@ impl RecordSink for Sw {
             return Err("disk full".into());
         }
         if self.count.get() >= 300 || self.cur.borrow().is_none() {
-            let dir = std::env::temp_dir().join(format!(
+            let own = scratch::Scratch::new(&format!(
                 "at3-bat-{}-{}",
                 std::process::id(),
                 self.dirs.borrow().len()
             ));
-            std::fs::create_dir_all(&dir).unwrap();
-            self.dirs.borrow_mut().push(dir.clone());
+            let dir = own.to_path_buf();
+            self.dirs.borrow_mut().push(own);
             *self.cur.borrow_mut() = Some(LedgerSink::new(dir, Box::new(probe())));
             self.count.set(0);
         }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # PKG1 tests (a stage record (not published), P1-P9), run on the package that scripts/pkg1-build.sh builds. PKG1_REUSE=1 reuses the last build.
+# PKG1_NO_IMAGE=1 leaves out the container tests P5 and P7, only for a package whose report says that no image was built; the end is then NOT COMPLETE (exit 3), never a pass.
 # The release keys here are TEST keys generated at run time by the build script (never a real key); the trust anchors are passed to install.sh as arguments.
 set -u
 cd "$(dirname "$0")/../.."
@@ -28,7 +29,7 @@ grep -q "^tarball sha256: $A" "$REPORT" && ok "report sha256 matches the tarball
 grep -q "^second tarball sha256: $A" "$REPORT" && ok "P1 the second build gave the same tarball" || bad "P1 the second tarball differs or is missing in the report"
 grep -q "^binaries identical: yes" "$REPORT" && ok "P1 the two binaries are identical" || bad "P1 binaries not identical"
 tar -tzf "$TAR" | head -1 | grep -q '^entropa-gate-[^/]*/$' && ok "one top directory" || bad "no single top directory"
-for f in entropa-gate entropa-release install.sh uninstall.sh LICENSE README.txt VERSION SBOM.cdx.json SHA256SUMS SHA256SUMS.minisig MANIFEST.json; do
+for f in entropa-gate entropa-release install.sh uninstall.sh node-backup.sh LICENSE README.txt VERSION SBOM.cdx.json SHA256SUMS SHA256SUMS.minisig MANIFEST.json; do
   tar -tzf "$TAR" | grep -q "/$f\$" && ok "contains $f" || bad "missing $f"
 done
 tar -tvzf "$TAR" --numeric-owner | awk '{print $2}' | sort -u | grep -qv '^0/0$' && bad "an entry has an owner other than 0/0" || ok "all entries owned by 0/0"
@@ -110,7 +111,9 @@ o=$(HOME="$H" sh "$H/.local/share/entropa-gate/uninstall.sh" 2>&1); r=$?
 
 # P5 no network, a second distribution, a non-root user and an empty HOME: Debian bookworm container (the Rust build image already on this machine; nothing is pulled)
 IMG=rust:1.99.1-bookworm
-if docker image inspect "$IMG" >/dev/null 2>&1; then
+noimg=""; [ "${PKG1_NO_IMAGE:-}" = 1 ] && grep -q "^image: NOT built" "$REPORT" && noimg=1
+if [ -n "$noimg" ]; then echo "skip P5 (PKG1_NO_IMAGE: no container engine is used)"
+elif docker image inspect "$IMG" >/dev/null 2>&1; then
   PK5=$(extract pkg-net); mkdir -p "$WORK/home-net"; chmod 777 "$WORK/home-net"
   o=$(timeout 120 docker run --rm --network none --user 10001:10001 -e HOME=/home/t -v "$PK5:/pkg:ro" -v "$WORK/home-net:/home/t" "$IMG" sh -c "sh /pkg/install.sh --pubkey $DL_PUB && /home/t/.local/bin/entropa-gate init --dir /home/t/node && /home/t/.local/bin/entropa-gate verify --dir /home/t/node" 2>&1); r=$?
   [ $r -eq 0 ] && ok "P5 Debian bookworm container, no network, non-root, empty HOME: install (ML-DSA mode), init, verify work" || bad "P5 container install failed: $o"
@@ -126,11 +129,16 @@ env -i HOME="$H6" PATH="$H6/.local/bin:/usr/bin:/bin" bash -c 'hash -r; command 
 grep -q "entropa" "$H6/.profile" "$H6/.bashrc" 2>/dev/null && bad "P6 the installer edited a shell file" || ok "P6 no shell file was edited"
 
 # P7 container
-if [ -n "$(docker image ls -q "$(sed -n 's/^image tag: //p' "$REPORT")" 2>/dev/null)" ]; then
+if [ -n "$noimg" ]; then echo "skip P7 (the report says that no image was built)"
+elif [ -n "$(docker image ls -q "$(sed -n 's/^image tag: //p' "$REPORT")" 2>/dev/null)" ]; then
   TAG=$(sed -n 's/^image tag: //p' "$REPORT"); V="$WORK/vol-c"; mkdir -p "$V"; chmod 777 "$V"
   timeout 60 docker run --rm --network none --read-only --cap-drop ALL -v "$V:/data" "$TAG" init --dir /data/node >/dev/null 2>&1 && ok "P7 container init (no network, read-only, no caps)" || bad "P7 container init"
   printf '%s' "$REQ" | timeout 60 docker run --rm -i --network none --read-only --cap-drop ALL -v "$V:/data" "$TAG" record --dir /data/node >/dev/null 2>&1 && ok "P7 container record" || bad "P7 container record"
   timeout 60 docker run --rm --network none --read-only --cap-drop ALL -v "$V:/data" "$TAG" verify --dir /data/node 2>&1 | grep -q OK && ok "P7 container verify" || bad "P7 container verify"
 else bad "P7 the image named in the report is not present"; fi
 
-echo; [ $fail -eq 0 ] && echo "ALL OK" || echo "SOME FAILED"; exit $fail
+# the end
+echo
+if [ "$fail" -ne 0 ]; then echo "SOME FAILED"; exit 1; fi
+if [ -n "$noimg" ]; then echo "NOT COMPLETE: the container tests were not run"; exit 3; fi
+echo "ALL OK"
