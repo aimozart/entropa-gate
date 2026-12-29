@@ -1602,3 +1602,49 @@ fn t39_a_node_directory_others_can_write_is_refused_at_record_replay_and_approve
         );
     }
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn an_outbox_entry_with_a_known_field_of_the_wrong_kind_goes_to_stuck_and_never_loses_the_field() {
+    let mut wrong = Vec::new();
+    for (k, v) in [
+        ("commit", "5"),
+        ("commit", "false"),
+        ("sha256", "[\"x\"]"),
+        ("id", "{}"),
+        ("other_commit", "7"),
+        ("other_sha256", "0"),
+        ("pr", "\"18\""),
+        ("pr", "-1"),
+        ("pr", "1.0"),
+        // a field no event has would be lost the same way
+        ("note", "\"x\""),
+        ("note", "null"),
+    ] {
+        let n = node();
+        let out = n.dir.join("outbox");
+        std::fs::create_dir(&out).unwrap();
+        // Unix only: the outbox must be the owner's alone
+        std::fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        // what the field replaces, where this event has it already
+        let id = if k == "id" { v } else { "\"f-1\"" };
+        let extra = if k == "id" {
+            String::new()
+        } else {
+            format!(r#","{k}":{v}"#)
+        };
+        let entry = format!(
+            r#"{{"handle":"builder-agent","ts":{NOW},"work":{{"event":"finding","subject":"bob","token_id":"{:032x}","id":{id},"severity":"low","counts":[]{extra}}}}}"#,
+            2
+        );
+        std::fs::write(out.join("00000001.json"), &entry).unwrap();
+        let taken = replay_outbox(&n.dir, NOW);
+        let stuck = out.join("stuck/00000001.json").exists();
+        if !matches!(taken, Ok(0)) || !stuck {
+            wrong.push(format!("{k}: {v} -> {taken:?}, stuck {stuck}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

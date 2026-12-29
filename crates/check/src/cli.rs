@@ -24,7 +24,8 @@ fn has(args: &[String], name: &str) -> bool {
 }
 
 fn read(p: &str, what: &str) -> Result<Vec<u8>, Refusal> {
-    std::fs::read(p).map_err(|_| Refusal(format!("the {what} cannot be read")))
+    entropa_core::key_read::read_regular(std::path::Path::new(p))
+        .map_err(|_| Refusal(format!("the {what} cannot be read")))
 }
 
 fn sealed(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -114,9 +115,7 @@ fn prereg_make(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         crate::set::parse(&sb)?;
         crate::forecast::parse(&fb)?;
         let runner = match flag(args, "--runner") {
-            Some(r) => {
-                std::fs::read(r).map_err(|_| Refusal::new("the runner file cannot be read"))?
-            }
+            Some(r) => read(&r, "runner file")?,
             None => std::fs::read(
                 std::env::current_exe()
                     .map_err(|_| Refusal::new("the runner cannot be located"))?,

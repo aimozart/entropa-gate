@@ -198,4 +198,256 @@ mod tests {
             "a refused pin file leaves no witness to check against"
         );
     }
+
+    use proptest::prelude::*;
+
+    const GOLDEN: &str = include_str!("../../explorer/tests/golden/bundle_seed1_n5.json");
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Bundle {
+        Good,
+        /// One record less: it reads, and does not verify.
+        Tampered,
+        NotJson,
+        NotText,
+        Empty,
+        TooLarge,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Pin {
+        Right,
+        Another,
+        Short,
+        /// The right one with more after it, up to a length over the buffer's.
+        Longer(usize),
+        NotText,
+        Empty,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Pins {
+        Good,
+        OtherJson,
+        NotText,
+        Empty,
+        TooLarge,
+    }
+    #[derive(Debug, Clone)]
+    enum Call {
+        Input(Bundle),
+        Pin(Pin),
+        Pins(Pins),
+        Verify,
+        VerifyPinned,
+        VerifyWitnessed,
+    }
+
+    fn call() -> impl Strategy<Value = Call> {
+        let bundle = prop_oneof![
+            4 => Just(Bundle::Good),
+            2 => Just(Bundle::Tampered),
+            1 => Just(Bundle::NotJson),
+            1 => Just(Bundle::NotText),
+            1 => Just(Bundle::Empty),
+            1 => Just(Bundle::TooLarge),
+        ];
+        let pin = prop_oneof![
+            4 => Just(Pin::Right),
+            1 => Just(Pin::Another),
+            1 => Just(Pin::Short),
+            1 => (17usize..200).prop_map(Pin::Longer),
+            1 => Just(Pin::NotText),
+            1 => Just(Pin::Empty),
+        ];
+        let pins = prop_oneof![
+            4 => Just(Pins::Good),
+            1 => Just(Pins::OtherJson),
+            1 => Just(Pins::NotText),
+            1 => Just(Pins::Empty),
+            1 => Just(Pins::TooLarge),
+        ];
+        prop_oneof![
+            2 => bundle.prop_map(Call::Input),
+            2 => pin.prop_map(Call::Pin),
+            2 => pins.prop_map(Call::Pins),
+            1 => Just(Call::Verify),
+            1 => Just(Call::VerifyPinned),
+            2 => Just(Call::VerifyWitnessed),
+        ]
+    }
+
+    /// What the page does: reserve, and write only when there is an address.
+    fn put(
+        reserve: extern "C" fn(usize) -> usize,
+        buffer: &'static std::thread::LocalKey<RefCell<Vec<u8>>>,
+        bytes: &[u8],
+    ) {
+        if reserve(bytes.len()) != 0 {
+            buffer.with(|b| {
+                let mut b = b.borrow_mut();
+                assert!(
+                    b.iter().all(|x| *x == 0),
+                    "an earlier input was left in the buffer"
+                );
+                let n = b.len().min(bytes.len());
+                b[..n].copy_from_slice(&bytes[..n]);
+            });
+        }
+    }
+    fn bundle_bytes(b: Bundle) -> Vec<u8> {
+        match b {
+            Bundle::Good => GOLDEN.into(),
+            Bundle::Tampered => {
+                let mut v: serde_json::Value = serde_json::from_str(GOLDEN).unwrap();
+                for k in ["records", "receipts"] {
+                    v[k].as_array_mut().unwrap().pop();
+                }
+                v.to_string().into()
+            }
+            Bundle::NotJson => b"{\"marker-in-the-input\"".to_vec(),
+            Bundle::NotText => vec![0xff; 9],
+            Bundle::Empty => Vec::new(),
+            Bundle::TooLarge => vec![b' '; MAX_BUNDLE_BYTES + 1],
+        }
+    }
+    fn pin_bytes(p: Pin, right: &str) -> Vec<u8> {
+        match p {
+            Pin::Right => right.into(),
+            Pin::Another => "0123456789abcdef".into(),
+            Pin::Short => right[..15].into(),
+            Pin::Longer(n) => right.bytes().cycle().take(n).collect(),
+            Pin::NotText => vec![0xff; 16],
+            Pin::Empty => Vec::new(),
+        }
+    }
+    fn pins_bytes(p: Pins) -> Vec<u8> {
+        let key = "ab".repeat(32);
+        let id = entropa_witness::log_id_for(&key);
+        match p {
+            Pins::Good => {
+                format!("{{\"witnesses\":[{{\"key_id\":\"{id}\",\"pubkey_hex\":\"{key}\"}}]}}")
+                    .into()
+            }
+            Pins::OtherJson => b"{\"witnesses\":[]}".to_vec(),
+            Pins::NotText => vec![0xff; 9],
+            Pins::Empty => Vec::new(),
+            Pins::TooLarge => vec![b' '; MAX_PINS + 1],
+        }
+    }
+    /// The answers, written out by hand; `pin` and `pins` are none when the call does not use them.
+    fn expected(b: Bundle, pin: Option<Pin>, pins: Option<Pins>) -> i32 {
+        if b == Bundle::TooLarge {
+            return crate::LIMIT;
+        }
+        let pin_reads = matches!(pin, None | Some(Pin::Right | Pin::Another));
+        if !pin_reads || !matches!(pins, None | Some(Pins::Good)) {
+            return crate::INVALID;
+        }
+        match b {
+            Bundle::Good if pin == Some(Pin::Another) => crate::VERIFY,
+            Bundle::Good => crate::OK,
+            Bundle::Tampered => crate::VERIFY,
+            _ => crate::INVALID,
+        }
+    }
+
+    #[test]
+    fn ab6_whatever_a_buffer_held_before_only_what_is_written_last_counts() {
+        let golden: serde_json::Value = serde_json::from_str(GOLDEN).unwrap();
+        let right = golden["log"]["fingerprint"].as_str().unwrap();
+        let bundles = [
+            Bundle::Good,
+            Bundle::Tampered,
+            Bundle::NotJson,
+            Bundle::NotText,
+            Bundle::Empty,
+            Bundle::TooLarge,
+        ];
+        let pin = [
+            Pin::Right,
+            Pin::Another,
+            Pin::Short,
+            Pin::Longer(200),
+            Pin::NotText,
+            Pin::Empty,
+        ];
+        let pins = [
+            Pins::Good,
+            Pins::OtherJson,
+            Pins::NotText,
+            Pins::Empty,
+            Pins::TooLarge,
+        ];
+        let check = |b: [Bundle; 2], p: [Pin; 2], w: [Pins; 2]| {
+            for i in 0..2 {
+                put(input_reserve, &INPUT, &bundle_bytes(b[i]));
+                put(pin_reserve, &PIN, &pin_bytes(p[i], right));
+                put(pins_reserve, &PINS, &pins_bytes(w[i]));
+            }
+            let (b1, p1, w1) = (b[1], p[1], w[1]);
+            let want = expected(b1, Some(p1), Some(w1));
+            assert_eq!(verify_witnessed(), want, "{b:?} {p:?} {w:?}");
+            assert_eq!(verify_pinned(), expected(b1, Some(p1), None), "{b:?} {p:?}");
+        };
+        let (good, ok, valid) = (Bundle::Good, Pin::Right, Pins::Good);
+        for x in bundles {
+            for y in bundles {
+                check([x, y], [ok; 2], [valid; 2]);
+            }
+        }
+        for x in pin {
+            for y in pin {
+                check([good; 2], [x, y], [valid; 2]);
+            }
+        }
+        for x in pins {
+            for y in pins {
+                check([good; 2], [ok; 2], [x, y]);
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn ab5_any_order_of_calls_gets_the_verdict_on_what_was_written_last(calls in proptest::collection::vec(call(), 1..14)) {
+            let golden: serde_json::Value = serde_json::from_str(GOLDEN).unwrap();
+            let right = golden["log"]["fingerprint"].as_str().unwrap();
+            // each case starts as a fresh page does
+            put(input_reserve, &INPUT, b"");
+            put(pin_reserve, &PIN, b"");
+            put(pins_reserve, &PINS, b"");
+            let (mut b, mut p, mut w) = (Bundle::Empty, Pin::Empty, Pins::Empty);
+            for c in calls {
+                let (code, pin, pins) = match c {
+                    Call::Input(x) => { b = x; put(input_reserve, &INPUT, &bundle_bytes(x)); continue; }
+                    Call::Pin(x) => { p = x; put(pin_reserve, &PIN, &pin_bytes(x, right)); continue; }
+                    Call::Pins(x) => { w = x; put(pins_reserve, &PINS, &pins_bytes(x)); continue; }
+                    Call::Verify => (verify(), None, None),
+                    Call::VerifyPinned => (verify_pinned(), Some(p), None),
+                    Call::VerifyWitnessed => (verify_witnessed(), Some(p), Some(w)),
+                };
+                prop_assert_eq!(code, expected(b, pin, pins), "{:?} {:?} {:?}", b, pin, pins);
+                let text = OUTPUT.with(|o| String::from_utf8(o.borrow().clone())).unwrap();
+                prop_assert_eq!(output_len(), text.len());
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                prop_assert_eq!(v["code"].as_i64(), Some(i64::from(code)));
+                let fields = v.as_object().unwrap().len();
+                if code == crate::OK {
+                    prop_assert_eq!(v["log_fingerprint"].as_str(), Some(right));
+                    prop_assert_eq!(v["pinned"].as_bool(), Some(pin.is_some()));
+                    prop_assert_eq!(v["records"].as_u64(), golden["head"]["size"].as_u64());
+                    // the one key pinned here signed nothing in this bundle
+                    let witnesses = v["witnesses"].clone();
+                    let want = pins.map(|_| (serde_json::json!(0), witnesses));
+                    let got = v.get("witnesses_pinned").cloned().zip(v.get("witnesses_unknown").cloned());
+                    prop_assert_eq!(got, want);
+                } else {
+                    // a refusal says the code and its reason, and nothing of the input or of an earlier verdict
+                    prop_assert_eq!(fields, 2, "{}", text);
+                    prop_assert!(!text.contains("marker") && !text.contains(right));
+                }
+            }
+        }
+    }
 }

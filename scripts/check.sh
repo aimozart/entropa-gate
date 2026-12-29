@@ -18,6 +18,7 @@ if want lint; then
 scripts/check-site-links.sh
 scripts/tests/windows-names.sh
 scripts/tests/one-serve-layer.sh
+scripts/tests/pkg1-atomic.sh
 scripts/tests/child-kill-check.sh
 scripts/tests/gitattributes-lf.sh
 scripts/tests/cfg-unix.sh

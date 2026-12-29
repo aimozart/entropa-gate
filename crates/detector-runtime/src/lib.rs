@@ -1,6 +1,6 @@
 //! A supervised child process behind the advisory detector slot (first slice: no model, a fake child in the tests).
 //!
-//! The supervisor owns every limit: the deadline (the child is killed and reaped when the budget runs out), the request size, the reply
+//! The supervisor owns every limit: the deadline (the child and its process group are killed and the child is reaped when the budget runs out), the request size, the reply
 //! size and form, and the child's resident memory. There is one worker; a call that finds it busy returns `error busy` at once and never
 //! waits. Outcomes are closed codes, never text from the payload or the child.
 //!
@@ -9,15 +9,16 @@
 //! discarded, its environment is empty and its working directory is the configured one.
 //!
 //! Not enforced by this slice (stated plainly): the child is not cut off from the network (no namespace or sandbox: that needs code this
-//! workspace forbids, or an outside tool); the memory cap is sampled every few milliseconds, so a spike between two samples can exceed it
+//! workspace forbids, or an outside tool); a helper process that leaves the child's group is not stopped with it; the memory cap is read for the
+//! child alone, not for its helpers; a reply byte that arrives only after the next request was sent counts as part of its answer; the memory cap is sampled every few milliseconds, so a spike between two samples can exceed it
 //! briefly; there is no CPU cap other than the deadline. Off Linux the memory cap cannot be read, so the supervisor refuses to start.
 use entropa_egress::policy::DetectorPin;
 use entropa_tiers::detector::{Detector, DetectorOutcome, ModelFile};
 use entropa_tokens::Tier;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -25,13 +26,16 @@ use std::time::{Duration, Instant};
 const MAX_REPLY_BYTES: u32 = 4;
 /// How often the supervisor samples the child's memory while it waits.
 const POLL: Duration = Duration::from_millis(5);
+/// How many memory samples in a row may fail before the child is stopped.
+const BLIND_SAMPLES: u32 = 3;
 
 /// The limits the supervisor enforces.
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// The largest request sent to the child; a larger one is `error too_large` and no child sees it.
     pub max_request_bytes: usize,
-    /// The child's resident memory cap; above it the child is killed and the outcome is `error memory`.
+    /// The child's resident memory cap; above it, or when the figure cannot be read, the child is killed and the outcome is `error memory`.
+    /// Only the child itself is measured, not a process it starts.
     pub max_rss_bytes: u64,
 }
 impl Default for Limits {
@@ -56,7 +60,7 @@ pub struct Config {
     pub limits: Limits,
 }
 
-/// What the reader thread saw on the child's stdout.
+/// What was read from the child's stdout.
 enum Reply {
     /// A whole frame within the size cap.
     Frame(Vec<u8>),
@@ -66,11 +70,15 @@ enum Reply {
     Eof,
 }
 
-/// One running child, with a writer thread (so a child that stops reading cannot block the caller) and a reader thread.
+/// One running child, with a writer thread (so a child that stops reading cannot block the caller).
 struct Worker {
     child: Child,
     to_child: Sender<Vec<u8>>,
-    from_child: Receiver<Reply>,
+    stdout: ChildStdout,
+    /// The reply being read.
+    frame: Partial,
+    /// Memory samples in a row that could not be read.
+    blind: u32,
 }
 impl Worker {
     fn spawn(cfg: &Config, program_sha256: Option<&str>) -> Result<Worker, &'static str> {
@@ -85,7 +93,9 @@ impl Worker {
             Some(f) => fd_path(f)?,
             None => cfg.program.clone(),
         };
-        let mut child = Command::new(&program)
+        let mut cmd = Command::new(&program);
+        os::own_group(&mut cmd);
+        let mut child = cmd
             .args(&cfg.args)
             .env_clear()
             .current_dir(&cfg.work_dir)
@@ -95,7 +105,8 @@ impl Worker {
             .spawn()
             .map_err(|_| "spawn")?;
         drop(held);
-        let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            os::kill_group(&child);
             let _ = child.kill();
             let _ = child.wait();
             return Err("spawn");
@@ -112,23 +123,57 @@ impl Worker {
                 }
             }
         });
-        // one frame at most waits to be read: a child that writes unasked is stopped by its full pipe instead of filling our memory
-        let (replies, from_child) = mpsc::sync_channel(1);
-        std::thread::spawn(move || loop {
-            let r = read_frame(&mut stdout);
-            let stop = !matches!(r, Reply::Frame(_));
-            if replies.send(r).is_err() || stop {
-                return;
-            }
-        });
         Ok(Worker {
             child,
             to_child,
-            from_child,
+            stdout,
+            frame: Partial::default(),
+            blind: 0,
         })
     }
-    /// Kill and reap. The threads end on their own: the pipes close with the child.
+    /// What the child has written so far, waiting for it up to `wait`. None: no whole reply yet. Only the bytes of one reply are
+    /// taken from the pipe; a child that writes more is stopped by its full pipe instead of filling our memory.
+    fn reply(&mut self, wait: Duration) -> Option<Reply> {
+        let mut wait = wait;
+        while os::readable(&self.stdout, wait) {
+            let r = self.frame.step(&mut self.stdout);
+            if r.is_some() {
+                return r;
+            }
+            wait = Duration::ZERO;
+        }
+        None
+    }
+    /// Whether the child must be stopped for its memory: over the cap, or with a figure that cannot be read. A child that is just
+    /// ending has no figure for a moment, so that is `crash` when it has ended and `memory` only when several samples in a row fail.
+    fn over_memory(&mut self, cap: u64) -> Option<&'static str> {
+        match rss_bytes(self.child.id()) {
+            Some(b) => {
+                self.blind = 0;
+                (b > cap).then_some("memory")
+            }
+            None => {
+                self.blind += 1;
+                if self.ended() {
+                    return Some("crash");
+                }
+                (self.blind >= BLIND_SAMPLES).then_some("memory")
+            }
+        }
+    }
+    /// Whether the child has ended and waits to be reaped (it is not reaped here: its process id must stay taken until its group is
+    /// stopped).
+    fn ended(&self) -> bool {
+        std::fs::read_to_string(format!("/proc/{}/stat", self.child.id())).is_ok_and(|s| {
+            s.rsplit(')')
+                .next()
+                .is_some_and(|r| r.trim_start().starts_with(['Z', 'X']))
+        })
+    }
+    /// Kill the child's whole process group, then reap the child. The group first: until the child is reaped, no other process can get
+    /// its id. The writer thread ends on its own: the pipe closes with the group.
     fn kill(mut self) {
+        os::kill_group(&self.child);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -138,6 +183,10 @@ impl Worker {
 /// read as a regular file, `program_mismatch` when the bytes do not hash to the pin.
 fn open_pinned(path: &Path, pin: &str) -> Result<std::fs::File, &'static str> {
     use sha2::{Digest, Sha256};
+    // asked before it is opened too: opening a named pipe that nobody writes to waits for ever
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err("program_unreadable");
+    }
     let mut f = std::fs::File::open(path).map_err(|_| "program_unreadable")?;
     if !f.metadata().map_err(|_| "program_unreadable")?.is_file() {
         return Err("program_unreadable");
@@ -162,25 +211,86 @@ fn fd_path(_f: &std::fs::File) -> Result<PathBuf, &'static str> {
     Err("unsupported")
 }
 
-/// Read one frame; never reads more than the cap allows.
-fn read_frame(r: &mut impl Read) -> Reply {
-    let mut len = [0u8; 4];
-    let mut got = 0;
-    while got < 4 {
-        match r.read(&mut len[got..]) {
-            Ok(0) if got == 0 => return Reply::Eof,
-            Ok(0) | Err(_) => return Reply::Bad,
-            Ok(n) => got += n,
+/// The few system calls the supervisor needs beyond std, through safe wrappers.
+#[cfg(unix)]
+mod os {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    use rustix::process::{kill_process_group, Pid, Signal};
+    use std::process::{Child, ChildStdout, Command};
+    use std::time::Duration;
+
+    /// The child leads a process group of its own, and what it starts joins that group.
+    #[cfg(unix)]
+    pub fn own_group(cmd: &mut Command) {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    /// Kill every process in the child's group. The child must not be reaped yet.
+    pub fn kill_group(child: &Child) {
+        let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+    }
+    /// Whether a read would return at once (bytes, or the end of the stream), waiting up to `wait` for it.
+    pub fn readable(out: &ChildStdout, wait: Duration) -> bool {
+        let wait = Timespec::try_from(wait).unwrap_or_default();
+        let mut fds = [PollFd::new(out, PollFlags::IN)];
+        matches!(poll(&mut fds, Some(&wait)), Ok(n) if n > 0)
+    }
+}
+/// Elsewhere no supervisor is made (see `Supervisor::make`), so none of this is reached.
+#[cfg(not(unix))]
+mod os {
+    use std::process::{Child, ChildStdout, Command};
+    pub fn own_group(_: &mut Command) {}
+    pub fn kill_group(_: &Child) {}
+    pub fn readable(_: &ChildStdout, _: std::time::Duration) -> bool {
+        false
+    }
+}
+
+/// The bytes of a frame that is not whole yet.
+#[derive(Default)]
+struct Partial(Vec<u8>);
+impl Partial {
+    /// Read once, and never past the end of this frame or more than the cap allows. None: the frame is not whole yet.
+    fn step(&mut self, r: &mut impl Read) -> Option<Reply> {
+        let Some(want) = self.want() else {
+            return Some(Reply::Bad);
+        };
+        let mut buf = [0u8; 4 + MAX_REPLY_BYTES as usize];
+        match r.read(&mut buf[..want - self.0.len()]) {
+            Ok(0) if self.0.is_empty() => return Some(Reply::Eof),
+            Ok(0) | Err(_) => return Some(Reply::Bad),
+            Ok(n) => self.0.extend_from_slice(&buf[..n]),
+        }
+        match self.want() {
+            None => Some(Reply::Bad),
+            Some(want) if self.0.len() >= 4 && self.0.len() == want => {
+                let body = self.0.split_off(4);
+                self.0.clear();
+                Some(Reply::Frame(body))
+            }
+            Some(_) => None,
         }
     }
-    let len = u32::from_be_bytes(len);
-    if len > MAX_REPLY_BYTES {
-        return Reply::Bad;
+    /// The length the frame has as far as is known: its header, then header and body. None: over the cap.
+    fn want(&self) -> Option<usize> {
+        match self.0.first_chunk::<4>() {
+            None => Some(4),
+            Some(len) => {
+                let len = u32::from_be_bytes(*len);
+                (len <= MAX_REPLY_BYTES).then_some(4 + len as usize)
+            }
+        }
     }
-    let mut body = vec![0u8; len as usize];
-    match r.read_exact(&mut body) {
-        Ok(()) => Reply::Frame(body),
-        Err(_) => Reply::Bad,
+}
+/// Read one whole frame with the same steps the supervisor takes.
+#[cfg(test)]
+fn read_frame(r: &mut impl Read) -> Reply {
+    let mut p = Partial::default();
+    loop {
+        if let Some(reply) = p.step(r) {
+            return reply;
+        }
     }
 }
 
@@ -198,6 +308,10 @@ fn parse_score(b: &[u8]) -> Option<u16> {
 
 /// The child's resident memory in bytes, from /proc (Linux). None when it cannot be read.
 fn rss_bytes(pid: u32) -> Option<u64> {
+    #[cfg(all(test, target_os = "linux"))]
+    if tests::NO_MEMORY_FIGURE.with(std::cell::Cell::get) {
+        return None;
+    }
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let kb = s
         .lines()
@@ -235,6 +349,8 @@ impl Supervisor {
     }
     /// A supervisor whose child program must hash to `program_sha256` (64 lower-case hex) before every start; the child runs from the
     /// open file that was hashed. A malformed pin is refused (`bad_pin`). Off Linux it refuses (`unsupported`).
+    /// Replace the program by renaming a finished file over it, never by writing it in place: while anybody holds it open for writing,
+    /// a start fails (`spawn`) and that call has no score; the next call tries again.
     pub fn pinned(cfg: Config, program_sha256: &str) -> Result<Supervisor, &'static str> {
         let ok = program_sha256.len() == 64
             && program_sha256
@@ -279,14 +395,14 @@ impl Supervisor {
                 Err(code) => return DetectorOutcome::Error(code),
             }
         }
-        let Some(w) = slot.as_ref() else {
+        let Some(w) = slot.as_mut() else {
             return DetectorOutcome::Error("spawn");
         };
-        // a reply nobody asked for: the child does not follow the wire, so it is replaced
-        match w.from_child.try_recv() {
-            Err(TryRecvError::Empty) => {}
-            Ok(Reply::Eof) | Err(TryRecvError::Disconnected) => return fail(slot, "crash"),
-            Ok(_) => return fail(slot, "bad_frame"),
+        // any byte nobody asked for: the child does not follow the wire, so it is replaced before it sees the request
+        match w.reply(Duration::ZERO) {
+            None if w.frame.0.is_empty() => {}
+            Some(Reply::Eof) => return fail(slot, "crash"),
+            _ => return fail(slot, "bad_frame"),
         }
         let mut frame = Vec::with_capacity(payload.len() + 4);
         frame.extend_from_slice(&len.to_be_bytes());
@@ -294,7 +410,6 @@ impl Supervisor {
         if w.to_child.send(frame).is_err() {
             return fail(slot, "crash");
         }
-        let pid = w.child.id();
         loop {
             let left = budget.saturating_sub(start.elapsed());
             if left.is_zero() {
@@ -303,12 +418,11 @@ impl Supervisor {
                     latency_ms: millis(start.elapsed()),
                 };
             }
-            let got = match slot.as_ref() {
-                Some(w) => w.from_child.recv_timeout(left.min(POLL)),
-                None => return DetectorOutcome::Error("crash"),
+            let Some(w) = slot.as_mut() else {
+                return DetectorOutcome::Error("crash");
             };
-            match got {
-                Ok(Reply::Frame(b)) => match parse_score(&b) {
+            match w.reply(left.min(POLL)) {
+                Some(Reply::Frame(b)) => match parse_score(&b) {
                     Some(score_milli) => {
                         return DetectorOutcome::Scored {
                             score_milli,
@@ -317,11 +431,11 @@ impl Supervisor {
                     }
                     None => return fail(slot, "bad_frame"),
                 },
-                Ok(Reply::Bad) => return fail(slot, "bad_frame"),
-                Ok(Reply::Eof) | Err(RecvTimeoutError::Disconnected) => return fail(slot, "crash"),
-                Err(RecvTimeoutError::Timeout) => {
-                    if rss_bytes(pid).is_some_and(|b| b > self.cfg.limits.max_rss_bytes) {
-                        return fail(slot, "memory");
+                Some(Reply::Bad) => return fail(slot, "bad_frame"),
+                Some(Reply::Eof) => return fail(slot, "crash"),
+                None => {
+                    if let Some(code) = w.over_memory(self.cfg.limits.max_rss_bytes) {
+                        return fail(slot, code);
                     }
                 }
             }
@@ -560,5 +674,31 @@ mod props {
         fn p_a5_every_score_from_0_to_1000_round_trips(v in 0u16..=1000) {
             prop_assert_eq!(parse_score(v.to_string().as_bytes()), Some(v));
         }
+    }
+}
+
+// Linux only: the supervisor starts nowhere else
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    thread_local! {
+        pub(super) static NO_MEMORY_FIGURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_running_child_whose_memory_cannot_be_read_is_stopped_before_the_budget_ends() {
+        let s = Supervisor::new(Config {
+            program: "/bin/sleep".into(),
+            args: vec!["300".into()],
+            work_dir: std::env::temp_dir(),
+            limits: Limits::default(),
+        })
+        .unwrap();
+        NO_MEMORY_FIGURE.with(|n| n.set(true));
+        let t = Instant::now();
+        let o = s.score(Tier::T2, b"x", 1500);
+        assert_eq!(o, DetectorOutcome::Error("memory"));
+        assert!(t.elapsed() < Duration::from_millis(1000));
+        assert_eq!(s.worker_pid(), None);
     }
 }

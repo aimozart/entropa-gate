@@ -102,7 +102,6 @@ s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.
 print("entropa-try-http listening 127.0.0.1:%d trusted_hops=1" % s.getsockname()[1], flush=True)
 if MODE == "noisy": print("hello this is not a stats line", flush=True)
 if MODE == "stderr": print("oops", file=sys.stderr, flush=True)
-served = [0]
 def handle(c):
     c.settimeout(3)
     buf = b""
@@ -122,11 +121,10 @@ def handle(c):
         if MODE == "hang": time.sleep(30); return
         if MODE == "leak": print(rest.decode("latin1"), flush=True)
         c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Fake: 1\r\nConnection: close\r\n\r\n{}")
+        if MODE == "die": os._exit(0) # before the close: a client that saw the end must not find this server still answering
     except Exception: pass
     finally:
         c.close()
-    served[0] += 1
-    if MODE == "die" and served[0] >= 1: os._exit(0)
 while True:
     c, _ = s.accept()
     threading.Thread(target=handle, args=(c,), daemon=True).start()
@@ -906,4 +904,68 @@ fn s10_the_container_target_runs_the_same_scenarios() {
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(rep(&o)["target"], "container");
     assert_eq!(rep(&o)["totals"]["failed"], 0);
+}
+
+/// Run one scenario against a script that marks every start and copies the report file as it finds it. Returns the exit code,
+/// what went to stderr, whether the script was started, and the copy.
+#[cfg(unix)]
+fn against_a_marking_script(
+    scenarios: Vec<Value>,
+    out: &str,
+) -> (i32, String, bool, Option<String>) {
+    let d = tempfile::tempdir().unwrap();
+    let at = |n: &str| d.path().join(n);
+    let script = format!(
+        "#!/bin/sh\necho x >> {}\ncp {} {}\nexit 1\n",
+        at("mark").display(),
+        at("report.json").display(),
+        at("seen").display()
+    );
+    std::fs::write(at("server"), script).unwrap();
+    std::fs::set_permissions(at("server"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let b = file(scenarios);
+    std::fs::write(at("set.json"), &b).unwrap();
+    let p = Command::new(env!("CARGO_BIN_EXE_try-sealed"))
+        .arg("--file")
+        .arg(at("set.json"))
+        .args(["--sha", &sha(&b), "--out"])
+        .arg(at(out))
+        .args(["--target", &format!("binary:{}", at("server").display())])
+        .output()
+        .unwrap();
+    (
+        p.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&p.stderr).into(),
+        at("mark").exists(),
+        std::fs::read_to_string(at("seen")).ok(),
+    )
+}
+
+// Unix only: the target is a shell script
+#[cfg(unix)]
+#[test]
+fn s12_a_report_that_cannot_be_created_refuses_before_the_first_scenario() {
+    let one = vec![sc("a", "c", vec![req(HEALTH, json!({}))])];
+    let (code, err, started, _) = against_a_marking_script(one, "no-such-dir/report.json");
+    assert_eq!((code, started), (2, false), "{err}");
+    assert!(err.contains("directory"), "not the true reason: {err}");
+}
+
+// Unix only: the target is a shell script
+#[cfg(unix)]
+#[test]
+fn s13_what_an_interrupted_run_leaves_is_no_report_and_says_so() {
+    let one = vec![sc("a", "c", vec![req(HEALTH, json!({}))])];
+    let (code, err, started, seen) = against_a_marking_script(one, "report.json");
+    assert_eq!((code, started), (0, true), "{err}");
+    let during = seen.expect("no file at the report path during the run");
+    assert!(during.starts_with("NOT A REPORT"), "{during:?}");
+}
+
+#[test]
+fn s14_a_file_without_scenarios_is_refused() {
+    let o = run(vec![], &real());
+    assert_eq!(o.code, 2, "{}", o.stderr);
+    assert!(o.stderr.contains("no scenarios"), "{}", o.stderr);
+    assert!(o.report.is_none());
 }

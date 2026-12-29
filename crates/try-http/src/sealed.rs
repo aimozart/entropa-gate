@@ -1,9 +1,9 @@
 //! The sealed-scenario runner of `entropa-try-http` (LS3d, a stage record (not published)): the file is checked against its sha256 BEFORE it is parsed, a second report is refused, and the report holds
 //! counts, 95 percent bounds and scenario ids only; nothing from a scenario (bytes, strings, headers, addresses) is ever printed or stored.
+use entropa_core::once_file::OnceFile;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 mod exec;
@@ -87,7 +87,12 @@ pub fn run_cli(args: &[String]) -> i32 {
             return refuse("a report already exists; a sealed set is run once");
         }
     }
-    if std::fs::metadata(&file).is_ok_and(|m| m.len() as usize > schema::MAX_FILE) {
+    let meta = std::fs::metadata(&file);
+    // asked before it is opened: opening a named pipe that nobody writes to waits for ever
+    if meta.as_ref().is_ok_and(|m| !m.is_file()) {
+        return refuse("not a regular file");
+    }
+    if meta.is_ok_and(|m| m.len() as usize > schema::MAX_FILE) {
         return refuse("the file is larger than 16 MiB");
     }
     let Ok(bytes) = std::fs::read(&file) else {
@@ -124,6 +129,12 @@ pub fn run_cli(args: &[String]) -> i32 {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let Some(o) = out else { return 1 };
+    // the last thing before the first scenario: every refusal above leaves no file
+    let report_file = match OnceFile::create(std::path::Path::new(&o)) {
+        Ok(f) => f,
+        Err(e) => return refuse(e),
+    };
     let mut classes: BTreeMap<String, Acc> = BTreeMap::new();
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
     let mut internal: Vec<String> = Vec::new();
@@ -168,19 +179,8 @@ pub fn run_cli(args: &[String]) -> i32 {
         Ok(t) => t + "\n",
         Err(_) => return 1,
     };
-    let Some(o) = out else { return 1 };
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&o)
-    {
-        Ok(mut fh) => {
-            if fh.write_all(text.as_bytes()).is_ok() {
-                0
-            } else {
-                1
-            }
-        }
-        Err(_) => refuse("a report already exists; a sealed set is run once"),
+    match report_file.finish(&text) {
+        Ok(()) => 0,
+        Err(e) => refuse(e),
     }
 }

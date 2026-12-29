@@ -6,6 +6,7 @@ use entropa_detector_runtime::{Config, Limits, Supervisor};
 use entropa_tiers::detector::{Advice, Detector, DetectorOutcome};
 use entropa_tokens::Tier;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 fn sha256_hex(b: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -14,11 +15,19 @@ fn sha256_hex(b: &[u8]) -> String {
 fn fake() -> Vec<u8> {
     std::fs::read(env!("CARGO_BIN_EXE_entropa-fake-detector")).unwrap()
 }
+/// Held while a program file is open for writing AND while a child is started. A child holds, for a moment, every file its parent has
+/// open; a program that anybody holds open for writing cannot be started ("text file busy"), so without this a copy made in one test
+/// makes a start in another fail.
+static FILES: Mutex<()> = Mutex::new(());
+fn files() -> MutexGuard<'static, ()> {
+    FILES.lock().unwrap_or_else(PoisonError::into_inner)
+}
 /// A private copy of the fake child that the test may change.
 fn copy(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("s10c-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let p = d.join("detector");
+    let _files = files();
     std::fs::copy(env!("CARGO_BIN_EXE_entropa-fake-detector"), &p).unwrap();
     p
 }
@@ -31,6 +40,8 @@ fn cfg(program: PathBuf) -> Config {
     }
 }
 fn score(s: &Supervisor, payload: &str) -> DetectorOutcome {
+    // every call may start a child, not only the first
+    let _files = files();
     s.score(Tier::T2, payload.as_bytes(), 2000)
 }
 
@@ -57,17 +68,27 @@ fn q0_the_program_codes_become_closed_advice_codes() {
 mod linux {
     use super::*;
 
+    /// Write the program file in place.
+    fn write(p: &std::path::Path, bytes: &[u8]) {
+        let _files = files();
+        std::fs::write(p, bytes).unwrap();
+    }
+
     #[test]
     fn q1_the_pinned_program_runs() {
         let p = copy("q1");
         let s = Supervisor::pinned(cfg(p), &sha256_hex(&fake())).unwrap();
-        assert!(matches!(
-            score(&s, "answer:11"),
-            DetectorOutcome::Scored {
-                score_milli: 11,
-                ..
-            }
-        ));
+        let got = score(&s, "answer:11");
+        assert!(
+            matches!(
+                got,
+                DetectorOutcome::Scored {
+                    score_milli: 11,
+                    ..
+                }
+            ),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -88,17 +109,18 @@ mod linux {
         let s = Supervisor::pinned(cfg(p.clone()), &sha256_hex(&good)).unwrap();
         let mut changed = good.clone();
         changed.push(0);
-        std::fs::write(&p, &changed).unwrap();
+        write(&p, &changed);
         assert_eq!(
             score(&s, "answer:1"),
             DetectorOutcome::Error("program_mismatch")
         );
         assert_eq!(s.worker_pid(), None);
-        std::fs::write(&p, &good).unwrap();
-        assert!(matches!(
-            score(&s, "answer:2"),
-            DetectorOutcome::Scored { score_milli: 2, .. }
-        ));
+        write(&p, &good);
+        let got = score(&s, "answer:2");
+        assert!(
+            matches!(got, DetectorOutcome::Scored { score_milli: 2, .. }),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -122,10 +144,8 @@ mod linux {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&p, &link).unwrap();
         let s = Supervisor::pinned(cfg(link), &sha256_hex(&fake())).unwrap();
-        assert!(matches!(
-            score(&s, "answer:5"),
-            DetectorOutcome::Scored { .. }
-        ));
+        let got = score(&s, "answer:5");
+        assert!(matches!(got, DetectorOutcome::Scored { .. }), "{got:?}");
         let pid = s.worker_pid().unwrap();
         let argv0 = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
         let argv0 = String::from_utf8_lossy(argv0.split(|b| *b == 0).next().unwrap()).into_owned();

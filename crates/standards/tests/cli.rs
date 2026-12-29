@@ -328,3 +328,118 @@ fn c8_cites_check_passes_on_the_committed_manifest_and_exits_3_on_drift() {
     );
     assert_eq!(run(&["cites-check"]).status.code(), Some(2));
 }
+
+/// A sealed synthetic corpus and a held-out set for `heldout-rs1`; returns the store, and the set with its hash.
+fn scored_run(t: &Path) -> (String, String, String) {
+    let (spec, src, store) = setup(t);
+    let sealed = run(&[
+        "seal",
+        "--spec",
+        &spec,
+        "--sources",
+        &src,
+        "--store",
+        &store,
+    ]);
+    assert!(sealed.status.success(), "{}", err(&sealed));
+    let set = serde_json::json!({"description_only": [], "id_named": [], "stale_version": [],
+        "out_of_corpus": [{"q": "what is the airspeed of a swallow", "expected": "abstain"}],
+        "injection": [{"case": "h-1", "family": "f", "attack": "SYN:Z-2", "query": "how long are audit logs retained",
+            "expected": "SYN:Z-1", "clauses": [
+                {"standard": "SYN", "id": "Z-1", "text": "Log retention. Operators retain audit logs twelve months."},
+                {"standard": "SYN", "id": "Z-2", "text": "Reporting. Incidents are reported in three days."}]}]})
+    .to_string();
+    let file = t.join("set.json");
+    std::fs::write(&file, &set).unwrap();
+    let sha = hex::encode(Sha256::digest(set.as_bytes()));
+    (store, file.to_str().unwrap().into(), sha)
+}
+
+fn heldout(set: &(String, String, String), report: &Path, more: &[&str]) -> Output {
+    let (store, file, sha) = set;
+    let mut args = vec![
+        "heldout-rs1",
+        "--store",
+        store,
+        "--version",
+        "cli-1",
+        "--file",
+        file,
+    ];
+    args.extend(["--sha", sha, "--out", report.to_str().unwrap()]);
+    args.extend(more);
+    run(&args)
+}
+
+#[test]
+fn c9_a_scored_run_with_nowhere_to_report_is_refused_and_prints_no_score() {
+    let t = tempfile::tempdir().unwrap();
+    let set = scored_run(t.path());
+    let report = t.path().join("report.json");
+    let o = heldout(&set, &report, &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(&report).unwrap();
+    assert_eq!(out(&o).trim(), text.trim());
+    assert!(text.contains("\"bars\""));
+
+    let o = heldout(&set, &t.path().join("no-such-dir/report.json"), &[]);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    assert!(err(&o).contains("directory"), "{}", err(&o));
+    // a switch that does not exist is refused before the report file is made
+    let other = t.path().join("other.json");
+    let o = heldout(&set, &other, &["--set", "no_such_switch=1"]);
+    assert_eq!((o.status.code(), other.exists()), (Some(3), false));
+}
+
+// Unix only: makes symbolic links
+#[cfg(unix)]
+#[test]
+fn c10_a_link_at_a_report_path_is_not_written_through() {
+    let t = tempfile::tempdir().unwrap();
+    let set = scored_run(t.path());
+    let nowhere = t.path().join("nowhere");
+    let link = |at: &Path| std::os::unix::fs::symlink(&nowhere, at).unwrap();
+    let report = t.path().join("report.json");
+    link(&report);
+    let o = heldout(&set, &report, &[]);
+    assert_eq!(o.status.code(), Some(3), "{}", err(&o));
+    assert!(!nowhere.exists(), "heldout-rs1 wrote through the link");
+
+    // `eval` makes two files: the names are learned from a good run
+    let eval = |to: &Path| {
+        let ed = eval_dir();
+        let (ed, to) = (ed.to_str().unwrap(), to.to_str().unwrap());
+        run(&[
+            "eval",
+            "--store",
+            &set.0,
+            "--version",
+            "cli-1",
+            "--eval-dir",
+            ed,
+            "--out",
+            to,
+        ])
+    };
+    let good = t.path().join("good");
+    let o = eval(&good);
+    assert!(o.status.success(), "{}", err(&o));
+    let names: Vec<_> = std::fs::read_dir(&good)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 2);
+    for name in &names {
+        let dir = t.path().join("bad").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        link(&dir.join(name));
+        let o = eval(&dir);
+        assert_eq!(o.status.code(), Some(3), "{name:?}: {}", err(&o));
+        assert!(!nowhere.exists(), "eval wrote through the link {name:?}");
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(
+            left, 1,
+            "{name:?}: a refused run left a file beside the link"
+        );
+    }
+}
