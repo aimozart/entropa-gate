@@ -17,25 +17,41 @@ const PEER: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
 fn addr() -> SocketAddr {
     static A: OnceLock<SocketAddr> = OnceLock::new();
     *A.get_or_init(|| {
-        let a: SocketAddr = format!("127.0.0.1:{}", 20_000 + std::process::id() % 20_000).parse().expect("addr");
-        let s = Settings {
-            listen: a,
-            trusted_hops: 1,
-            allow_origin: "https://try.example.test".into(),
-            global_per_min: u32::MAX,
-            daily: u32::MAX,
-            concurrency: 64,
-            stats_secs: 3_600,
-        };
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
-            let _ = rt.block_on(entropa_try_http::server::run(s));
-        });
-        for _ in 0..200 {
-            if health(a) {
-                return a;
+        // the port may be taken (by another worker, or by an outgoing connection): try the next one until this process's own
+        // server is the one that answers. The ports are below the range the system gives to outgoing connections.
+        for k in 0..50 {
+            let port = 10_000 + (std::process::id() + k * 997) % 22_000;
+            let a: SocketAddr = format!("127.0.0.1:{port}").parse().expect("addr");
+            if std::net::TcpListener::bind(a).is_err() {
+                continue;
             }
-            std::thread::sleep(Duration::from_millis(25));
+            let s = Settings {
+                listen: a,
+                trusted_hops: 1,
+                allow_origin: "https://try.example.test".into(),
+                global_per_min: u32::MAX,
+                daily: u32::MAX,
+                concurrency: 64,
+                stats_secs: 3_600,
+            };
+            let server = std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+                let _ = rt.block_on(entropa_try_http::server::run(s));
+            });
+            for _ in 0..200 {
+                if server.is_finished() {
+                    break;
+                }
+                if health(a) {
+                    // a server that could not listen has ended by now: the answer was then somebody else's
+                    std::thread::sleep(Duration::from_millis(50));
+                    if server.is_finished() {
+                        break;
+                    }
+                    return a;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
         panic!("the server did not start");
     })
