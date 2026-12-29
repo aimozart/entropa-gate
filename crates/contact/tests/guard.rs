@@ -415,3 +415,21 @@ fn c20_the_request_log_line_names_the_class_and_never_an_address() {
         assert!(!line.contains('\n'), "{line}");
     }
 }
+
+#[test]
+fn c15_an_unreadable_forwarded_for_line_is_never_dropped_to_promote_an_earlier_one() {
+    let (p, f) = start(
+        Limits {
+            per_ip_per_hour: 3,
+            daily_cap: 100,
+        },
+        Guard::default(),
+    );
+    // the client writes its own line, then a line with a non-ASCII byte onto which the front end appends the real address
+    let xff = |i: usize| format!("9.9.9.{i}\r\nX-Forwarded-For: \u{e9}, 4.4.4.4");
+    for i in 0..3 {
+        assert_eq!(post(p, Some(&xff(i)), GOOD), 200);
+    }
+    assert_eq!(post(p, Some(&xff(200)), GOOD), 429);
+    assert_eq!(f.sent.lock().unwrap().len(), 3);
+}
