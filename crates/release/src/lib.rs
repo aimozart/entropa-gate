@@ -223,6 +223,21 @@ pub mod manifest {
     fn sha256_hex(b: &[u8]) -> String {
         hex::encode(Sha256::digest(b))
     }
+    /// The sha256 (hex) and the length of what `r` gives, read piece by piece.
+    pub(crate) fn sha256_read(mut r: impl std::io::Read) -> std::io::Result<(String, u64)> {
+        let (mut h, mut n, mut piece) = (Sha256::new(), 0, vec![0; 1 << 16]);
+        loop {
+            match r.read(&mut piece) {
+                Ok(0) => return Ok((hex::encode(h.finalize()), n)),
+                Ok(k) => {
+                    h.update(&piece[..k]);
+                    n += k as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
     fn q(s: &str) -> String {
         serde_json::to_string(s).unwrap_or_default()
     }
@@ -303,6 +318,57 @@ pub mod manifest {
         Err(ReleaseError::Manifest(m.to_string()))
     }
 
+    /// One artifact as the signed manifest lists it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct Listed {
+        /// File name.
+        pub name: String,
+        /// sha256 of its bytes (hex).
+        pub sha256: String,
+        /// Its length in bytes.
+        pub size: u64,
+    }
+
+    /// A manifest whose signature verified; nothing is known of the files yet.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct Signed {
+        about: Verified,
+        listed: Vec<Listed>,
+    }
+    impl Signed {
+        /// The artifacts, each name once. Every given name must be listed, every listed name given, and each given once.
+        pub(crate) fn expect(&self, given: &[&str]) -> Result<&[Listed], ReleaseError> {
+            let mut given = given.to_vec();
+            given.sort_unstable();
+            if let Some(w) = given.windows(2).find(|w| w[0] == w[1]) {
+                return mismatch(format!("{} is given more than once", w[0]));
+            }
+            if self.listed.len() != given.len() {
+                return mismatch(format!(
+                    "{} files listed, {} given",
+                    self.listed.len(),
+                    given.len()
+                ));
+            }
+            match self
+                .listed
+                .iter()
+                .find(|a| given.binary_search(&a.name.as_str()).is_err())
+            {
+                Some(a) => mismatch(format!("{} is listed but not given", a.name)),
+                None => Ok(&self.listed),
+            }
+        }
+        /// What was verified. Only for a caller that has checked every file of [`Signed::expect`].
+        pub(crate) fn into_verified(self) -> Verified {
+            self.about
+        }
+    }
+    /// The refusal of a file whose bytes are not the listed ones.
+    pub(crate) fn differs(name: &str) -> ReleaseError {
+        ReleaseError::Mismatch(format!("{name} does not match the manifest"))
+    }
+
     /// What a clean machine does: check the envelope's signature under `pubkey_hex`, then recompute every file's sha256 and size.
     /// Every given file must be listed and every listed file given. A name may appear once in the manifest and once among the given files.
     pub fn verify(
@@ -310,6 +376,19 @@ pub mod manifest {
         pubkey_hex: &str,
         files: &[(String, Vec<u8>)],
     ) -> Result<Verified, ReleaseError> {
+        let signed = open(envelope, pubkey_hex)?;
+        let given: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        for a in signed.expect(&given)? {
+            let same = |b: &[u8]| b.len() as u64 == a.size && sha256_hex(b) == a.sha256;
+            if !files.iter().any(|(n, b)| *n == a.name && same(b)) {
+                return Err(differs(&a.name));
+            }
+        }
+        Ok(signed.into_verified())
+    }
+
+    /// Check the envelope's signature under `pubkey_hex` and read the manifest in it, before any file is looked at.
+    pub(crate) fn open(envelope: &str, pubkey_hex: &str) -> Result<Signed, ReleaseError> {
         if envelope.len() > MAX_ENVELOPE_BYTES {
             return bad("envelope too large");
         }
@@ -359,48 +438,36 @@ pub mod manifest {
         ) else {
             return bad("manifest lacks product, version or artifacts");
         };
-        // each name once on both sides: with a repeat, the equal count below no longer means that every given file is listed
-        let mut names: Vec<&str> = listed.iter().filter_map(|a| a["name"].as_str()).collect();
+        let entry = |a: &Value| {
+            Some(Listed {
+                name: a["name"].as_str()?.to_string(),
+                sha256: a["sha256"].as_str()?.to_string(),
+                size: a["size"].as_u64()?,
+            })
+        };
+        let Some(listed) = listed.iter().map(entry).collect::<Option<Vec<_>>>() else {
+            return bad("an artifact entry is malformed");
+        };
+        // each name once here and among the given files: with a repeat, an equal count would not mean that every given file is listed
+        let mut names: Vec<&str> = listed.iter().map(|a| a.name.as_str()).collect();
         names.sort_unstable();
         if names.windows(2).any(|w| w[0] == w[1]) {
             return bad("the manifest lists an artifact more than once");
         }
-        let mut given: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-        given.sort_unstable();
-        if let Some(w) = given.windows(2).find(|w| w[0] == w[1]) {
-            return mismatch(format!("{} is given more than once", w[0]));
-        }
-        if listed.len() != files.len() {
-            return mismatch(format!(
-                "{} files listed, {} given",
-                listed.len(),
-                files.len()
-            ));
-        }
-        for a in listed {
-            let (Some(n), Some(h), Some(sz)) =
-                (a["name"].as_str(), a["sha256"].as_str(), a["size"].as_u64())
-            else {
-                return bad("an artifact entry is malformed");
-            };
-            let Some((_, bytes)) = files.iter().find(|(fname, _)| fname == n) else {
-                return mismatch(format!("{n} is listed but not given"));
-            };
-            if bytes.len() as u64 != sz || sha256_hex(bytes) != h {
-                return mismatch(format!("{n} does not match the manifest"));
-            }
-        }
-        Ok(Verified {
-            product: product.to_string(),
-            version: version.to_string(),
-            artifacts: listed.len(),
-            key_id: kid,
-            sbom_sha256: m["sbom_sha256"]
-                .as_str()
-                .filter(|h| {
-                    h.len() == 64 && h.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-                })
-                .map(String::from),
+        Ok(Signed {
+            about: Verified {
+                product: product.to_string(),
+                version: version.to_string(),
+                artifacts: listed.len(),
+                key_id: kid,
+                sbom_sha256: m["sbom_sha256"]
+                    .as_str()
+                    .filter(|h| {
+                        h.len() == 64 && h.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+                    .map(String::from),
+            },
+            listed,
         })
     }
 }
@@ -453,7 +520,7 @@ pub mod cli {
     use super::{manifest, sbom};
     use entropa_core::Probe;
     use std::io::{Read, Write};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     const MAX_FILES: usize = 1000;
     const MAX_FILE_BYTES: u64 = 256 << 20;
@@ -526,8 +593,45 @@ pub mod cli {
         }
         Ok(b)
     }
-    /// Every regular file of `dir` (no subdirectories), sorted by name, except `skip`.
-    fn list(dir: &Path, skip: Option<&Path>) -> Result<Vec<(String, Vec<u8>)>, String> {
+    /// Every regular file of `dir` (no subdirectories), sorted by name, with its bytes: for `sign`, on the operator's own directory.
+    fn list(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let read =
+            |(name, path): (String, PathBuf)| Ok((name, read_capped(&path, MAX_FILE_BYTES)?));
+        names(dir, None)?.into_iter().map(read).collect()
+    }
+    /// The files of a directory somebody else may have made, against the signed manifest: a file is opened only when it is listed, read
+    /// only when it has the listed size, and never held in memory as a whole.
+    fn check_files(dir: &Path, manifest: &Path, signed: &manifest::Signed) -> Result<(), String> {
+        let files = names(dir, Some(manifest))?;
+        let given: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        for a in signed.expect(&given).map_err(|e| e.to_string())? {
+            let differs = || manifest::differs(&a.name).to_string();
+            let (_, path) = files
+                .iter()
+                .find(|(n, _)| *n == a.name)
+                .ok_or_else(differs)?;
+            let f = entropa_core::key_read::open_regular(path)
+                .map_err(|_| "cannot open an input file".to_string())?;
+            let md = f
+                .metadata()
+                .map_err(|_| "cannot read an input file".to_string())?;
+            if md.len() != a.size {
+                return Err(differs());
+            }
+            if a.size > MAX_FILE_BYTES {
+                return Err("an input file is too large".into());
+            }
+            // one byte more than listed is enough to see that it grew
+            let (sha256, size) = manifest::sha256_read(f.take(a.size + 1))
+                .map_err(|_| "cannot read an input file".to_string())?;
+            if size != a.size || sha256 != a.sha256 {
+                return Err(differs());
+            }
+        }
+        Ok(())
+    }
+    /// The name and path of every regular file of `dir` (no subdirectories), sorted by name, except `skip`. No file is opened.
+    fn names(dir: &Path, skip: Option<&Path>) -> Result<Vec<(String, PathBuf)>, String> {
         let skip = skip.and_then(|p| std::fs::canonicalize(p).ok());
         let rd =
             std::fs::read_dir(dir).map_err(|_| "cannot read the release directory".to_string())?;
@@ -556,7 +660,7 @@ pub mod cli {
                 return Err("too many files in the release directory".into());
             }
             let name = e.file_name().to_string_lossy().into_owned();
-            out.push((name, read_capped(&path, MAX_FILE_BYTES)?));
+            out.push((name, path));
         }
         if out.is_empty() {
             return Err("the release directory has no files".into());
@@ -636,7 +740,7 @@ pub mod cli {
                         return Err("the output file exists; refusing to overwrite".to_string());
                     }
                     let probe = load_key(Path::new(&k))?;
-                    let files = list(Path::new(&d), None)?;
+                    let files = list(Path::new(&d))?;
                     let sbom_text = String::from_utf8(read_capped(Path::new(&sb), MAX_SBOM_BYTES)?)
                         .map_err(|_| "the sbom is not UTF-8".to_string())?;
                     let m =
@@ -658,8 +762,9 @@ pub mod cli {
                         manifest::MAX_ENVELOPE_BYTES as u64,
                     )?)
                     .map_err(|_| "the manifest is not UTF-8".to_string())?;
-                    let files = list(Path::new(&d), Some(Path::new(&m)))?;
-                    let v = manifest::verify(&env, &pk, &files).map_err(|e| e.to_string())?;
+                    let signed = manifest::open(&env, &pk).map_err(|e| e.to_string())?;
+                    check_files(Path::new(&d), Path::new(&m), &signed)?;
+                    let v = signed.into_verified();
                     let sbom = match v.sbom_sha256 {
                         Some(h) => format!("sbom_sha256={h} (the SBOM is not checked)"),
                         None => "(the manifest names no SBOM)".to_string(),
