@@ -44,7 +44,7 @@ sh "$p/share/entropa-gate/rollback.sh" >/dev/null 2>&1 && ok "rollback succeeds"
 grep -qx 'version 1.0' "$p/share/entropa-gate/install-record" && ok "the record names the restored version" || bad "the record still names the other version"
 echo "== uninstall refuses a record that points out of the prefix through '..'"
 for kind in file dir; do
-  p="$W/dd-$kind/pre"; ins "$p" || bad "setup"
+  p="$W/dd-$kind/pre"; mkdir -p "$W/dd-$kind"; ins "$p" || bad "setup"
   rec="$p/share/entropa-gate/install-record"
   mkdir -p "$W/dd-$kind/other"; echo mine > "$W/dd-$kind/victim"
   [ $kind = file ] && echo "file $p/../victim" >> "$rec" || echo "dir $p/../other" >> "$rec"
