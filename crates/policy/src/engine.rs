@@ -52,8 +52,10 @@ impl Engine {
     /// Load and validate a schema and a policy set (strict validation). Limits: schema 64 KiB,
     /// policies 256 KiB and 256 policies; every policy id must be a short token.
     ///
-    /// The engine is bound to the signed actor directory: a principal's role and key status are
+    /// The engine is bound to the actor directory: a principal's role and key status are
     /// read from the directory only (request fields are ignored), and an unknown principal is denied.
+    /// The directory carries no signature, and the role is what it lists: the code does not itself
+    /// tell a human from an AI or a service.
     pub fn new_bound(
         schema: &str,
         policies: &str,
@@ -128,7 +130,7 @@ impl Engine {
         })
     }
 
-    /// Bind the engine to the signed actor directory: a principal's role and key status are then
+    /// Bind the engine to the actor directory: a principal's role and key status are then
     /// read from the directory only (request fields are ignored), and unknown principals are denied.
     #[cfg(feature = "trust-request-fields")]
     pub fn with_directory(mut self, directory: Directory) -> Engine {
@@ -171,7 +173,7 @@ impl Engine {
     fn decide_enforced(&self, req: &Request, gate: &GateDecision) -> Decision {
         let (state, attested) = approval_summary(gate);
         let invalid = || Self::deny(Reason::InvalidRequest, state, attested);
-        // role and key status: from the signed directory when bound, else from the request
+        // role and key status: from the directory when bound, else from the request
         let (role, has_key) = match &self.directory {
             Some(dir) => match dir.actors.get(&req.principal) {
                 Some(a) => (
