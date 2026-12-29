@@ -86,6 +86,28 @@ for name, (d, allowed) in CRATES.items():
     r = subprocess.run(["cargo", "package", "-p", name, "--locked", "--allow-dirty"], capture_output=True, text=True)
     check(r.returncode == 0, f"cargo package succeeds for {name}" + ("" if r.returncode == 0 else ": " + r.stderr[-400:]))
 
+# one licence for the crates that go to crates.io (the five offered, and entropa-kms, which release-publish.sh publishes): the manifest, the LICENSE file beside it and what the package holds
+FIVE = {"entropa-winsec": "winsec", "entropa-core": "core", "entropa-egress": "egress", "entropa-witness": "witness",
+        "entropa-approvals": "approvals", "entropa-kms": "kms"}
+
+def licence_ok(declared, text, listed):
+    return declared == "Apache-2.0" and text == root_license and "LICENSE" in listed and "LICENSE-MIT" not in listed
+
+check(not licence_ok("MIT", root_license, ["LICENSE"]), "self-test: another licence in the manifest is refused")
+check(not licence_ok("Apache-2.0", b"MIT License", ["LICENSE"]), "self-test: another licence text is refused")
+check(not licence_ok("Apache-2.0", root_license, ["LICENSE", "LICENSE-MIT"]), "self-test: a second licence file in the package is refused")
+for name, d in FIVE.items():
+    p = manifests[name]["package"]
+    declared = p.get("license")
+    if isinstance(declared, dict) and declared.get("workspace"):
+        declared = toml("Cargo.toml")["workspace"]["package"].get("license")
+    lic = os.path.join("crates", d, "LICENSE")
+    text = open(lic, "rb").read() if os.path.isfile(lic) else b""
+    r = subprocess.run(["cargo", "package", "-p", name, "--list", "--locked", "--offline", "--allow-dirty"], capture_output=True, text=True)
+    listed = r.stdout.split()
+    check(r.returncode == 0 and licence_ok(declared, text, listed),
+          f"{name} is Apache-2.0 in its manifest, carries that text and ships no other licence file (manifest: {declared})")
+
 print(f"RESULT: {len(fails)} failed")
 sys.exit(1 if fails else 0)
 EOF
