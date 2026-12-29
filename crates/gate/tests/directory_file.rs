@@ -191,3 +191,144 @@ fn df6_every_file_the_gate_writes_is_taken_back_unchanged_and_an_absent_revocati
     assert!(taken(&n, &json!({ "actors": [absent] }).to_string()));
     assert_eq!(stored(&n).unwrap()["actors"][0]["revoked_at"], Value::Null);
 }
+
+#[cfg(unix)]
+fn gate(n: &Node, command: &str, more: &[&str], stdin: &str) -> (i32, String, String) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut c = Command::new(env!("CARGO_BIN_EXE_entropa-gate"))
+        .args(["work", command, "--dir", n.dir.to_str().unwrap()])
+        .args(more)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // a command that reads nothing may be gone before the write
+    let _ = c.stdin.take().unwrap().write_all(stdin.as_bytes());
+    let o = c.wait_with_output().unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (o.status.code().unwrap(), text(&o.stdout), text(&o.stderr))
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn df7_a_revocation_past_the_end_of_the_log_is_stored_with_a_warning_every_time() {
+    use entropa_approvals::{encode, sign, Event};
+    let n = node();
+    let issuer = entropa_core::Probe::spawn();
+    entropa_gate::work::configure(&n.dir, &issuer.pubkey_hex(), "work-node", &[]).unwrap();
+    let bob = entropa_core::Probe::spawn();
+    let key = bob.pubkey_hex();
+    let id = entropa_approvals::key_id(&key);
+    let set = |at: Value| {
+        let mut a = actor(&key);
+        a["revoked_at"] = at;
+        std::fs::write(&n.file, json!({ "actors": [a] }).to_string()).unwrap();
+        let (code, out, err) = gate(&n, "directory", &["--file", n.file.to_str().unwrap()], "");
+        assert_eq!((code, out.trim()), (0, "stored"), "{err}");
+        err
+    };
+    let warned = |err: &str, at: u64, len: u64| {
+        err.lines().count() == 1
+            && [
+                id.clone(),
+                format!("revoked_at {at}"),
+                format!("holds {len} events"),
+                "this key is STILL ACTIVE".into(),
+            ]
+            .iter()
+            .all(|t| err.contains(t.as_str()))
+    };
+    // an empty log: 0 is in force from the first event on, 1 is not
+    assert_eq!(set(Value::Null), "");
+    assert_eq!(set(json!(0)), "");
+    for _ in 0..2 {
+        let err = set(json!(1));
+        assert!(warned(&err, 1, 0), "{err:?}");
+    }
+    // the key the warning names is active, as it says
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let node_id = entropa_approvals::node_id(
+        std::fs::read_to_string(n.dir.join("node.pub"))
+            .unwrap()
+            .trim(),
+    );
+    let ask = |h: &str| {
+        let e = Event::request_for_node(
+            &node_id,
+            &id,
+            now,
+            ActionClass::Merge,
+            &h.repeat(32),
+            "w",
+            60,
+        );
+        encode(&sign(&bob, &e).unwrap()).unwrap()
+    };
+    assert_eq!(gate(&n, "approve", &[], &ask("11")).0, 0);
+    // one event: 1 is now in force, 2 is not, and a Unix time never will be
+    assert_eq!(set(json!(1)), "");
+    let (code, _, err) = gate(&n, "approve", &[], &ask("22"));
+    assert_eq!((code, err.trim()), (1, "refused: revoked"));
+    let err = set(json!(2));
+    assert!(warned(&err, 2, 1), "{err:?}");
+    let err = set(json!(1_767_000_000));
+    assert!(warned(&err, 1_767_000_000, 1), "{err:?}");
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn df8_the_user_is_told_why_a_directory_is_refused_or_no_longer_loads() {
+    let n = node();
+    let issuer = entropa_core::Probe::spawn();
+    entropa_gate::work::configure(&n.dir, &issuer.pubkey_hex(), "work-node", &[]).unwrap();
+    let key = entropa_core::Probe::spawn();
+    let good = actor(&key.pubkey_hex());
+    let changed = |f: &str, v: Value| {
+        let mut a = good.clone();
+        a[f] = v;
+        json!({ "actors": [a] }).to_string()
+    };
+    let cases = [
+        (changed("key_id", json!("0123456789abcdef")), "key_id"),
+        (changed("revokedat", json!(0)), "unknown field"),
+        (changed("revoked_at", json!("0")), "revoked_at"),
+        (json!({"actors": [good, good]}).to_string(), "listed twice"),
+    ];
+    let e = entropa_approvals::Event::consume(
+        &entropa_approvals::key_id(&key.pubkey_hex()),
+        1,
+        &"11".repeat(32),
+    )
+    .v2();
+    let event = entropa_approvals::encode(&entropa_approvals::sign(&key, &e).unwrap()).unwrap();
+    let mut wrong = Vec::new();
+    let (_, _, unset) = gate(&n, "approve", &[], &event);
+    if !unset.starts_with("refused: not_configured\n") || !unset.contains("no approvals directory")
+    {
+        wrong.push(format!("none set: {unset:?}"));
+    }
+    for (text, why) in cases {
+        std::fs::write(&n.file, &text).unwrap();
+        let (code, _, err) = gate(&n, "directory", &["--file", n.file.to_str().unwrap()], "");
+        if code != 1 || !err.contains(why) {
+            wrong.push(format!("set, {why}: {err:?}"));
+        }
+        // as an earlier version may have stored it
+        let stored = n.dir.join("approvals-directory.json");
+        std::fs::write(&stored, &text).unwrap();
+        std::fs::set_permissions(&stored, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let (code, _, err) = gate(&n, "approve", &[], &event);
+        if code != 1 || !err.starts_with("refused: not_configured\n") || !err.contains(why) {
+            wrong.push(format!("stored, {why}: {err:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
