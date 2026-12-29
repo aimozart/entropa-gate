@@ -473,3 +473,31 @@ fn c10_configure_again_is_refused_unless_replace_is_given() {
     assert_eq!((code, out.trim()), (0, "configured"));
     assert!(Path::new(&n.dir).join("work-trust.json.prev-1").is_file());
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c11_a_record_refused_for_its_revocation_list_says_what_to_do() {
+    let n = node();
+    let bob = n.token(1, "bob", &["red_commit"]);
+    let p = Path::new(&n.dir).join("work-revocations.newest");
+    let text = std::fs::read_to_string(&p).unwrap();
+    let (key, time) = text.trim_end().split_once(' ').unwrap();
+    let later = time.parse::<u64>().unwrap() + 5;
+    for (stored, code) in [
+        (format!("{key} {later}\n"), "refused: revocation_stale"),
+        ("not a time\n".to_string(), "refused: revocation_invalid"),
+    ] {
+        std::fs::write(&p, stored).unwrap();
+        let (exit, out, err) = record(&n, &bob, &red(C1));
+        assert_eq!((exit, out.as_str()), (1, ""));
+        let mut lines = err.lines();
+        assert_eq!(lines.next(), Some(code));
+        let what = lines.next().unwrap_or_default();
+        assert!(
+            what.contains("work revocations") && what.contains("newest list the issuer issued"),
+            "{what:?}"
+        );
+        assert_eq!(lines.next(), None);
+    }
+}

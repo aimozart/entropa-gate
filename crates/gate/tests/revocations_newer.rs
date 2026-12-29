@@ -461,3 +461,107 @@ fn rn13_a_list_in_force_as_new_as_the_kept_time_or_newer_still_records() {
     std::fs::remove_file(n.dir.join("work-revocations.newest")).unwrap();
     assert_eq!(record(&n, "no-file"), Ok(2));
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn14_a_newest_file_without_a_line_for_the_key_of_the_list_in_force_records_nothing() {
+    let n = node();
+    let text = format!("{} {}\n", "ab".repeat(32), NOW);
+    std::fs::write(n.dir.join("work-revocations.newest"), text).unwrap();
+    assert_eq!(
+        record(&n, "f"),
+        Err(WorkError::Refused("revocation_invalid"))
+    );
+    assert!(!n.dir.join("work").exists(), "something was recorded");
+    // a set writes that line again
+    set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW)).unwrap();
+    assert_eq!(record(&n, "f"), Ok(0));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn15_a_set_cut_off_between_its_two_files_records_nothing_until_the_same_list_is_set_again() {
+    // the newest time is that of the new list, the list in force is still the one before
+    let (n, _) = put_back();
+    let before = std::fs::read_to_string(n.dir.join("work-revocations.newest")).unwrap();
+    assert_eq!(record(&n, "f"), Err(WorkError::Refused("revocation_stale")));
+    // the same list set again puts it right, with the same newest time
+    let list = revoking_bob(&n, NOW + 10);
+    set_revocations(&n.dir, &list).unwrap();
+    let after = std::fs::read_to_string(n.dir.join("work-revocations.newest")).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(
+        std::fs::read(n.dir.join("work-revocations.bin")).unwrap(),
+        list
+    );
+    assert!(bob_refused(&n));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn16_a_record_between_the_two_writes_of_a_set_waits_for_the_set() {
+    let n = node();
+    let p = n.dir.join("work-revocations.newest");
+    let text = std::fs::read_to_string(&p).unwrap();
+    // this test is the set: it holds the lock of every set and has written the newest time, not yet the list
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(n.dir.join(".revocations.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    std::fs::write(&p, text.replace(&NOW.to_string(), &(NOW + 10).to_string())).unwrap();
+    let got = std::thread::scope(|s| {
+        let t = s.spawn(|| record(&n, "f"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!t.is_finished(), "the record did not wait for the set");
+        std::fs::write(
+            n.dir.join("work-revocations.bin"),
+            empty_revocations(&n.issuer, NOW + 10),
+        )
+        .unwrap();
+        lock.unlock().unwrap();
+        t.join().unwrap()
+    });
+    assert_eq!(got, Ok(0));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn17_sets_and_records_side_by_side_no_refusal_by_chance_and_none_accepted_after_a_revoking_set()
+{
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let n = node();
+    let bob = bob(&n);
+    let revoked = AtomicBool::new(false);
+    let accepted = std::thread::scope(|s| {
+        let recorder = s.spawn(|| {
+            let mut accepted = 0u32;
+            // bounded, so a set that fails ends the test too
+            for i in 0..5_000 {
+                let after = revoked.load(SeqCst);
+                match record_work(&n.dir, &bob, &finding(&format!("f{i}")), NOW + 200) {
+                    Ok(_) => {
+                        assert!(!after, "accepted after the revoking set had returned");
+                        accepted += 1;
+                    }
+                    Err(WorkError::Refused("revoked")) if after => return accepted,
+                    // the set may have taken effect before it returned
+                    Err(WorkError::Refused("revoked")) => {}
+                    Err(e) => panic!("refused by chance at record {i}: {e:?}"),
+                }
+            }
+            panic!("the revoking set never returned");
+        });
+        for t in 1..=60 {
+            set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + t)).unwrap();
+        }
+        set_revocations(&n.dir, &revoking_bob(&n, NOW + 100)).unwrap();
+        revoked.store(true, SeqCst);
+        recorder.join().unwrap()
+    });
+    assert!(accepted > 5, "only {accepted} records ran beside the sets");
+}
