@@ -6,7 +6,6 @@
 
 #[cfg(feature = "aws")]
 pub mod s3;
-mod timed_io;
 
 use axum::extract::{DefaultBodyLimit, State as AxState};
 use axum::http::StatusCode;
@@ -562,85 +561,21 @@ impl ServeLimits {
     }
 }
 
-/// A write to the client that makes no progress for this long ends the connection.
-const WRITE_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Serve `router` on `listener` within `limits`. A connection carries one request (no keep-alive), a write that makes no
-/// progress for 5 s ends it, and it ends at the latest after the header limit plus the body limit plus 5 s (45 s by
-/// default), so a client that does not read cannot keep a slot.
+/// Serve `router` on `listener` within `limits`, through the shared serving layer: one request per connection, a write
+/// that makes no progress for 5 s ends it, and it cannot be written to after the header limit plus the body limit plus 5 s
+/// (45 s by default).
 pub async fn serve(
     listener: tokio::net::TcpListener,
     router: Router,
     limits: ServeLimits,
 ) -> Result<(), String> {
-    let body = limits.body;
-    let app = router.layer(axum::middleware::from_fn(
-        move |req: axum::extract::Request, next: axum::middleware::Next| {
-            body_in_time(req, next, body)
-        },
-    ));
-    let slots = Arc::new(tokio::sync::Semaphore::new(limits.max_connections.max(1)));
-    loop {
-        let slot = slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| "server stopped".to_string())?;
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
-            Err(_) => {
-                // out of file handles and the like: wait a moment rather than spin
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                continue;
-            }
-        };
-        let service = hyper_util::service::TowerToHyperService::new(app.clone());
-        let header = limits.header;
-        let longest = header
-            .saturating_add(limits.body)
-            .saturating_add(WRITE_IDLE);
-        let stream = timed_io::TimedIo::new(stream, WRITE_IDLE, longest);
-        tokio::spawn(async move {
-            let _slot = slot;
-            let _ = hyper::server::conn::http1::Builder::new()
-                .timer(hyper_util::rt::TokioTimer::new())
-                .header_read_timeout(header)
-                .keep_alive(false)
-                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
-                .await;
-        });
-    }
-}
-
-/// Reads the whole request body within `limit` before the route sees it: a body that stops arriving gets 408, one over
-/// the size cap 413 (as before), any other body read failure 400.
-async fn body_in_time(
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-    limit: std::time::Duration,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    let (parts, body) = req.into_parts();
-    match tokio::time::timeout(limit, axum::body::to_bytes(body, MAX_BODY)).await {
-        Err(_) => (StatusCode::REQUEST_TIMEOUT, "{\"error\":\"timeout\"}").into_response(),
-        Ok(Err(e)) => {
-            let too_large = std::error::Error::source(&e)
-                .is_some_and(|s| s.is::<http_body_util::LengthLimitError>())
-                || e.into_inner().is::<http_body_util::LengthLimitError>();
-            if too_large {
-                (StatusCode::PAYLOAD_TOO_LARGE, "{\"error\":\"too large\"}").into_response()
-            } else {
-                (StatusCode::BAD_REQUEST, "{\"error\":\"bad request\"}").into_response()
-            }
-        }
-        Ok(Ok(bytes)) => {
-            next.run(axum::extract::Request::from_parts(
-                parts,
-                axum::body::Body::from(bytes),
-            ))
-            .await
-        }
-    }
+    let shared = entropa_http_limits::Limits::new(
+        limits.header,
+        limits.body,
+        limits.max_connections,
+        MAX_BODY,
+    );
+    entropa_http_limits::serve(listener, router, shared).await
 }
 
 #[cfg(test)]
