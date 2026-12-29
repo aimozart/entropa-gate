@@ -644,12 +644,9 @@ mod state_text_props {
         #[test]
         fn wtp3_the_only_text_read_is_the_writers_own(text in near_state()) {
             if let Ok((st, t)) = parse_state(&text) {
-                // the writer's text, with or without its final newline
-                let canonical = state_text(&st, t);
                 prop_assert_eq!(
-                    text.strip_suffix('\n').unwrap_or(&text),
-                    canonical.strip_suffix('\n').unwrap_or(&canonical),
-                    "text read but not the writer's form: {:?}", text
+                    &text, &state_text(&st, t),
+                    "text read but not the writer's form"
                 );
             }
         }
