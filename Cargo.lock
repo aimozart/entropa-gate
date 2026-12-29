@@ -1440,6 +1440,7 @@ dependencies = [
  "entropa-witness",
  "getrandom 0.2.17",
  "hex",
+ "proptest",
  "serde_json",
  "sha2 0.10.9",
  "toml",
