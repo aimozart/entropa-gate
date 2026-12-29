@@ -50,7 +50,8 @@ fn lower_hex(s: &str, len: usize) -> bool {
 
 impl Engine {
     /// Load and validate a schema and a policy set (strict validation). Limits: schema 64 KiB,
-    /// policies 256 KiB and 256 policies; every policy id must be a short token.
+    /// policies 256 KiB and 256 policies, templates included; every policy id must be a short token,
+    /// and no two policies may show the same one.
     ///
     /// The engine is bound to the actor directory: a principal's role and key status are
     /// read from the directory only (request fields are ignored), and an unknown principal is denied.
@@ -88,10 +89,11 @@ impl Engine {
             .map_err(|e| PolicyError::Parse(format!("schema: {e}")))?;
         let pset = PolicySet::from_str(policies)
             .map_err(|e| PolicyError::Parse(format!("policies: {e}")))?;
-        if pset.policies().count() > MAX_POLICIES {
+        if pset.policies().count() + pset.templates().count() > MAX_POLICIES {
             return Err(PolicyError::Limit("more than 256 policies".into()));
         }
         let mut display_ids = HashMap::new();
+        let mut seen = HashSet::new();
         for p in pset.policies() {
             let shown = p
                 .annotation("id")
@@ -99,6 +101,12 @@ impl Engine {
             if !token_ok(&shown) {
                 return Err(PolicyError::Validation(
                     "a policy id must be a short token of A-Za-z0-9._:/-".into(),
+                ));
+            }
+            // a decision record names policies by these ids
+            if !seen.insert(shown.clone()) {
+                return Err(PolicyError::Validation(
+                    "two policies show the same id".into(),
                 ));
             }
             display_ids.insert(p.id().clone(), shown);

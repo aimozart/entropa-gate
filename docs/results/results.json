@@ -2,14 +2,62 @@
  "schema": "results-1",
  "label": "Results of sealed and held-out runs, tested against the frozen code of the day. Failures are included. Evidence mapped to the control, not a security claim. Each set is spent: it is never reused.",
  "summary": {
-  "rows": 25,
-  "bars": 138,
+  "rows": 26,
+  "bars": 139,
   "failed_bars": 28,
-  "checks": 291,
-  "checks_passed": 291,
+  "checks": 300,
+  "checks_passed": 300,
   "parked_rows": 2
  },
  "rows": [
+  {
+   "id": "T1",
+   "title": "Access tokens, sealed attack round (design A)",
+   "area": "access tokens",
+   "date": "2026-12-29",
+   "set_size": 224,
+   "set_size_note": "193 expected to be refused, 31 to be accepted; 15 classes",
+   "set_spent": true,
+   "set_flaws": [
+    "The author of the set directs the project and knows the stated rules: this is not an outside review.",
+    "Changed-byte cases are samples, not every byte. Keys are made at run time."
+   ],
+   "sources": [
+    {
+     "file": "docs/research/EG-T1-token-round-prereg-2026-12-28.md",
+     "type": "pre-registration"
+    },
+    {
+     "file": "docs/research/EG-T1-token-round-summary-2026-12-29.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/EG-tok13-report-2026-12-29.json",
+     "type": "report (counts only)"
+    }
+   ],
+   "notes": "Reported, not a bar: 0 of 31 good tokens refused, and 0 of 224 cases refused for another reason than expected. Forecast before the run: 0 wrong acceptances, 0 to 4 other-reason refusals.",
+   "numbers_verified": true,
+   "verification_note": "Case total, wrong-acceptance count and other-refusal count are checked against the counts-only report. The split of 193 to refuse and 31 to accept is from the set's author and is not checked: the report has no such count.",
+   "bars": [
+    {
+     "name": "cases accepted that must be refused, in every class",
+     "numerator": 0,
+     "denominator": 193,
+     "meaning": "accepted wrongly",
+     "bar": "0 accepted wrongly",
+     "bar_verified": true,
+     "result": "pass",
+     "verification": {
+      "checks": 7,
+      "passed": 7
+     }
+    }
+   ],
+   "what_it_tested": "224 sealed access-token cases against design A, run once on main at 1bb567259 in a release build.",
+   "what_happened": "No case that had to be refused was accepted, and no case was refused wrongly or for another reason.",
+   "what_changed_next": "Nothing from this run. Only design A was tested; design C is disabled."
+  },
   {
    "id": "EG-12",
    "title": "Egress guard, round 12 (decode fix, default engine)",
@@ -25,6 +73,7 @@
      "type": "summary"
     }
    ],
+   "notes": "From the summary, the two places the fix was aimed at, before then after: padded base64 0 of 8 blocked, then 8 of 8; hex of a key=value line 5 of 27, then 27 of 27.",
    "numbers_verified": false,
    "verification_note": "Taken from the written summary; not yet checked against the report files.",
    "bars": [
@@ -38,8 +87,8 @@
      "result": "fail",
      "note": "Earlier build on the same set: 162 of 278. The default engine does not block a bare random token, hex string, base64 blob or grouped key in prose; it allows it with an advisory hint. The word-list gate is off by default.",
      "verification": {
-      "checks": 0,
-      "passed": 0
+      "checks": 2,
+      "passed": 2
      }
     },
     {
@@ -749,7 +798,7 @@
      "meaning": "blocked",
      "bar": "none (reported)",
      "bar_verified": false,
-     "result": "pass",
+     "result": "measured",
      "verification": {
       "checks": 1,
       "passed": 1
@@ -2334,6 +2383,7 @@
    "label": "simulated",
    "parked": true,
    "numbers_verified": true,
+   "verification_note": "Checked against a written record only; no counts-only report was kept.",
    "bars": [
     {
      "name": "needs_human recall",
@@ -2513,6 +2563,7 @@
    "label": "simulated",
    "parked": true,
    "numbers_verified": true,
+   "verification_note": "Checked against a written record only; no counts-only report was kept.",
    "bars": [
     {
      "name": "needs_human recall",
