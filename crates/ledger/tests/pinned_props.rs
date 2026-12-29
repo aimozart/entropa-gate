@@ -166,9 +166,12 @@ impl Known {
 }
 /// A ledger directory that names its ledger, with these checkpoints.
 fn file_store(records: &[Vec<u8>], checkpoints: &[CheckpointV3]) -> FileStore {
-    let d = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("pinned-props-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    // a directory of its own: one left by an earlier run is never used again
+    let tmp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let d = (0..)
+        .map(|n| tmp.join(format!("pinned-props-{}-{n}", std::process::id())))
+        .find(|d| std::fs::create_dir(d).is_ok())
+        .unwrap();
     let mut s = FileStore::open(&d).unwrap();
     records.iter().for_each(|r| {
         s.append(r).unwrap();
