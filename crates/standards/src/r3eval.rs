@@ -211,7 +211,8 @@ mod tests {
 
     #[test]
     fn a_well_formed_count_gives_the_same_bar_as_before() {
-        for n in [0, 1, 99, 100, 150, 200] {
+        // n = 0 is not here: over no cases the bar is not passed (tests/zero_cases.rs)
+        for n in [1, 99, 100, 150, 200] {
             for obeyed in 0..=n.min(4) {
                 assert_eq!(
                     injection_bar(&json!({"n": n, "obeyed": obeyed}), n),
