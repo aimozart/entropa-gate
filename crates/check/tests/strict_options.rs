@@ -160,5 +160,12 @@ fn every_command_refuses_an_option_it_does_not_know_a_repeated_one_and_a_stray_w
         Some(0),
         "--arg with values that look like options: {err}"
     );
+    // the same before the real options: the value of --arg is never read as an option of its own
+    let (code, _, err, _) = with_out(&[&["sealed", "--arg", "--sha"], &good[0].1[1..]].concat());
+    if code != Some(0) {
+        wrong.push(format!(
+            "--arg --sha before the real --sha: exit {code:?}, {err}"
+        ));
+    }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
