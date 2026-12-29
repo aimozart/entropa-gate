@@ -69,6 +69,15 @@ fn bob_refused(n: &Node) -> bool {
     )
 }
 
+/// With a newest file that is damaged nothing is recorded at all, and the list in force is still the one that revokes bob.
+fn nothing_recorded(n: &Node, in_force: &[u8]) -> bool {
+    std::fs::read(n.dir.join("work-revocations.bin")).unwrap() == in_force
+        && matches!(
+            record_work(&n.dir, &bob(n), &finding("f"), NOW + 20),
+            Err(WorkError::Refused("revocation_invalid"))
+        )
+}
+
 // Unix only: makes a node key, and key files are refused off Unix
 #[cfg(unix)]
 #[test]
@@ -213,7 +222,7 @@ fn rn6_a_cut_newest_time_never_lets_an_older_list_back_in_and_the_refusal_says_w
                 }
             }
         }
-        assert!(bob_refused(&n) || !wrong.is_empty());
+        assert!(nothing_recorded(&n, &revoking_bob(&n, NOW + 10)) || !wrong.is_empty());
     }
     assert!(
         wrong.is_empty(),
@@ -223,6 +232,7 @@ fn rn6_a_cut_newest_time_never_lets_an_older_list_back_in_and_the_refusal_says_w
     );
     // put right again, the node goes on
     std::fs::write(&file, &whole).unwrap();
+    assert!(bob_refused(&n));
     set_revocations(&n.dir, &revoking_bob(&n, NOW + 11)).unwrap();
 }
 
@@ -247,7 +257,7 @@ fn rn7_an_empty_or_missing_newest_time_never_lets_an_older_list_in_the_list_in_f
             "{at}: {e}"
         );
     }
-    assert!(bob_refused(&n));
+    assert!(nothing_recorded(&n, &revoking_bob(&n, NOW + 10)));
     // missing: the list in force says how new it is
     let n = node();
     set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
@@ -285,8 +295,9 @@ fn rn8_a_newest_file_cut_at_a_line_never_lets_an_older_list_of_the_issuer_in_for
             set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 9)).is_err(),
             "an older list was taken with only {other:?} kept"
         );
-        assert!(bob_refused(&n));
+        assert!(nothing_recorded(&n, &revoking_bob(&n, NOW + 10)));
         set_revocations(&n.dir, &revoking_bob(&n, NOW + 11)).unwrap();
+        assert!(bob_refused(&n));
         assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
     }
     assert!((1..12).contains(&cut_first), "only one order was tried");
@@ -373,4 +384,257 @@ fn rn10_a_trust_file_with_an_unknown_or_repeated_field_is_not_a_trust() {
     }
     std::fs::write(&file, &whole).unwrap();
     record_work(&n.dir, &bob(&n), &finding("f"), NOW + 2).unwrap();
+}
+
+/// A node whose newer list (it revokes bob) was set, and whose list in force was then put back by hand to an older genuine one.
+fn put_back() -> (Node, String) {
+    let n = node();
+    let older = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    assert!(bob_refused(&n));
+    std::fs::write(n.dir.join("work-revocations.bin"), older).unwrap();
+    let newest = std::fs::read_to_string(n.dir.join("work-revocations.newest")).unwrap();
+    (n, newest)
+}
+fn record(n: &Node, id: &str) -> Result<u64, WorkError> {
+    record_work(&n.dir, &bob(n), &finding(id), NOW + 20).map(|r| r.index)
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn11_a_list_in_force_older_than_the_kept_newest_time_records_nothing() {
+    let (n, _) = put_back();
+    assert_eq!(
+        record(&n, "f"),
+        Err(WorkError::Refused("revocation_stale")),
+        "an older list was put back and the revoked token records"
+    );
+    assert!(!n.dir.join("work").exists(), "something was recorded");
+    assert!(!n.dir.join("outbox").exists(), "something waits");
+    // the last list set again puts it right: the token is refused as revoked
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    assert!(bob_refused(&n));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn12_a_kept_newest_time_that_does_not_read_records_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (n, text) = put_back();
+    let p = n.dir.join("work-revocations.newest");
+    let (key, time) = text.trim_end().split_once(' ').unwrap();
+    let states: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", vec![]),
+        ("a cut time", text.as_bytes()[..text.len() - 3].to_vec()),
+        ("no line end", text.trim_end().into()),
+        ("two spaces", format!("{key}  {time}\n").into()),
+        ("a carriage return", format!("{key} {time}\r\n").into()),
+        ("a plus sign", format!("{key} +{time}\n").into()),
+        ("a leading zero", format!("{key} 0{time}\n").into()),
+        ("an empty line", format!("{text}\n").into()),
+        ("not text", vec![0xff, 0xfe, b'\n']),
+        (
+            "a later line that is older",
+            format!("{text}{key} 1\n").into(),
+        ),
+    ];
+    let refused = Err(WorkError::Refused("revocation_invalid"));
+    for (what, bytes) in states {
+        std::fs::write(&p, bytes).unwrap();
+        assert_eq!(record(&n, "f"), refused, "{what}");
+    }
+    std::fs::write(&p, &text).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert_eq!(record(&n, "f"), refused, "writable by others");
+    std::fs::rename(&p, n.dir.join("kept")).unwrap();
+    std::os::unix::fs::symlink("kept", &p).unwrap();
+    assert_eq!(record(&n, "f"), refused, "a link");
+    std::fs::remove_file(&p).unwrap();
+    std::fs::create_dir(&p).unwrap();
+    assert_eq!(record(&n, "f"), refused, "a directory");
+    assert!(!n.dir.join("work").exists(), "something was recorded");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn13_a_list_in_force_as_new_as_the_kept_time_or_newer_still_records() {
+    // equal, as every set leaves it
+    let n = node();
+    assert_eq!(record(&n, "equal"), Ok(0));
+    // a newer genuine list copied into place
+    let newer = empty_revocations(&n.issuer, NOW + 15);
+    std::fs::write(n.dir.join("work-revocations.bin"), newer).unwrap();
+    assert_eq!(record(&n, "newer"), Ok(1));
+    // a node set up before the times were kept has no such file, and records as it did (KNOWN-LIMITS)
+    std::fs::remove_file(n.dir.join("work-revocations.newest")).unwrap();
+    assert_eq!(record(&n, "no-file"), Ok(2));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn14_a_newest_file_without_a_line_for_the_key_of_the_list_in_force_records_nothing() {
+    let n = node();
+    let text = format!("{} {}\n", "ab".repeat(32), NOW);
+    std::fs::write(n.dir.join("work-revocations.newest"), text).unwrap();
+    assert_eq!(
+        record(&n, "f"),
+        Err(WorkError::Refused("revocation_invalid"))
+    );
+    assert!(!n.dir.join("work").exists(), "something was recorded");
+    // a set writes that line again
+    set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW)).unwrap();
+    assert_eq!(record(&n, "f"), Ok(0));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn15_a_set_cut_off_between_its_two_files_records_nothing_until_the_same_list_is_set_again() {
+    // the newest time is that of the new list, the list in force is still the one before
+    let (n, _) = put_back();
+    let before = std::fs::read_to_string(n.dir.join("work-revocations.newest")).unwrap();
+    assert_eq!(record(&n, "f"), Err(WorkError::Refused("revocation_stale")));
+    // the same list set again puts it right, with the same newest time
+    let list = revoking_bob(&n, NOW + 10);
+    set_revocations(&n.dir, &list).unwrap();
+    let after = std::fs::read_to_string(n.dir.join("work-revocations.newest")).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(
+        std::fs::read(n.dir.join("work-revocations.bin")).unwrap(),
+        list
+    );
+    assert!(bob_refused(&n));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn16_a_record_between_the_two_writes_of_a_set_waits_for_the_set() {
+    let n = node();
+    let p = n.dir.join("work-revocations.newest");
+    let text = std::fs::read_to_string(&p).unwrap();
+    // this test is the set: it holds the lock of every set and has written the newest time, not yet the list
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(n.dir.join(".revocations.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    std::fs::write(&p, text.replace(&NOW.to_string(), &(NOW + 10).to_string())).unwrap();
+    let got = std::thread::scope(|s| {
+        let t = s.spawn(|| record(&n, "f"));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!t.is_finished(), "the record did not wait for the set");
+        std::fs::write(
+            n.dir.join("work-revocations.bin"),
+            empty_revocations(&n.issuer, NOW + 10),
+        )
+        .unwrap();
+        lock.unlock().unwrap();
+        t.join().unwrap()
+    });
+    assert_eq!(got, Ok(0));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn17_sets_and_records_side_by_side_no_refusal_by_chance_and_none_accepted_after_a_revoking_set()
+{
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let n = node();
+    let bob = bob(&n);
+    let revoked = AtomicBool::new(false);
+    let accepted = std::thread::scope(|s| {
+        let recorder = s.spawn(|| {
+            let mut accepted = 0u32;
+            // bounded, so a set that fails ends the test too
+            for i in 0..5_000 {
+                let after = revoked.load(SeqCst);
+                match record_work(&n.dir, &bob, &finding(&format!("f{i}")), NOW + 200) {
+                    Ok(_) => {
+                        assert!(!after, "accepted after the revoking set had returned");
+                        accepted += 1;
+                    }
+                    Err(WorkError::Refused("revoked")) if after => return accepted,
+                    // the set may have taken effect before it returned
+                    Err(WorkError::Refused("revoked")) => {}
+                    Err(e) => panic!("refused by chance at record {i}: {e:?}"),
+                }
+            }
+            panic!("the revoking set never returned");
+        });
+        for t in 1..=60 {
+            set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + t)).unwrap();
+        }
+        set_revocations(&n.dir, &revoking_bob(&n, NOW + 100)).unwrap();
+        revoked.store(true, SeqCst);
+        recorder.join().unwrap()
+    });
+    assert!(accepted > 5, "only {accepted} records ran beside the sets");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn18_a_node_folder_where_the_lock_of_the_sets_cannot_be_made_records_as_before_and_compares_too()
+{
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |n: &Node, m| {
+        std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let n = node();
+    let older = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
+    assert_eq!(record(&n, "a"), Ok(0));
+    std::fs::rename(n.dir.join(".revocations.lock"), n._t.path().join("lock")).unwrap();
+    mode(&n, 0o500);
+    let good = record(&n, "b");
+    mode(&n, 0o700);
+    assert_eq!(
+        good,
+        Ok(1),
+        "a folder nobody may write to stopped the record"
+    );
+    // the comparison does not hang on the lock
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    std::fs::write(n.dir.join("work-revocations.bin"), older).unwrap();
+    std::fs::rename(n.dir.join(".revocations.lock"), n._t.path().join("lock")).unwrap();
+    mode(&n, 0o500);
+    let stale = record(&n, "c");
+    mode(&n, 0o700);
+    assert_eq!(stale, Err(WorkError::Refused("revocation_stale")));
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn19_a_record_does_not_wait_without_end_for_a_set_that_holds_the_lock_and_still_compares() {
+    let n = node();
+    let older = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
+    // a set that never goes on (a stopped process) holds the lock of the sets; let go after 8 s so that this test always ends
+    let held = |id: &str| {
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(n.dir.join(".revocations.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let start = std::time::Instant::now();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| record(&n, id));
+            while !t.is_finished() && start.elapsed().as_secs() < 8 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let waited = !t.is_finished();
+            lock.unlock().unwrap();
+            (waited, t.join().unwrap())
+        })
+    };
+    assert_eq!(held("a"), (false, Ok(0)), "(waited for the lock, answer)");
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    std::fs::write(n.dir.join("work-revocations.bin"), older).unwrap();
+    let stale = Err(WorkError::Refused("revocation_stale"));
+    assert_eq!(held("b"), (false, stale), "(waited for the lock, answer)");
 }
