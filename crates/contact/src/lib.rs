@@ -368,13 +368,14 @@ async fn submit(
     headers: HeaderMap,
     body: Body,
 ) -> (StatusCode, &'static str) {
-    let forwarded: Vec<&str> = headers
+    // one unreadable line makes the whole header unusable: dropping it would promote a line the client wrote
+    let forwarded: Option<Vec<&str>> = headers
         .get_all("x-forwarded-for")
         .iter()
-        .filter_map(|v| v.to_str().ok())
+        .map(|v| v.to_str().ok())
         .collect();
-    let joined = forwarded.join(",");
-    let xff = (!forwarded.is_empty()).then_some(joined.as_str());
+    let joined = forwarded.filter(|f| !f.is_empty()).map(|f| f.join(","));
+    let xff = joined.as_deref();
     let (key, class) = client_key(xff, peer.ip());
     eprintln!("{}", request_log_line(class));
     let body =

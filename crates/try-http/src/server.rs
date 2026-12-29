@@ -158,22 +158,15 @@ async fn post_try(req: Request<Incoming>, peer: IpAddr, sh: &Shared) -> Resp {
         .filter(|o| *o == sh.origin)
         .map(str::to_string);
     let cors = cors.as_deref();
-    let forwarded: Vec<&str> = req
+    // one unreadable line makes the whole header unusable: dropping it would promote a line the client wrote
+    let forwarded: Option<Vec<&str>> = req
         .headers()
         .get_all("x-forwarded-for")
         .iter()
-        .filter_map(|v| v.to_str().ok())
+        .map(|v| v.to_str().ok())
         .collect();
-    let joined = forwarded.join(",");
-    let key = client_key(
-        if forwarded.is_empty() {
-            None
-        } else {
-            Some(joined.as_str())
-        },
-        sh.hops,
-        peer,
-    );
+    let joined = forwarded.filter(|f| !f.is_empty()).map(|f| f.join(","));
+    let key = client_key(joined.as_deref(), sh.hops, peer);
     // the client's own limit comes first: a request it refuses spends nothing that the other clients share
     if let Err(r) = sh.svc.admit_client(&key, now_secs()) {
         return reply(r.status, r.body, r.retry_after_secs, cors, true);
