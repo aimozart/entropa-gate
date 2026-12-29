@@ -3,7 +3,10 @@
 # command that is run, directly or by another script that is reached; a mention in a comment, a title, an echo, an argument or a
 # here-document does not count), or scripts/tests/BY-HAND.md says who runs it and when. One that is in neither goes stale and
 # nobody sees it. One that is in both, or a line for a file that is gone, fails as well.
+# A failure must count: "continue-on-error" in any workflow fails, whatever its value, and so does "|| true", "|| :" or "|| exit 0" on
+# a line that runs a check or a script that is reached.
 # Limits: a command that never comes to run (behind "if false", say) counts, and one whose name is put together at run time does not.
+# Other ways to drop a result are not looked for: "|| echo", "; true", a pipe without pipefail, "set +e", a condition that is never true.
 # Usage: scripts/tests/checks-are-run.sh [ROOT]
 set -uo pipefail
 cd "${1:-$(dirname "$0")/../..}" || exit 2
@@ -14,9 +17,11 @@ scripts = [p for d in ('scripts', 'scripts/ci', 'scripts/tests') for p in pathli
 BEFORE = {'if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '(', 'time', 'exec', 'env', 'sudo', 'nohup', 'timeout',
           'bash', 'sh', 'source', '.', 'python3', 'in_dev'}
 
+OR, END = ['||'], ['\n']
+
 def commands(s):
     """The commands of a shell text, each a list of words: comments and here-documents are left out, quoted text stays in its word,
-    and the commands inside $(...) and `...` come as commands of their own."""
+    and the commands inside $(...) and `...` come as commands of their own. OR stands for a ||, END for the end of a line."""
     out, cmd, word, i, docs = [], [], None, 0, []
     def end_word():
         nonlocal word
@@ -91,8 +96,13 @@ def commands(s):
                 m = re.compile(r'^\t*' + d + r'$', re.M).search(s, i + 1)
                 i = m.end() if m else len(s)
             docs = []
+            if out and out[-1] is not OR:  # a line that ends in || goes on
+                out.append(END)
         elif c in ';&|()':
             end_cmd()
+            if s.startswith('||', i):
+                out.append(OR)
+                i += 1
         elif c in ' \t':
             end_word()
         else:
@@ -103,17 +113,31 @@ def commands(s):
 
 def runs(text):
     """The names of the scripts that a shell text runs."""
-    got = set()
-    for cmd in commands(text):
-        while cmd:
-            w, cmd = cmd[0], cmd[1:]
-            if re.fullmatch(r'-\w*c', w) and cmd:  # bash -c TEXT
-                got |= runs(cmd[0])
-                break
-            if w in BEFORE or re.match(r'-|\d+$|\w+=', w):
-                continue
-            got.add(w.rsplit('/', 1)[-1])
-            break
+    return {n for cmd in commands(text) for n in runs_one(cmd)}
+
+def runs_one(cmd):
+    while cmd:
+        w, cmd = cmd[0], cmd[1:]
+        if re.fullmatch(r'-\w*c', w) and cmd:  # bash -c TEXT
+            return runs(cmd[0])
+        if w in BEFORE or re.match(r'-|\d+$|\w+=', w):
+            continue
+        return {w.rsplit('/', 1)[-1]}
+    return set()
+
+def dropped(text):
+    """The scripts that a shell text runs on a line where || true, || : or || exit 0 throws a failure away."""
+    got, line = set(), []
+    for cmd in commands(text) + [END]:
+        if cmd is not END:
+            line.append(cmd)
+            for w, x in zip(cmd, cmd[1:]):
+                if re.fullmatch(r'-\w*c', w):  # bash -c TEXT
+                    got |= dropped(x)
+            continue
+        if any(a is OR and b in (['true'], [':'], ['exit', '0']) for a, b in zip(line, line[1:])):
+            got |= {p for c in line for p in named(runs_one(c))}
+        line = []
     return got
 
 def steps(text):
@@ -159,6 +183,16 @@ for p in tests:
         wrong.append(f'{p.name}: is run by a workflow, take its line out of the table')
     if p not in reached and p.name not in rows:
         wrong.append(f'{p.name}: no workflow reaches it and scripts/tests/BY-HAND.md does not name it')
+for w in sorted(pathlib.Path('.github/workflows').glob('*.y*ml')):
+    text = w.read_text()
+    for n, l in enumerate(text.split('\n'), 1):
+        if re.search(r'continue-on-error["\']?\s*:', re.sub(r'(^|\s)#.*', '', l)):
+            wrong.append(f'{w.name}:{n}: continue-on-error lets a failed check pass')
+    for p in sorted({p for s in steps(text) for p in dropped(s)}):
+        wrong.append(f'{w.name}: the failure of {p.name} is thrown away')
+for r in sorted(reached):
+    for p in sorted(dropped(r.read_text(errors='replace'))) if r.suffix == '.sh' else []:
+        wrong.append(f'{r.name}: the failure of {p.name} is thrown away')
 for w in wrong:
     print('FAIL', w)
 print(f'{len(tests)} checks: {len([p for p in tests if p in reached])} run by a workflow, {len(rows)} by hand, {len(wrong)} wrong')
