@@ -150,3 +150,43 @@ fn sw5_a_ledger_folder_that_is_there_but_cannot_be_entered_is_not_an_empty_ledge
     assert_eq!(verify_with(s.dir(), &pk).unwrap(), WHOLE);
     assert_eq!((broken, file), (Ok(()), Ok(())));
 }
+
+#[test]
+fn sw6_a_file_of_another_name_that_goes_away_while_the_ledger_is_copied_is_left_out() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let (d, pk) = full("sw6");
+    let done = AtomicBool::new(false);
+    let refused: Vec<String> = std::thread::scope(|s| {
+        // writers that make and remove temporary files all the time, as a file replaced whole does
+        for w in 0..4 {
+            let (at, done) = (d.join("ledger"), &done);
+            s.spawn(move || {
+                for i in 0u64.. {
+                    if done.load(SeqCst) {
+                        return;
+                    }
+                    let p = at.join(format!(".state.tmp-{w}-{}", i % 7));
+                    std::fs::write(&p, "x").unwrap();
+                    std::fs::remove_file(&p).unwrap();
+                }
+            });
+        }
+        let refused = (0..400)
+            .filter_map(|_| match snapshot(&d, "ledger") {
+                Ok(s) => {
+                    assert_eq!(verify_with(s.dir(), &pk).unwrap(), WHOLE);
+                    None
+                }
+                Err(e) => Some(e),
+            })
+            .collect();
+        done.store(true, SeqCst);
+        refused
+    });
+    assert!(
+        refused.is_empty(),
+        "{} of 400 copies refused, the first: {}",
+        refused.len(),
+        refused[0]
+    );
+}
