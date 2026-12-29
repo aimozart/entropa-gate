@@ -7,7 +7,9 @@ use entropa_core::anchor::{sign_v3, AnyCheckpoint};
 use entropa_core::merkle::{leaf_hash, root, Hash};
 use entropa_core::Probe;
 use entropa_ledger::{Kind, LedgerStore, MemoryStore};
-use entropa_nodecore::{append, append_v2, decision_fields, evidence_event, verify_ledger};
+use entropa_nodecore::{
+    append, append_record_v2, append_v2, decision_fields, evidence_event, verify_ledger,
+};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use serde_json::Value;
@@ -47,7 +49,8 @@ fn size_of(line: &[u8]) -> usize {
 
 struct Known {
     pubkey: String,
-    /// 0 v1 checkpoints, 1 v2, 2 v2 then one v3, 3 signed by this key for decisions, 4 signed by another key.
+    /// 0 v1 checkpoints, 1 v2, 2 v2 then one v3, 3 signed by this key for decisions, 4 signed by another key,
+    /// 5 events that another key signed, under checkpoints of this one.
     ledgers: Vec<Files>,
 }
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -118,7 +121,13 @@ fn known() -> &'static Known {
         v3.header = Some(header(LOG, "evidence"));
         let decisions = make(&ours, "four", false, true);
         let foreign = make(&other, "five", false, false);
-        Known { pubkey: ours.pubkey_hex(), ledgers: vec![v1, v2, v3, decisions, foreign] }
+        let d = scratch();
+        for (i, l) in foreign.lines[0].iter().enumerate() {
+            let event = hex::decode(l.trim_ascii_end()).unwrap();
+            append_record_v2(&d, SUB, &ours, &event, 1_800_000_000 + i as u64).unwrap();
+        }
+        let taken = read(&d);
+        Known { pubkey: ours.pubkey_hex(), ledgers: vec![v1, v2, v3, decisions, foreign, taken] }
     })
 }
 fn header(id: Hash, role: &str) -> String {
@@ -239,7 +248,7 @@ fn apply(f: &mut Files, op: &Op) {
     }
 }
 fn ops() -> impl Strategy<Value = Vec<Op>> {
-    let (file, i, from) = (0..2usize, 0..8usize, 0..5usize);
+    let (file, i, from) = (0..2usize, 0..8usize, 0..6usize);
     let one = prop_oneof![
         4 => (0..=EACH).prop_map(Op::First),
         2 => (file.clone(), i.clone()).prop_map(|(f, i)| Op::Drop(f, i)),
@@ -357,7 +366,7 @@ fn vp1_what_is_called_ok_is_what_the_key_signed() {
     });
     let cases = runner.config().cases;
     runner
-        .run(&(0..5usize, ops()), |(base, ops)| {
+        .run(&(0..6usize, ops()), |(base, ops)| {
             let mut f = known().ledgers[base].clone();
             for op in &ops {
                 apply(&mut f, op);
