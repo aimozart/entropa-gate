@@ -26,7 +26,8 @@ mod witnesses;
 #[doc(hidden)]
 pub use witnesses::fuzz_load_state;
 pub use witnesses::{
-    ask_witnesses, kept_statements, plan_sync, sync_witnesses, write_back, SyncPlan, WitnessReply,
+    ask_witnesses, plan_sync, read_statements, sync_witnesses, write_back, Statements, SyncPlan,
+    WitnessReply,
 };
 
 /// Result with a short, input-free error text.
@@ -645,6 +646,16 @@ impl Drop for Snapshot {
     }
 }
 
+/// The files a ledger's directory can hold.
+const LEDGER_FILES: [&str; 6] = [
+    "records.log",
+    "checkpoints.log",
+    "witnesses.log",
+    "ledger.id",
+    "witness-state.json",
+    witnesses::STATEMENTS_FILE,
+];
+
 /// Copy the files of the ledger `dir/sub` (not its lock file) into a fresh private directory under the system temp directory,
 /// named with 128 random bits.
 pub fn snapshot(dir: &Path, sub: &str) -> Res<Snapshot> {
@@ -664,18 +675,53 @@ fn new_private_dir(path: &Path) -> std::io::Result<()> {
 
 /// Copy one file into a new file that must not exist yet, owner-only on Unix.
 fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
+    // opened first, so a file that is gone leaves no empty one in the copy
+    let mut src = std::fs::File::open(from)?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let mut out = o.open(to)?;
-    let mut src = std::fs::File::open(from)?;
     std::io::copy(&mut src, &mut out)?;
     Ok(())
 }
 
+/// Copy one entry of a ledger's directory into `to`. Nothing is left out without a word: the copy would verify as a smaller ledger
+/// than the one that is there.
+fn copy_entry(
+    path: &Path,
+    name: &std::ffi::OsStr,
+    kind: std::io::Result<std::fs::FileType>,
+    to: &Path,
+) -> Res<()> {
+    let own = LEDGER_FILES.iter().find(|f| name == **f);
+    let refused = |what: &str| match own {
+        Some(f) => format!("cannot take a snapshot: {f} {what}"),
+        None => {
+            // the answer to a client does not repeat a name that is not ours; the debug form keeps it on one line, escaped
+            eprintln!("cannot take a snapshot: {name:?} {what}");
+            format!("cannot take a snapshot: an entry that {what}")
+        }
+    };
+    // another writer's temporary file may go away at any time; a file of the ledger may not
+    let gone = |e: &std::io::Error| own.is_none() && e.kind() == std::io::ErrorKind::NotFound;
+    match kind {
+        Err(e) if gone(&e) => Ok(()),
+        Err(_) => Err(refused("cannot be read")),
+        Ok(t) if t.is_dir() && own.is_none() => Ok(()),
+        Ok(t) if !t.is_file() => Err(refused("is not a plain file")),
+        Ok(_) if name == ".lock" => Ok(()),
+        Ok(_) => match copy_private(path, &to.join(name)) {
+            Err(e) if !gone(&e) => Err(refused("cannot be copied")),
+            _ => Ok(()),
+        },
+    }
+}
+
 /// Like [`snapshot`], into the copy directory `root` (which [`snapshot`] chooses; tests name it). `root` must not exist: an
-/// existing directory or a link there is refused and left alone. The copy is private to the user (Unix) and removed when the
+/// existing directory or a link there is refused and left alone. An entry of the ledger that is neither a plain file nor a folder, or
+/// a folder with the name of a ledger file, is refused; other folders are not copied, and a file of another name that is gone before it
+/// is copied is left out. The refusal names the ledger's own files only; the name of any other entry goes to stderr, escaped. The copy is private to the user (Unix) and removed when the
 /// [`Snapshot`] is dropped, also when the copy fails part way.
 #[doc(hidden)]
 pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
@@ -685,28 +731,59 @@ pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
         root: root.to_path_buf(),
     };
     let from = dir.join(sub);
-    if !from.is_dir() {
+    if std::fs::symlink_metadata(&from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Ok(snap);
     }
     let to = snap.dir().join(sub);
     new_private_dir(&to).map_err(|_| "cannot take a snapshot".to_string())?;
-    for entry in std::fs::read_dir(&from).map_err(|_| "cannot take a snapshot".to_string())? {
+    let entries = std::fs::read_dir(&from)
+        .map_err(|_| format!("cannot take a snapshot: {sub} cannot be read"))?;
+    for entry in entries {
         let entry = entry.map_err(|_| "cannot take a snapshot".to_string())?;
-        let name = entry.file_name();
-        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
-        if is_file && name != ".lock" {
-            copy_private(&entry.path(), &to.join(&name))
-                .map_err(|_| "cannot take a snapshot".to_string())?;
-        }
+        copy_entry(&entry.path(), &entry.file_name(), entry.file_type(), &to)?;
     }
     Ok(snap)
 }
 
+#[cfg(test)]
+mod copy_entry_tests {
+    use super::*;
+
+    /// Both ways a file can be gone: when its type is asked, and when it is opened.
+    #[test]
+    fn a_ledger_file_that_is_gone_is_an_error_and_a_file_of_another_name_is_left_out() {
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).unwrap();
+        // removed when dropped, as every copy is
+        let t = Snapshot {
+            root: std::env::temp_dir().join(format!("copy-entry-{}", hex::encode(id))),
+        };
+        let to = t.root.join("copy");
+        new_private_dir(&t.root).unwrap();
+        new_private_dir(&to).unwrap();
+        std::fs::write(t.root.join("plain"), "").unwrap();
+        let plain = || std::fs::symlink_metadata(t.root.join("plain")).map(|m| m.file_type());
+        let gone = || Err(std::io::ErrorKind::NotFound.into());
+        let copy = |name: &str, kind| copy_entry(&t.root.join(name), name.as_ref(), kind, &to);
+        for f in LEDGER_FILES {
+            let e = copy(f, plain()).unwrap_err();
+            assert_eq!(e, format!("cannot take a snapshot: {f} cannot be copied"));
+            let e = copy(f, gone()).unwrap_err();
+            assert_eq!(e, format!("cannot take a snapshot: {f} cannot be read"));
+        }
+        assert_eq!(copy(".state.tmp-1", plain()), Ok(()));
+        assert_eq!(copy(".state.tmp-1", gone()), Ok(()));
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0, "a left-over");
+    }
+}
+
 /// The export bundle of the ledger `dir/sub` (already verified as `verified`), without the witness sync. It only reads:
 /// the ledger is opened read-only (no writer lock, so it works while a writer holds the store; a last line cut off by a
-/// crash is refused, not repaired) and the kept witness statements are read; nothing is written.
+/// crash is refused, not repaired) and the kept witness statements are read; nothing is written. A statements file that cannot be
+/// read is refused; the lines in it that are not statements are counted (`witnesses_skipped`).
 pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
     let pubkey = pubkey_hex.to_string();
+    let statements = read_statements(dir, sub)?;
     let store = if dir.join(sub).is_dir() {
         Some(FileStore::open_read_only(&dir.join(sub)).map_err(|e| format!("{e:?}"))?)
     } else {
@@ -755,7 +832,9 @@ pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -
     Ok(json!({
         "v": 1, "generated_at": now(), "algorithm": "ML-DSA-65", "synthetic": true,
         "pubkey": pubkey, "verified": verified,
-        "records": records, "checkpoints": checkpoints, "witnesses": kept_statements(dir, sub),
+        "records": records, "checkpoints": checkpoints, "witnesses": statements.shown,
+        "witnesses_older": statements.older, "witnesses_skipped": statements.skipped,
+        "witnesses_last_line_cut": statements.last_line_cut,
     }))
 }
 
