@@ -1648,3 +1648,158 @@ fn an_outbox_entry_with_a_known_field_of_the_wrong_kind_goes_to_stuck_and_never_
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Each way a ledger's folder can be there without being readable as one; `at` holds a good ledger before.
+#[cfg(unix)]
+fn broken_ledgers() -> [(&'static str, fn(&Path)); 4] {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    fn away(at: &Path) -> PathBuf {
+        let to = at.with_extension("away");
+        std::fs::rename(at, &to).unwrap();
+        to
+    }
+    [
+        ("a link to nothing", |at| {
+            away(at);
+            symlink("nowhere", at).unwrap();
+        }),
+        ("a plain file", |at| {
+            away(at);
+            std::fs::write(at, "").unwrap();
+        }),
+        ("its files are links to nothing", |at| {
+            for f in ["records.log", "checkpoints.log"] {
+                std::fs::remove_file(at.join(f)).unwrap();
+                symlink("nowhere", at.join(f)).unwrap();
+            }
+        }),
+        ("a folder that cannot be entered", |at| {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }),
+    ]
+}
+#[cfg(unix)]
+const DECISION: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"a","run_id":"r1","provider":"vertex","model_id":"m-1","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t48_a_ledger_that_is_there_but_does_not_open_is_never_read_as_an_empty_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut wrong = Vec::new();
+    for (what, damage) in broken_ledgers() {
+        let n = node();
+        let a = appr_dir(&n, None, true);
+        entropa_gate::node::record(&n.dir, DECISION).unwrap();
+        record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+        ask(&n, &a, ActionClass::Publish, NOW);
+        for sub in ["ledger", "work", "approvals"] {
+            damage(&n.dir.join(sub));
+        }
+        let mut must_fail = |who: &str, got: Result<String, String>| {
+            if let Ok(v) = got {
+                wrong.push(format!("{what}, {who}: {v}"));
+            }
+        };
+        let d = &n.dir;
+        let text = |e: entropa_gate::GateError| e.to_string();
+        must_fail("verify", entropa_gate::node::verify(d).map_err(text));
+        must_fail(
+            "status",
+            entropa_gate::node::status(d)
+                .map(|s| format!("{} records", s.records))
+                .map_err(text),
+        );
+        must_fail("work verify", verify_work(d).map_err(text));
+        must_fail(
+            "work read",
+            read_work(d)
+                .map(|r| format!("{} events", r.len()))
+                .map_err(text),
+        );
+        must_fail(
+            "approvals read",
+            read_approvals(d)
+                .map(|r| format!("{} events", r.len()))
+                .map_err(text),
+        );
+        must_fail(
+            "approvals state",
+            approvals_state(d, NOW + 1)
+                .map(|_| "a state".into())
+                .map_err(text),
+        );
+        let out = n._t.path().join("out");
+        must_fail(
+            "work export",
+            export_work(d, &out)
+                .map(|()| "exported".into())
+                .map_err(text),
+        );
+        if out.exists() {
+            wrong.push(format!("{what}, work export: something was written"));
+        }
+        // the folders can be removed again
+        for sub in ["ledger", "work", "approvals"] {
+            let _ = std::fs::set_permissions(d.join(sub), std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t49_no_approval_is_recorded_beside_an_approvals_ledger_that_does_not_open() {
+    use std::os::unix::fs::PermissionsExt;
+    for (what, damage) in broken_ledgers() {
+        let n = node();
+        let a = appr_dir(&n, None, true);
+        ask(&n, &a, ActionClass::Publish, NOW);
+        let at = n.dir.join("approvals");
+        damage(&at);
+        let e = ApprovalEvent::request_for_node(
+            &node_id_of(&n),
+            &a.bob_id,
+            NOW + 1,
+            ActionClass::Publish,
+            H2,
+            "work",
+            3600,
+        );
+        let r = record_approval(&n.dir, &signed(&a.bob, &e), NOW + 1);
+        assert!(matches!(r, Err(WorkError::Io(_))), "{what}: {r:?}");
+        assert!(!n.dir.join("nowhere").exists(), "{what}: a new ledger");
+        if at.is_dir() {
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t50_no_ledger_yet_reads_as_empty_and_a_link_to_a_ledger_folder_as_that_ledger() {
+    let n = node();
+    assert_eq!(
+        entropa_gate::node::verify(&n.dir).unwrap(),
+        "OK records=0 checkpoints=0"
+    );
+    assert_eq!(entropa_gate::node::status(&n.dir).unwrap().records, 0);
+    assert_eq!(records(&n), "OK records=0 checkpoints=0 root=");
+    assert_eq!(read_work(&n.dir).unwrap().len(), 0);
+    assert_eq!(read_approvals(&n.dir).unwrap().len(), 0);
+    let out = n._t.path().join("out");
+    export_work(&n.dir, &out).unwrap();
+    assert!(!out.join("work").exists() && !out.join("approvals").exists());
+    // the folder may be a link to a folder elsewhere
+    record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+    let whole = records(&n);
+    let elsewhere = n._t.path().join("elsewhere");
+    std::fs::rename(n.dir.join("work"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, n.dir.join("work")).unwrap();
+    assert_eq!(records(&n), whole);
+    let out = n._t.path().join("out2");
+    export_work(&n.dir, &out).unwrap();
+    assert_eq!(verify_work(&out).unwrap(), whole);
+}
