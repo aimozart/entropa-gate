@@ -71,6 +71,7 @@ scripts/tests/detector-pinned-only.sh
 scripts/tests/ci-check-split.sh
 scripts/tests/ci-check-split-mutants.sh
 scripts/tests/fuzz-seeds-used.sh
+scripts/tests/ci-modules.sh
 fi
 cmds=("set -x")
 want lint && cmds+=('cargo fmt --all -- --check' 'cargo clippy --workspace --all-targets --locked -- -D warnings')
