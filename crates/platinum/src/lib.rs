@@ -643,6 +643,16 @@ impl Drop for Snapshot {
     }
 }
 
+/// The files a ledger's directory can hold.
+const LEDGER_FILES: [&str; 6] = [
+    "records.log",
+    "checkpoints.log",
+    "witnesses.log",
+    "ledger.id",
+    "witness-state.json",
+    witnesses::STATEMENTS_FILE,
+];
+
 /// Copy the files of the ledger `dir/sub` (not its lock file) into a fresh private directory under the system temp directory,
 /// named with 128 random bits.
 pub fn snapshot(dir: &Path, sub: &str) -> Res<Snapshot> {
@@ -673,7 +683,8 @@ fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Like [`snapshot`], into the copy directory `root` (which [`snapshot`] chooses; tests name it). `root` must not exist: an
-/// existing directory or a link there is refused and left alone. The copy is private to the user (Unix) and removed when the
+/// existing directory or a link there is refused and left alone. An entry of the ledger that is neither a plain file nor a folder, or
+/// a folder with the name of a ledger file, is refused by name; other folders are not copied. The copy is private to the user (Unix) and removed when the
 /// [`Snapshot`] is dropped, also when the copy fails part way.
 #[doc(hidden)]
 pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
@@ -683,25 +694,25 @@ pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
         root: root.to_path_buf(),
     };
     let from = dir.join(sub);
-    if !from.is_dir() {
+    if std::fs::symlink_metadata(&from).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Ok(snap);
     }
     let to = snap.dir().join(sub);
     new_private_dir(&to).map_err(|_| "cannot take a snapshot".to_string())?;
-    for entry in std::fs::read_dir(&from).map_err(|_| "cannot take a snapshot".to_string())? {
+    let entries = std::fs::read_dir(&from)
+        .map_err(|_| format!("cannot take a snapshot: {sub} cannot be read"))?;
+    for entry in entries {
         let entry = entry.map_err(|_| "cannot take a snapshot".to_string())?;
         let name = entry.file_name();
-        let is_file = entry.file_type().map(|t| t.is_file()).unwrap_or(false);
-        // left out, it would look like a ledger without witnesses
-        if !is_file && name == witnesses::STATEMENTS_FILE {
-            return Err(format!(
-                "cannot take a snapshot: {} is not a plain file",
-                witnesses::STATEMENTS_FILE
-            ));
-        }
-        if is_file && name != ".lock" {
-            copy_private(&entry.path(), &to.join(&name))
-                .map_err(|_| "cannot take a snapshot".to_string())?;
+        let refused = |what: &str| format!("cannot take a snapshot: {} {what}", name.display());
+        // nothing is left out without a word: the copy would verify as a smaller ledger than the one that is there
+        match entry.file_type() {
+            Err(_) => return Err(refused("cannot be read")),
+            Ok(t) if t.is_dir() && !LEDGER_FILES.iter().any(|f| name == *f) => {}
+            Ok(t) if !t.is_file() => return Err(refused("is not a plain file")),
+            Ok(_) if name == ".lock" => {}
+            Ok(_) => copy_private(&entry.path(), &to.join(&name))
+                .map_err(|_| refused("cannot be copied"))?,
         }
     }
     Ok(snap)
