@@ -241,3 +241,7 @@ fn value_ok(v: &str) -> bool {
             .and_then(|x| x.strip_suffix(')'))
             .is_some_and(is_id)
 }
+
+#[cfg(test)]
+#[path = "svg_allow_differential.rs"]
+mod differential;
