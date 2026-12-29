@@ -235,6 +235,8 @@ impl Supervisor {
     }
     /// A supervisor whose child program must hash to `program_sha256` (64 lower-case hex) before every start; the child runs from the
     /// open file that was hashed. A malformed pin is refused (`bad_pin`). Off Linux it refuses (`unsupported`).
+    /// Replace the program by renaming a finished file over it, never by writing it in place: while anybody holds it open for writing,
+    /// a start fails (`spawn`) and that call has no score; the next call tries again.
     pub fn pinned(cfg: Config, program_sha256: &str) -> Result<Supervisor, &'static str> {
         let ok = program_sha256.len() == 64
             && program_sha256
