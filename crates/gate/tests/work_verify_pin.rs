@@ -226,7 +226,13 @@ fn wp4_an_export_without_the_private_key_is_checked_against_the_pin() {
 #[cfg(unix)]
 #[test]
 fn wp5_a_pin_that_is_not_a_fingerprint_is_a_usage_error() {
-    let (n, fp) = recorded();
+    // the key is random; about one fingerprint in 1,800 has digits only, and is the same in upper case
+    let (n, fp) = loop {
+        let (n, fp) = recorded();
+        if fp.bytes().any(|b| b.is_ascii_lowercase()) {
+            break (n, fp);
+        }
+    };
     for bad in [&fp[..15], &fp.to_uppercase(), "zzzzzzzzzzzzzzzz"] {
         assert_eq!(
             gate(&["work", "verify", "--dir", &n.dir, "--log-key", bad], "").0,
