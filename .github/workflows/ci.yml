@@ -9,6 +9,10 @@ on:
   pull_request:
   schedule:
     - cron: "17 5 * * *" # nightly: mutation testing and fuzz smoke
+# a newer push to a pull request cancels the run it replaces; on main a started run always finishes (scripts/tests/ci-concurrency.sh)
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 env:
@@ -139,6 +143,8 @@ jobs:
           --also tools/results/test_page.py --also tools/results/test_public_md.py
         env:
           E1_ALLOW_MISSING_SOURCES: "1"
+      - name: the model integration guide, every command run for real (stand-in model on the loopback address)
+        run: cargo build --offline --locked -p entropa-try -p entropa-gate --bins && scripts/tests/doc-model1.sh "$PWD/target/debug"
   package:
     # install, upgrade, rollback and uninstall of the Linux package, as far as they run without the static package build
     runs-on: ubuntu-24.04
