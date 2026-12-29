@@ -700,6 +700,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn in_memory_a_record_that_is_not_held_is_not_the_stored_one() {
+        let state = ProtoState::new();
+        let none = state.stored_is("acme", 0, b"one").await;
+        assert!(matches!(none, Ok(false)), "no tree at all");
+        state.ingest("acme", b"one").await.unwrap();
+        for (index, payload, want) in [
+            (0, &b"one"[..], true),
+            (0, b"two", false),
+            (1, b"one", false),
+        ] {
+            let got = state.stored_is("acme", index, payload).await;
+            assert!(matches!(got, Ok(same) if same == want), "index {index}");
+        }
+    }
+
+    #[tokio::test]
     async fn two_partners_never_share_a_tree() {
         let state = ProtoState::new();
         state.ingest("acme", b"acme-record-1").await.unwrap();
