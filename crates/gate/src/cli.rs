@@ -407,7 +407,11 @@ fn work_cmd(
                 return work_err(WorkError::Refused("bad_event"), err);
             };
             match work::record_approval(&dir, &ev, now) {
-                Ok(i) => Ok(format!("recorded index={i}")),
+                // the event is recorded either way: terms that cannot be read back are left out, never made up
+                Ok(i) => Ok(match work::approval_terms(&dir, i) {
+                    Ok(terms) => format!("recorded index={i}\n{terms}"),
+                    Err(_) => format!("recorded index={i}"),
+                }),
                 Err(e) => return work_err(e, err),
             }
         }
