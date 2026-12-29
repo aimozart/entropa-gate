@@ -33,4 +33,4 @@ assert!(verify_receipt(&receipt, &signer.pubkey_hex()));
 ## Status
 Not FIPS-validated: the NIST vectors prove the signatures match the standard, not a CMVP/CAVP certification.
 A signature proves who recorded what and that it was not changed; it does not prove a decision was correct.
-Version 0.2.0 changed the record encoding (breaking, see CHANGELOG). Licence: MIT.
+Version 0.2.0 changed the record encoding (breaking, see CHANGELOG). Licence: Apache-2.0 from version 0.2.0. Versions published before it were released under MIT and stay MIT.

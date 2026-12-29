@@ -3,7 +3,7 @@ name = "entropa-core"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license = "MIT"
+license = "Apache-2.0"
 description = "Entropa core: a post-quantum (ML-DSA-65, FIPS 204) signed Merkle transparency log with inclusion and consistency proofs, receipts and pluggable checkpoint signers."
 repository = "https://github.com/aimozart/entropa-gate"
 homepage = "https://entropa.space"
@@ -14,7 +14,7 @@ keywords = ["transparency-log", "merkle", "post-quantum", "ml-dsa", "audit"]
 categories = ["cryptography", "data-structures"]
 # Packaged on purpose: sources, tests with their small public vectors, examples. Not packaged:
 # fuzz corpora and artifacts, proptest seeds, evidence.
-include = ["src/**", "tests/**", "examples/**", "README.md", "LICENSE-MIT", "Cargo.toml"]
+include = ["src/**", "tests/**", "examples/**", "README.md", "LICENSE", "Cargo.toml"]
 
 [features]
 # `signing` (default) = key generation from the operating system's randomness (Probe::spawn). Without it the crate verifies only and needs no randomness source (builds for wasm32-unknown-unknown).

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Guard: entropa-witness and entropa-approvals carry what crates.io needs, ahead of any decision to publish them. They stay
-# publish = false and are not offered by publish.yml. `cargo package` itself is not run: it needs their dependencies to be
-# on crates.io first.
+# Guard: entropa-witness and entropa-approvals carry what crates.io needs and are not marked publish = false. They are not
+# offered by publish.yml (the first upload of a crate is by hand). Neither packages alone before its dependencies are on
+# crates.io, so `cargo package` is run once for them together with the crates they need, in one call.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 python3 - <<'PY'
@@ -37,6 +37,7 @@ for name, d in CRATES.items():
     base = os.path.join("crates", d)
     t = toml(os.path.join(base, "Cargo.toml"))
     p = t["package"]
+    check(p.get("publish") is not False, f"{name} is not marked publish = false")
     for k in ("description", "license", "readme", "repository", "documentation", "keywords", "categories", "include"):
         check(k in p, f"{name} has {k}")
     check(len(p.get("keywords", [])) <= 5, f"{name} has at most 5 keywords")
@@ -49,6 +50,10 @@ for name, d in CRATES.items():
     check('include_str!("../README.md")' in lib, f"{name} compiles the README example as a doctest")
     r = subprocess.run(["cargo", "package", "-p", name, "--list", "--locked", "--offline", "--allow-dirty"], capture_output=True, text=True)
     check(r.returncode == 0 and not stray(r.stdout.split()), f"{name} ships only src and its front files: {stray(r.stdout.split())[:5]}")
+
+together = ["entropa-winsec", "entropa-core", "entropa-egress", *CRATES]
+r = subprocess.run(["cargo", "package", "--locked", "--allow-dirty", *[a for n in together for a in ("-p", n)]], capture_output=True, text=True)
+check(r.returncode == 0, "cargo package succeeds for the five crates together" + ("" if r.returncode == 0 else ": " + r.stderr[-400:]))
 
 print(f"RESULT: {len(fails)} failed")
 sys.exit(1 if fails else 0)

@@ -42,5 +42,39 @@ ins "$p" || bad "setup"
 sh "$P2/upgrade.sh" --pubkey ab --prefix "$p" >/dev/null 2>&1 || bad "setup: upgrade failed"
 sh "$p/share/entropa-gate/rollback.sh" >/dev/null 2>&1 && ok "rollback succeeds" || bad "rollback failed part way"
 grep -qx 'version 1.0' "$p/share/entropa-gate/install-record" && ok "the record names the restored version" || bad "the record still names the other version"
+echo "== uninstall refuses a record that points out of the prefix through '..'"
+for kind in file dir; do
+  p="$W/dd-$kind/pre"; mkdir -p "$W/dd-$kind"; ins "$p" || bad "setup"
+  rec="$p/share/entropa-gate/install-record"
+  mkdir -p "$W/dd-$kind/other"; echo mine > "$W/dd-$kind/victim"
+  [ $kind = file ] && echo "file $p/../victim" >> "$rec" || echo "dir $p/../other" >> "$rec"
+  sh "$p/share/entropa-gate/uninstall.sh" >/dev/null 2>&1 && bad "uninstall ran on a $kind line holding '..'" || ok "uninstall refuses a $kind line holding '..'"
+  [ -f "$W/dd-$kind/victim" ] && [ -d "$W/dd-$kind/other" ] && ok "nothing outside the prefix is removed" || bad "something outside the prefix was removed"
+  [ -x "$p/bin/entropa-gate" ] && ok "and nothing inside it either" || bad "the refused uninstall removed files"
+done
+p="$W/dots/a..b/.local"; mkdir -p "$W/dots/a..b"; ins "$p" || bad "setup"
+sh "$p/share/entropa-gate/uninstall.sh" >/dev/null 2>&1 && [ ! -e "$p" ] && ok "a name that only holds two dots is still uninstalled" || bad "a name holding two dots was refused"
+
+echo "== upgrade to an older package"
+ver() { d="$W/v-$1"; [ -d "$d" ] || { cp -r "$P" "$d"; echo "$1" > "$d/VERSION"; for f in entropa-gate entropa-release; do echo "# $1" >> "$d/$f"; done; }; echo "$d"; }
+up() { sh "$(ver "$1")/upgrade.sh" --pubkey ab --prefix "$2" "${@:3}" 2>&1; }
+now() { sed -n 's/^version //p' "$1/share/entropa-gate/install-record"; }
+p="$W/dg"; sh "$(ver 1.9.0)/install.sh" --pubkey ab --prefix "$p" >/dev/null 2>&1 || bad "setup"
+up 1.10.0 "$p" >/dev/null && [ "$(now "$p")" = 1.10.0 ] && ok "a normal upgrade works (1.9.0 to 1.10.0)" || bad "a normal upgrade was refused"
+up 1.10.0 "$p" >/dev/null && ok "the same version again is accepted" || bad "the same version was refused"
+o=$(up 1.9.0 "$p") && bad "an older package was installed by upgrade" || ok "an older package is refused"
+case "$o" in *"older than the installed"*--allow-downgrade*) ok "the message says why and how to go on" ;; *) bad "unclear message: $o" ;; esac
+[ "$(now "$p")" = 1.10.0 ] && ok "nothing changed" || bad "the version changed"
+up 1.9.0 "$p" --allow-downgrade >/dev/null && [ "$(now "$p")" = 1.9.0 ] && ok "--allow-downgrade installs it" || bad "--allow-downgrade did not work"
+up 2.0.0-rc.1 "$p" >/dev/null && up 2.0.0 "$p" >/dev/null && [ "$(now "$p")" = 2.0.0 ] && ok "a release follows its release candidate" || bad "the release after a candidate was refused"
+up 2.0.0-rc.1 "$p" >/dev/null && bad "a candidate replaced its release" || ok "a candidate does not replace its release"
+echo "== install.sh over an existing install with an older package"
+inst() { sh "$(ver "$1")/install.sh" --pubkey ab --prefix "$2" "${@:3}" 2>&1; }
+p="$W/dg-install"; inst 1.10.0 "$p" >/dev/null || bad "setup"
+o=$(inst 1.9.0 "$p") && bad "install.sh put an older package over a newer one" || ok "install.sh refuses an older package"
+case "$o" in *"older than the installed"*--allow-downgrade*) ok "the message says why and how to go on" ;; *) bad "unclear message: $o" ;; esac
+[ "$(now "$p")" = 1.10.0 ] && [ ! -e "$p/share/entropa-gate/previous" ] && ok "nothing was written" || bad "the refused install changed the prefix"
+inst 1.11.0 "$p" >/dev/null && [ "$(now "$p")" = 1.11.0 ] && ok "a newer package installs over it" || bad "a newer package was refused"
+inst 1.9.0 "$p" --allow-downgrade >/dev/null && [ "$(now "$p")" = 1.9.0 ] && ok "--allow-downgrade installs the older one" || bad "--allow-downgrade did not work"
 echo "work directory: $W"
 exit $fail

@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license = "Apache-2.0"
-publish = false
 description = "Signed approval records (request, approve, deny, consume) and a human gate over the Entropa log."
 repository = "https://github.com/aimozart/entropa-gate"
 documentation = "https://docs.rs/entropa-approvals"

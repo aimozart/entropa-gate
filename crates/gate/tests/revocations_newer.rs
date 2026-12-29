@@ -133,3 +133,50 @@ fn rn4_a_stored_newest_time_that_does_not_read_refuses_every_set() {
         "a set went ahead with an unreadable stored time"
     );
 }
+
+/// A list naming the issuer's key id over another key's signature: what anyone who has seen one genuine list can write.
+fn forged(n: &Node, at: u64) -> Vec<u8> {
+    let other = Probe::spawn();
+    let text = |k: &Probe| String::from_utf8(empty_revocations(k, at)).unwrap();
+    let (mine, real) = (text(&other), text(&n.issuer));
+    let kid = |s: &str| {
+        let rest = s.split("\"key_id\":\"").nth(1).unwrap();
+        rest.split('"').next().unwrap().to_string()
+    };
+    mine.replace(&kid(&mine), &kid(&real)).into_bytes()
+}
+/// The list in force and the stored newest time.
+fn stored(n: &Node) -> (Vec<u8>, Vec<u8>) {
+    (
+        std::fs::read(n.dir.join("work-revocations.bin")).unwrap(),
+        std::fs::read(n.dir.join("work-revocations.newest")).unwrap(),
+    )
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn5_a_list_the_configured_issuer_did_not_sign_is_refused_and_changes_nothing() {
+    let n = node();
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    let before = stored(&n);
+    for (what, list) in [
+        ("a forged signature", forged(&n, NOW + 11)),
+        ("a forged far-future time", forged(&n, u64::MAX / 2)),
+        (
+            "another issuer's own list",
+            empty_revocations(&Probe::spawn(), NOW + 11),
+        ),
+    ] {
+        assert!(set_revocations(&n.dir, &list).is_err(), "{what} was taken");
+        assert_eq!(stored(&n), before, "{what} changed what is stored");
+        assert!(bob_refused(&n), "{what}: the token is not revoked");
+    }
+    // a later genuine list is still taken, and an older genuine one still refused
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 12)).unwrap();
+    assert!(
+        set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 11)).is_err(),
+        "a rollback to an older genuine list was taken"
+    );
+    assert!(bob_refused(&n));
+}

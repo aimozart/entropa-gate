@@ -1,11 +1,12 @@
 #!/bin/sh
 # Entropa Gate installer. No network, no root needed, never touches keys or ledgers. It VERIFIES BEFORE IT COPIES anything.
 #   sh ./install.sh --minisign-pubkey KEY [--prefix DIR] [--allow-root]     (preferred: an independent verifier)
+#   a package older than the installed version is refused unless --allow-downgrade is given
 #   sh ./install.sh --pubkey HEX        [--prefix DIR] [--allow-root]     (weaker: the verifier shipped in this tarball)
 # The public key must come from a SECOND channel (the release page you reached separately), never from this tarball.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-prefix="${HOME:-}/.local"; allow_root=0; ms_key=""; ml_key=""
+prefix="${HOME:-}/.local"; allow_root=0; older=0; ms_key=""; ml_key=""
 die() { echo "install refused: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -13,7 +14,8 @@ while [ $# -gt 0 ]; do
     --minisign-pubkey) [ $# -ge 2 ] || die "--minisign-pubkey needs a key"; ms_key=$2; shift 2 ;;
     --pubkey) [ $# -ge 2 ] || die "--pubkey needs a key"; ml_key=$2; shift 2 ;;
     --allow-root) allow_root=1; shift ;;
-    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
+    --allow-downgrade) older=1; shift ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -54,6 +56,16 @@ else
 fi
 if command -v sha256sum >/dev/null 2>&1; then fp=$(printf '%s' "${ms_key:-$ml_key}" | sha256sum | cut -c1-16); echo "key fingerprint (first 16 hex of the sha256 of the key text you gave): $fp"; fi
 echo "not checked: that the code is safe or reviewed; that the build reproduces on your machine; that the public key you gave is the genuine one (compare it with the key published on a second channel)."
+
+# an older package over a newer install is refused: the version was verified above, and nothing is written yet
+# in version order a candidate (1.0.0-rc.1) comes before its release: '~' sorts before the end of the text
+key() { printf '%s\n' "$1" | sed 's/-/~/'; }
+installed=""
+[ ! -f "$prefix/share/entropa-gate/install-record" ] || installed=$(sed -n 's/^version //p' "$prefix/share/entropa-gate/install-record" | head -1)
+if [ "$older" = 0 ] && [ -n "$installed" ] && [ "$version" != "$installed" ] &&
+   [ "$( { key "$version"; key "$installed"; } | LC_ALL=C sort -V | head -1)" = "$(key "$version")" ]; then
+  die "this package ($version) is older than the installed version ($installed); pass --allow-downgrade if you mean to go back, or use rollback.sh"
+fi
 
 # 2. install, only under the prefix; a failure removes what this run created
 created=""
