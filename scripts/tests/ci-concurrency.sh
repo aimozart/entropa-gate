@@ -3,7 +3,8 @@
 # nobody will merge. On main a run that has started always finishes; only one that still waits is replaced by a newer one. A run
 # started by the schedule or by hand is in a group of its own, so nothing replaces it. The release, publish and weekly package
 # workflows have no group at all, and neither has modules.yml: each of its runs tests only what changed since the push before it, so
-# a run that was replaced would leave its modules untested. A cancelled check is not a pass: a required check that was cancelled blocks the merge.
+# a run that was replaced would leave its modules untested. A cancelled check is not a pass.
+# GitHub itself requires no check here: the maintainers hold a merge back until every check has passed (docs/public/KNOWN-LIMITS.md).
 # Usage: scripts/tests/ci-concurrency.sh [WORKFLOW_DIR]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
