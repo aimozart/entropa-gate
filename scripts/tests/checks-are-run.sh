@@ -6,7 +6,9 @@
 # A failure must count: "continue-on-error" in any workflow fails, whatever its value, and so does "|| true", "|| :" or "|| exit 0" on
 # a line that runs a check or a script that is reached.
 # Limits: a command that never comes to run (behind "if false", say) counts, and one whose name is put together at run time does not.
-# Other ways to drop a result are not looked for: "|| echo", "; true", a pipe without pipefail, "set +e", a condition that is never true.
+# This guard finds an oversight, not somebody who wants to hide a failure, and the list of ways it does not see is not complete: for
+# example "|| echo", "|| /bin/true", "; true", "! X", "X &", "X --help", "bash -n X", a pipe without pipefail, "set +e", a condition that
+# is never true, a step with its own shell.
 # Usage: scripts/tests/checks-are-run.sh [ROOT]
 set -uo pipefail
 cd "${1:-$(dirname "$0")/../..}" || exit 2
