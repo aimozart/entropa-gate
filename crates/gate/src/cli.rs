@@ -370,7 +370,12 @@ fn work_cmd(
             let Some(f) = need("--file") else {
                 return usage(err);
             };
-            work::set_directory_file(&dir, Path::new(&f)).map(|()| "stored".to_string())
+            work::set_directory_file(&dir, Path::new(&f)).map(|warnings| {
+                for w in warnings {
+                    let _ = writeln!(err, "warning: {w}");
+                }
+                "stored".to_string()
+            })
         }
         "record" => {
             let Some(tok) = need("--token") else {
@@ -419,7 +424,14 @@ fn work_cmd(
                     Ok(terms) => format!("recorded index={i}\n{terms}"),
                     Err(_) => format!("recorded index={i}"),
                 }),
-                Err(e) => return work_err(e, err),
+                Err(e) => {
+                    let unset = matches!(e, WorkError::Refused("not_configured"));
+                    let code = work_err(e, err);
+                    if let Some(why) = work::directory_problem(&dir).filter(|_| unset) {
+                        let _ = writeln!(err, "no approvals directory in force: {why}");
+                    }
+                    return code;
+                }
             }
         }
         "verify" => {

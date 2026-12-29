@@ -195,9 +195,9 @@ closed_enum!(
         ClaimsTriage => "claims_triage",
         /// A policy gate verdict on a proposed action (an evidence.policy label).
         PolicyVerdict => "policy_verdict",
-        /// A human approval was requested for a case (an evidence.policy label; decision hold).
+        /// An approval was requested for a case (an evidence.policy label; decision hold).
         ApprovalRequested => "approval_requested",
-        /// A human approval was denied or expired (an evidence.policy label).
+        /// An approval was denied or expired (an evidence.policy label).
         ApprovalDenied => "approval_denied",
         /// A case outcome checked against the decision (an evidence.control_check label).
         CaseOutcome => "case_outcome",

@@ -210,8 +210,8 @@ pub fn plain_english(f: &EventFields) -> String {
         } else {
             "The policy gate refused a proposed action.".to_string()
         },
-        (Kind::EvidencePolicy, LabelCode::ApprovalRequested) => "A human approval was requested and is waiting for a decision.".to_string(),
-        (Kind::EvidencePolicy, LabelCode::ApprovalDenied) => "A human approval was denied, or expired without a decision, so nothing proceeds.".to_string(),
+        (Kind::EvidencePolicy, LabelCode::ApprovalRequested) => "An approval was requested and is waiting for a decision.".to_string(),
+        (Kind::EvidencePolicy, LabelCode::ApprovalDenied) => "An approval was denied, or expired without a decision, so nothing proceeds.".to_string(),
         (Kind::EvidencePolicy, _) => "A policy approval was recorded.".to_string(),
         _ => "An event was recorded.".to_string(),
     };

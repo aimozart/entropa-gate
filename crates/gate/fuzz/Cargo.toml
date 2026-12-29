@@ -21,3 +21,9 @@ name = "gate_inputs"
 path = "fuzz_targets/gate_inputs.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "state_files"
+path = "fuzz_targets/state_files.rs"
+test = false
+doc = false
