@@ -1291,6 +1291,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "entropa-http-limits"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "entropa-api",
+ "entropa-core",
+ "entropa-witnessd",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "tokio",
+]
+
+[[package]]
 name = "entropa-kms"
 version = "0.2.0"
 dependencies = [
