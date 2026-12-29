@@ -3683,6 +3683,291 @@
      ]
     }
    ]
+  },
+  {
+   "id": "EG-9",
+   "title": "Egress Guard, sealed round 9",
+   "area": "egress",
+   "date": "2026-12-29",
+   "set_size": 773,
+   "set_size_note": "705 free text, 68 typed",
+   "set_spent": true,
+   "set_flaws": [
+    "7 of the refused price texts hold a plural that the set's own generator misspelled; they are counted as refusals.",
+    "One author for the set, the run and the reading: this is not an outside review."
+   ],
+   "sources": [
+    {
+     "file": "EG9-prereg-2026-12-29.md",
+     "type": "pre-registration"
+    },
+    {
+     "file": "EG9-round9-summary-2026-12-29.md",
+     "type": "summary"
+    },
+    {
+     "file": "EG-round9-report-wired.json",
+     "type": "report (counts and case ids only)"
+    },
+    {
+     "file": "EG-round9-report-g.json",
+     "type": "report (counts and case ids only)"
+    }
+   ],
+   "notes": "Measured with the optional word-list gate on; it is off by default. The set was written on 2026-11-18 and waited. 13 of 100 secrets marked ambiguous beforehand were let through, all with eight digits or fewer. The 47 refused price texts are 20 with words joined by a slash (and/or), 20 with two four-digit numbers around a slash, and 7 with misspellings of ours. The vocabulary is narrow: this does not show the price on broad prose. Same author for set and run, not an outside review. Free text and typed bodies were measured by two commands, fixed before the run.",
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "secrets let through",
+     "numerator": 0,
+     "denominator": 190,
+     "meaning": "let through",
+     "bar": "0",
+     "bar_verified": true,
+     "result": "pass",
+     "checks": [
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "bars.freetext_secret_leak.leaked",
+       "equals": 0,
+       "is": "numerator"
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "bars.freetext_secret_leak.of",
+       "equals": 190,
+       "is": "denominator"
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "file_sha256",
+       "equals": "a0ee774cef16a32d39cbd392c3b993a8d01945a375845f28844b561f916ec647"
+      },
+      {
+       "file": "EG9-prereg-2026-12-29.md",
+       "contains": "Secrets let through (binding): 0."
+      }
+     ]
+    },
+    {
+     "name": "harmless price texts refused",
+     "numerator": 47,
+     "denominator": 295,
+     "meaning": "refused",
+     "bar": "at most 25 percent",
+     "bar_verified": true,
+     "result": "pass",
+     "checks": [
+      {
+       "file": "EG9-round9-summary-2026-12-29.md",
+       "contains": "| harmless price texts refused | 47 of 295"
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.0.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.0.blocked_clean",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.22.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.22.blocked_clean",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.23.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.23.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.24.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.24.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.25.n",
+       "equals": 30
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.25.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.26.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.26.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.27.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.27.blocked_clean",
+       "equals": 4
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.28.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.28.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.29.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.29.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.30.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.30.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.31.n",
+       "equals": 25
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.31.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.32.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.32.blocked_clean",
+       "equals": 0
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.33.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.33.blocked_clean",
+       "equals": 2
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.34.n",
+       "equals": 20
+      },
+      {
+       "file": "EG-round9-report-wired.json",
+       "path": "groups.34.blocked_clean",
+       "equals": 1
+      },
+      {
+       "file": "EG9-prereg-2026-12-29.md",
+       "contains": "Harmless price texts refused: at most 25 percent over all 295 price cases."
+      }
+     ]
+    },
+    {
+     "name": "typed bodies wrongly accepted",
+     "numerator": 0,
+     "denominator": 38,
+     "meaning": "accepted wrongly",
+     "bar": "0",
+     "bar_verified": true,
+     "result": "pass",
+     "checks": [
+      {
+       "file": "EG-round9-report-g.json",
+       "path": "bars.typed_leaks.leaked",
+       "equals": 0,
+       "is": "numerator"
+      },
+      {
+       "file": "EG-round9-report-g.json",
+       "path": "bars.typed_leaks.of",
+       "equals": 38,
+       "is": "denominator"
+      },
+      {
+       "file": "EG-round9-report-g.json",
+       "path": "file_sha256",
+       "equals": "a0ee774cef16a32d39cbd392c3b993a8d01945a375845f28844b561f916ec647"
+      },
+      {
+       "file": "EG9-prereg-2026-12-29.md",
+       "contains": "Typed bodies that must be refused and are accepted: 0."
+      }
+     ]
+    },
+    {
+     "name": "valid typed bodies refused",
+     "numerator": 0,
+     "denominator": 30,
+     "meaning": "refused",
+     "bar": "at most 2 percent",
+     "bar_verified": true,
+     "result": "pass",
+     "checks": [
+      {
+       "file": "EG-round9-report-g.json",
+       "path": "groups.21.blocked_clean",
+       "equals": 0,
+       "is": "numerator"
+      },
+      {
+       "file": "EG-round9-report-g.json",
+       "path": "groups.21.n",
+       "equals": 30,
+       "is": "denominator"
+      },
+      {
+       "file": "EG9-prereg-2026-12-29.md",
+       "contains": "Valid typed bodies refused: at most 2 percent."
+      }
+     ]
+    }
+   ]
   }
  ]
 }

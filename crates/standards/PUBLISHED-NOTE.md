@@ -2,7 +2,7 @@
 
 `eval/sets/independent_questions.json` was written by an independent reviewer before any retrieval result existed. Two of its metadata fields (`author` and `note`) were edited for publication: the reviewer's name was replaced by the role word. The questions themselves are untouched.
 
-Because those fields changed, the hash pinned for this file in `eval/FROZEN.json` and in `tests/frozen_sets.rs` is the hash of the PUBLISHED file (`c5f2258b5bc3a3e0673ad80a74dd149258a4f2efa85bfbc4a75631e09af4b49c`), not of the original (`c5f2258b5bc3a3e0673ad80a74dd149258a4f2efa85bfbc4a75631e09af4b49c`).
+Because those fields changed, the hash pinned for this file in `eval/FROZEN.json` and in `tests/frozen_sets.rs` is the hash of the PUBLISHED file (`c5f2258b5bc3a3e0673ad80a74dd149258a4f2efa85bfbc4a75631e09af4b49c`), not of the original, whose hash is not recorded here.
 
 A second proof that does not depend on the metadata: the SHA-256 of the canonical JSON (keys sorted, no spaces, UTF-8) of each part of the questions, computed on the original and on the published copy, is identical:
 
