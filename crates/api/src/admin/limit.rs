@@ -150,3 +150,22 @@ pub(crate) fn client_of(
     let ip = peer.map_or(std::net::IpAddr::from([0, 0, 0, 0]), |p| p.ip());
     entropa_contact::client_key(xff, ip).0
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod forwarded_tests {
+    use super::client_of;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn an_unreadable_forwarded_for_line_is_never_dropped_to_promote_an_earlier_one() {
+        let peer = "203.0.113.7:4000".parse().unwrap();
+        let mut h = HeaderMap::new();
+        h.append("x-forwarded-for", HeaderValue::from_static("198.51.100.1"));
+        h.append(
+            "x-forwarded-for",
+            HeaderValue::from_bytes(b"\xc3\xa9, 198.51.100.2").unwrap(),
+        );
+        assert_eq!(client_of(&h, Some(peer)), "203.0.113.7");
+    }
+}

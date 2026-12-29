@@ -934,3 +934,15 @@ fn h21_one_clients_oversized_requests_count_against_that_client_first() {
     }
     assert_eq!(post(s.port, Some("198.51.100.7"), None, GOOD).status, 200);
 }
+
+#[test]
+fn h22_an_unreadable_forwarded_for_line_is_never_dropped_to_promote_an_earlier_one() {
+    let s = start(&[]);
+    // the client writes its own line, then a line with a non-ASCII byte onto which the proxy appends the real address
+    ten_ok_then_429(s.port, |i| {
+        Some(format!(
+            "198.51.100.{}\r\nX-Forwarded-For: \u{e9}, 203.0.113.9",
+            i + 1
+        ))
+    });
+}
