@@ -68,3 +68,25 @@ fn xr4_a_regular_file_up_to_the_limit_is_read_and_one_byte_more_is_refused() {
         Err(ExportReadError::Unreadable)
     );
 }
+
+// Unix only: a named pipe is made with mkfifo
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_at_once_and_not_waited_on() {
+    let p = std::env::temp_dir().join(format!("export-pipe-{}", std::process::id()));
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&p)
+        .status()
+        .unwrap()
+        .success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let q = p.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(matches!(
+            read_export(&q, 1024),
+            Err(ExportReadError::NotRegular)
+        ));
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(got, Ok(true), "a named pipe was waited on or read");
+}

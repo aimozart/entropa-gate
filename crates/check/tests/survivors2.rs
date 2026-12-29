@@ -183,12 +183,84 @@ fn t6_a_process_the_target_leaves_running_is_stopped() {
         .trim()
         .parse()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    let alive = std::path::Path::new(&format!("/proc/{pid}")).exists()
-        && std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .map(|s| !s.contains(") Z "))
-            .unwrap_or(false);
-    assert!(!alive, "the child the target left running was stopped");
+    assert_stopped(pid);
+}
+
+/// Whether a process is still running, asked in the way every Unix answers: `kill -0` reaches it, and `ps` does not call
+/// it a zombie. Where `ps` cannot be run, a process that `kill -0` reaches counts as running.
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    let pid = pid.to_string();
+    let reachable = std::process::Command::new("sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", &pid])
+        .status()
+        .unwrap()
+        .success();
+    reachable
+        && !std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().starts_with('Z'))
+}
+
+/// Fails unless the process stops within 5 s (an orphan stays visible until it is reaped).
+#[cfg(unix)]
+fn assert_stopped(pid: u32) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while running(pid) {
+        assert!(Instant::now() < end, "the child {pid} is still running");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// Unix only: runs a #! script that stands in for a program, and Windows does not run a file by its #! line
+#[cfg(unix)]
+#[test]
+fn t6b_a_timed_out_target_and_the_child_it_started_are_both_stopped() {
+    let d = scratch("t6b");
+    let pidfile = d.join("child.pid");
+    let t = script(
+        &d,
+        "hanger",
+        &format!(
+            "cat >/dev/null; sleep 60 & echo $! > {}; sleep 60",
+            pidfile.display()
+        ),
+    );
+    let mut c = case("allow");
+    c.timeout_ms = 500;
+    let o = run_case(&t, &[], &c);
+    assert_eq!(
+        o.failed,
+        Some(Reason::Timeout),
+        "the hanging target timed out"
+    );
+    let pid: u32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_stopped(pid);
+}
+
+// Unix only: the control for the two tests above
+#[cfg(unix)]
+#[test]
+fn t6c_control_a_child_that_is_not_stopped_is_reported() {
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let verdict = std::panic::catch_unwind(|| assert_stopped(pid));
+    let was_running = running(pid);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        verdict.is_err() && was_running,
+        "a running child passed the check"
+    );
+    assert!(!running(pid), "a reaped child is still reported as running");
 }
 
 #[cfg(unix)]

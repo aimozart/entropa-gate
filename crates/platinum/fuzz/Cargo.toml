@@ -18,3 +18,9 @@ name = "lease_ops"
 path = "fuzz_targets/lease_ops.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "witness_state"
+path = "fuzz_targets/witness_state.rs"
+test = false
+doc = false

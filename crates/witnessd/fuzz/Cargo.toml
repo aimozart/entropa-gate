@@ -23,3 +23,9 @@ name = "http_request"
 path = "fuzz_targets/http_request.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "state_text"
+path = "fuzz_targets/state_text.rs"
+test = false
+doc = false
