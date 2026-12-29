@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 const N: usize = 40;
+/// The witness clock: past every checkpoint stamp below, so none is in its future.
+const NOW: u64 = 1_700_000_100;
 
 struct Env {
     log: Probe,
@@ -90,7 +92,7 @@ fuzz_target!(|data: &[u8]| {
     let store = Arc::new(Store::default());
     let cfg = LogConfig { log_id: log_id_for(&e.log.pubkey_hex()), pubkey_hex: e.log.pubkey_hex(), allow_first: true };
     let w = Witness::new(vec![cfg.clone()], store.clone(), Signer(&e.witness_key)).unwrap();
-    w.cosign(&body(&cfg.log_id, &e.cps[a], &[]), 1).unwrap();
+    w.cosign(&body(&cfg.log_id, &e.cps[a], &[]), NOW).unwrap();
     let mut proof = if b > a { consistency_proof(&e.leaves[..b], a).unwrap() } else { Vec::new() };
     let mut changed = false;
     if corrupt && !proof.is_empty() {
@@ -98,7 +100,7 @@ fuzz_target!(|data: &[u8]| {
         proof[k][pick % 32] ^= 1 << bit;
         changed = true;
     }
-    let r = w.cosign(&body(&cfg.log_id, &e.cps[b], &proof), 2);
+    let r = w.cosign(&body(&cfg.log_id, &e.cps[b], &proof), NOW + 1);
     let stored = store.get(&cfg.log_id).unwrap().unwrap().0;
     if b < a {
         assert_eq!(r, Err(WitnessError::Rollback));
