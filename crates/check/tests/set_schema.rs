@@ -130,3 +130,9 @@ fn s4_size_limits() {
         5000
     );
 }
+
+#[test]
+fn s4_a_set_without_cases_is_refused() {
+    let e = parse(br#"{"schema":"entropa-sealed-v1","cases":[]}"#).unwrap_err();
+    assert!(e.0.contains("no cases"), "{e}");
+}
