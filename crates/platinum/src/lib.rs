@@ -784,11 +784,7 @@ mod copy_entry_tests {
 pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
     let pubkey = pubkey_hex.to_string();
     let statements = read_statements(dir, sub)?;
-    let store = if dir.join(sub).is_dir() {
-        Some(FileStore::open_read_only(&dir.join(sub)).map_err(|e| format!("{e:?}"))?)
-    } else {
-        None
-    };
+    let store = FileStore::open_if_there(&dir.join(sub)).map_err(|e| format!("{e:?}"))?;
     let mut records = Vec::new();
     for i in 0..store.as_ref().map_or(0, LedgerStore::len) {
         let store = store.as_ref().ok_or("missing record")?;

@@ -1130,8 +1130,8 @@ pub fn verify_work(dir: &Path) -> Res<String> {
             NodeError::Verify(m) => GateError::Verify(m),
             other => GateError::Io(other.to_string()),
         })?;
-    let root = match FileStore::open_read_only(&dir.join(WORK)) {
-        Ok(s) => {
+    let root = match open_work(dir)? {
+        Some(s) => {
             let undecodable = || GateError::Verify("undecodable".into());
             let mut seen = std::collections::BTreeSet::new();
             for i in 0..s.len() {
@@ -1147,9 +1147,15 @@ pub fn verify_work(dir: &Path) -> Res<String> {
             }
             ledger_root(&s, s.len()).unwrap_or_default()
         }
-        Err(_) => String::new(),
+        None => String::new(),
     };
     Ok(format!("{line} root={root}"))
+}
+
+/// The work ledger for reading: `None` only while there is none yet.
+fn open_work(dir: &Path) -> Res<Option<FileStore>> {
+    FileStore::open_if_there(&dir.join(WORK))
+        .map_err(|_| GateError::Verify("the ledger does not open".into()))
 }
 
 /// Verify the work ledger and check that its first `size` records still have the Merkle root `root_hex` (the ledger extends the one
@@ -1175,7 +1181,7 @@ pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
 /// The work records, in ledger order, after a full verification.
 pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
     verify_work(dir)?;
-    let Ok(store) = FileStore::open_read_only(&dir.join(WORK)) else {
+    let Some(store) = open_work(dir)? else {
         return Ok(vec![]);
     };
     let undecodable = || GateError::Verify("undecodable".into());
@@ -1199,26 +1205,44 @@ fn export_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
     std::fs::set_permissions(dir.join(name), permissions)
 }
 
-/// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
+/// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key. What is not there yet is left out;
+/// anything that is there but cannot be read is an error, found before anything is written: an export that left it out would verify.
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
-    std::fs::create_dir_all(out).map_err(|_| fail())?;
-    for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
-        if dir.join(f).exists() {
-            export_file(&dir.join(f), out, f).map_err(|_| fail())?;
+    let mut files: Vec<(PathBuf, PathBuf, &str)> = Vec::new();
+    let mut add = |from: PathBuf, to: &Path, name: &'static str| -> Res<()> {
+        match std::fs::symlink_metadata(&from) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            _ => {}
         }
+        // followed: the file may be a link to one elsewhere
+        std::fs::File::open(&from)
+            .map_err(|_| GateError::Io(format!("cannot export: {name} cannot be read")))?;
+        files.push((from, to.to_path_buf(), name));
+        Ok(())
+    };
+    for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
+        add(dir.join(f), out, f)?;
     }
+    let mut folders = vec![out.to_path_buf()];
     for sub in [WORK, APPROVALS] {
         let from = dir.join(sub);
-        if !from.is_dir() {
+        if !FileStore::is_there(&from)
+            .map_err(|_| GateError::Io(format!("cannot export: the {sub} ledger cannot be read")))?
+        {
             continue;
         }
-        std::fs::create_dir_all(out.join(sub)).map_err(|_| fail())?;
+        let to = out.join(sub);
         for f in ["records.log", "checkpoints.log", "witnesses.log"] {
-            if from.join(f).exists() {
-                export_file(&from.join(f), &out.join(sub), f).map_err(|_| fail())?;
-            }
+            add(from.join(f), &to, f)?;
         }
+        folders.push(to);
+    }
+    for d in &folders {
+        std::fs::create_dir_all(d).map_err(|_| fail())?;
+    }
+    for (from, to, name) in &files {
+        export_file(from, to, name).map_err(|_| fail())?;
     }
     Ok(())
 }
@@ -1438,16 +1462,15 @@ fn parse_directory(text: &str) -> Result<Directory, &'static str> {
 /// The approvals ledger as an in-memory log (records as stored), after its checkpoints are checked under the node key.
 fn approvals_log(dir: &Path) -> Res<TransparencyLog> {
     let mut log = TransparencyLog::new();
-    let sub = dir.join(APPROVALS);
-    if !sub.is_dir() {
-        return Ok(log);
-    }
-    let pubkey = node_pub(dir)?;
-    let store = FileStore::open_read_only(&sub).map_err(|_| {
+    let Some(store) = FileStore::open_if_there(&dir.join(APPROVALS)).map_err(|_| {
         GateError::Verify(
             "the approvals ledger does not match its checkpoints or is malformed".into(),
         )
-    })?;
+    })?
+    else {
+        return Ok(log);
+    };
+    let pubkey = node_pub(dir)?;
     for cp in store.any_checkpoints() {
         let ok = match &cp {
             entropa_core::anchor::AnyCheckpoint::V1(c) => c.verify_signature(&pubkey),

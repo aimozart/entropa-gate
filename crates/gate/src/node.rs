@@ -95,15 +95,11 @@ pub fn key_id(dir: &Path) -> Res<String> {
     Ok(entropa_approvals::key_id(&load(dir)?.pubkey_hex()))
 }
 
-/// The ledger `dir/ledger` opened for reading only (no writer lock, nothing written): `None` while there is no ledger yet.
+/// The ledger `dir/ledger` opened for reading only (no writer lock, nothing written): `None` only while there is no ledger yet.
 /// A ledger that does not open is refused with the store's own reason (a closed text, never a path); a last line cut off
 /// by a crash is refused, not repaired (only a writer repairs it).
 pub(crate) fn read_ledger(dir: &Path) -> Res<Option<FileStore>> {
-    let at = dir.join("ledger");
-    if !at.is_dir() {
-        return Ok(None);
-    }
-    FileStore::open_read_only(&at).map(Some).map_err(|e| {
+    FileStore::open_if_there(&dir.join("ledger")).map_err(|e| {
         let reason = match &e {
             LedgerError::Invalid(m)
             | LedgerError::Limit(m)

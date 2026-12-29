@@ -575,6 +575,45 @@ impl FileStore {
         Ok(store)
     }
 
+    /// Whether there is a ledger at `dir` to open: `false` only when nothing at all has that name (a ledger not started yet). Anything
+    /// else there that is not a readable folder, or a folder in which one of the ledger's files is a link that leads nowhere, is an
+    /// error: it would read as an empty ledger.
+    pub fn is_there(dir: &Path) -> Result<bool, LedgerError> {
+        let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        match fs::symlink_metadata(dir) {
+            Err(e) if gone(&e) => return Ok(false),
+            Err(_) => return Err(LedgerError::Io("the store directory cannot be read".into())),
+            Ok(_) if !dir.is_dir() => {
+                return Err(LedgerError::Io(
+                    "the store directory is not a directory, or a link that leads nowhere".into(),
+                ))
+            }
+            Ok(_) => {}
+        }
+        for f in LEDGER_FILES.iter().chain([&crate::header::HEADER_FILE]) {
+            let p = dir.join(f);
+            match fs::metadata(&p) {
+                Ok(_) => {}
+                Err(e) if gone(&e) && fs::symlink_metadata(&p).is_err_and(|e| gone(&e)) => {}
+                Err(_) => {
+                    return Err(LedgerError::Io(format!(
+                        "{f} cannot be read, or is a link that leads nowhere"
+                    )))
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// [`FileStore::open_read_only`] for a ledger that may not have been started: `None` only when nothing at all is at `dir`
+    /// (see [`FileStore::is_there`]).
+    pub fn open_if_there(dir: &Path) -> Result<Option<FileStore>, LedgerError> {
+        if !FileStore::is_there(dir)? {
+            return Ok(None);
+        }
+        FileStore::open_read_only(dir).map(Some)
+    }
+
     /// Open an EXISTING store for reading only: no directory is created, no lock file is written or removed, and every write is refused. It works on read-only
     /// media and while a writer holds the store (a reader sees the files as they were when it loaded). A half-written last line is given a short time to be finished; one that stays is refused like in `open`.
     pub fn open_read_only(dir: &Path) -> Result<FileStore, LedgerError> {

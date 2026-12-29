@@ -550,15 +550,15 @@ pub fn verify_ledger(
     accept: fn(Kind) -> bool,
     pubkey_hex: &str,
 ) -> Result<String, NodeError> {
-    // a directory without the ledger yet answers as the empty ledger it always did (it used to create the directory to get there; now nothing is created)
-    if !dir.join(sub).is_dir() {
-        return Ok("OK records=0 checkpoints=0".to_string());
-    }
     // a verify is a full read, and the next append of this process checks the whole ledger again too
     warm_map().remove(&dir.join(sub));
-    let store = FileStore::open_read_only(&dir.join(sub))
-        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
-    verify_store(&store, accept, pubkey_hex)
+    match FileStore::open_if_there(&dir.join(sub))
+        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
+    {
+        Some(store) => verify_store(&store, accept, pubkey_hex),
+        // a directory without the ledger yet answers as the empty ledger (nothing is created); one that is there but does not open is an error
+        None => Ok("OK records=0 checkpoints=0".to_string()),
+    }
 }
 
 /// The checks of [`verify_ledger`] on a store already open (a file store, or a store made from bytes already read): every record

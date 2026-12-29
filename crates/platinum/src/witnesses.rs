@@ -129,11 +129,11 @@ pub struct WitnessReply {
 /// ledger read-only, with no writer lock, and the kept witness state); nothing is written, and a last line cut off by a
 /// crash is refused, not repaired.
 pub fn plan_sync(ledger: &Path, urls: &[String]) -> Res<Option<SyncPlan>> {
-    if !ledger.is_dir() {
+    let Some(store) =
+        FileStore::open_if_there(ledger).map_err(|_| "cannot read the ledger".to_string())?
+    else {
         return Ok(None);
-    }
-    let store =
-        FileStore::open_read_only(ledger).map_err(|_| "cannot read the ledger".to_string())?;
+    };
     let leaves: Vec<_> = (0..store.len())
         .filter_map(|i| store.record(i))
         .map(|r| leaf_hash(&r))
