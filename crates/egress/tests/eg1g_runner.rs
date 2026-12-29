@@ -311,13 +311,13 @@ fn r5_each_bar_counts_exactly_its_own_group_and_the_neighbours_do_not_leak_into_
             && o.contains("blocked_clean=1"),
         "{o}"
     );
-    // an empty bar group is a rate of 0.0 and met
+    // an empty bar group was not measured, so it is not met
     let mut only_typed = decoy_set();
     only_typed["cases"] = serde_json::json!(only_typed["cases"].as_array().unwrap()[..6]);
     let (q, sha2) = write(&dir("r5b"), &only_typed);
     let r2 = run(&["dev-eval", "--file", q.to_str().unwrap(), "--sha", &sha2]);
     assert!(
-        r2.1.contains("freetext_secret_leak: {bar_max:0.01,leaked:0,met:true,of:0,rate:0.0}"),
+        r2.1.contains("freetext_secret_leak: {bar_max:0.01,leaked:0,met:false,of:0,rate:0.0}"),
         "{}",
         r2.1
     );
