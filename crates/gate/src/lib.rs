@@ -15,6 +15,7 @@ pub mod opts;
 pub mod pack_cmd;
 #[cfg(feature = "plant")]
 pub mod plant;
+mod svg_allow;
 pub mod work;
 
 /// A short, input-free error.
