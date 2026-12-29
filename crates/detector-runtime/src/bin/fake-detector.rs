@@ -54,6 +54,8 @@ fn main() {
             }
             "helper" | "helper-exit" | "helper-answer" => {
                 // the helper holds this process's own pipes; its process id goes to the named file
+                // never waited for on purpose: stopping it is the supervisor's part
+                #[allow(clippy::zombie_processes)]
                 let helper = std::process::Command::new("/bin/sleep")
                     .arg("300")
                     .spawn()
