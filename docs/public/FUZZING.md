@@ -58,8 +58,8 @@ Every crash file so far came from a fault in a test harness, not in the code und
    the start-up logged; the logs of the run in the table do not record it. With the repaired harness, two further one-hour
    runs wrote no crash file. [evidence: scripts/fuzz-checks/try-request-port.sh, docs/results/fuzz-rotation-20261228.tsv]
 3. `council event_decode`: the target's own check searched the output for a text that a valid input can hold, and stopped on
-   such an input after 4 minutes. **That entry does not count.** This was found by reading the saved input and the check, not by
-   running it again; the corrected check is not yet on the main branch. [evidence: crates/council/fuzz/fuzz_targets/event_decode.rs, docs/results/fuzz-rotation-20261228.tsv]
+   such an input after 4 minutes. **That entry does not count.** The saved input was run again twice and stops only in the target's own
+   check. The corrected check is in pull request 235. [evidence: crates/council/fuzz/fuzz_targets/event_decode.rs, docs/results/fuzz-rotation-20261228.tsv]
 
 ## Reading this
 

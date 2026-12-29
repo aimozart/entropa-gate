@@ -71,7 +71,7 @@ Save this as `request.json` (made-up values):
 ./target/release/entropa-gate verify --dir ~/entropa-node
 ./target/release/entropa-gate status --dir ~/entropa-node
 ```
-The ledger keeps a hash of `input` and `output`, not the text. Note the `key_id` that `status` prints somewhere the node cannot write.
+The ledger keeps a hash of `input` and `output`, not the text. A hash is not anonymous: someone who can guess a text can confirm the guess. Note the `key_id` that `status` prints somewhere the node cannot write.
 
 ### Back up and restore
 The node directory holds your private key and your ledger. **A backup archive holds the private key:** keep it as you keep the key, and encrypt it before it leaves the machine. Stop writing first.
@@ -82,6 +82,10 @@ GATE=./target/release/entropa-gate sh scripts/node-backup.sh backup ~/entropa-no
 The backup prints a sha256. Keep it, and the anchor, somewhere else: without them an older backup cannot be told from the newest.
 ```
 GATE=./target/release/entropa-gate sh scripts/node-backup.sh restore node-backup.tar ~/entropa-node-restored --sha256 HEX --anchor node.anchor
+```
+The node is restored into a subfolder named `node`, so that is the directory to use from then on:
+```
+./target/release/entropa-gate verify --dir ~/entropa-node-restored/node
 ```
 Never run two copies of a restored node. Keys, rotation and what to do if a key may be exposed: `docs/RUNBOOK-KEYS.md`.
 
