@@ -216,6 +216,7 @@ mod os {
     use std::time::Duration;
 
     /// The child leads a process group of its own, and what it starts joins that group.
+    #[cfg(unix)]
     pub fn own_group(cmd: &mut Command) {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
