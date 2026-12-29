@@ -18,9 +18,12 @@ if want lint; then
 scripts/check-site-links.sh
 scripts/tests/windows-names.sh
 scripts/tests/one-serve-layer.sh
+scripts/tests/pkg1-atomic.sh
+scripts/tests/child-kill-check.sh
 scripts/tests/gitattributes-lf.sh
 scripts/tests/cfg-unix.sh
 scripts/tests/no-urandom-keys.sh
+scripts/tests/ci-package-static.sh
 scripts/tests/cfg-unix-tests.sh
 scripts/tests/ci-browser-verifier.sh
 scripts/tests/actions-pinned.sh

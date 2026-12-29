@@ -507,7 +507,8 @@ pub mod cli {
             .map_err(|_| "cannot write the output file".to_string())
     }
     fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, String> {
-        let f = std::fs::File::open(path).map_err(|_| "cannot open an input file".to_string())?;
+        let f = entropa_core::key_read::open_regular(path)
+            .map_err(|_| "cannot open an input file".to_string())?;
         let mut b = Vec::new();
         f.take(cap + 1)
             .read_to_end(&mut b)

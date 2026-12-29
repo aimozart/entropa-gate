@@ -332,3 +332,10 @@ pub fn kept_statements(dir: &Path, sub: &str) -> Vec<Value> {
     }
     v
 }
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_load_state(p: &Path) {
+    let _ = load_state(p);
+}

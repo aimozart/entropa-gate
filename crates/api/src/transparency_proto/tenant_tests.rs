@@ -137,3 +137,105 @@ async fn tn5_a_login_matches_the_address_the_way_the_code_was_addressed() {
         200
     );
 }
+
+type Fields = Option<Value>;
+
+/// Send a request that rewrites the partner's record, and change the stored record after the request has read it and
+/// before its write is applied. Returns the answer's code and the record as it is afterwards.
+async fn change_under(
+    f: &FakeFirestore,
+    s: &ProtoState,
+    (uri, auth, body): (&str, &str, Value),
+    change: impl FnOnce(Fields) -> Fields,
+) -> (u16, Fields) {
+    let doc = "partners/acme-corp";
+    let (arrived, release) = f.hold_writes();
+    let between = async {
+        arrived.notified().await;
+        let mut db = f.db.lock().unwrap();
+        db.hold_writes = None;
+        let old = db.docs.remove(doc);
+        if let Some(new) = change(old) {
+            db.docs.insert(doc.to_string(), new);
+        }
+        release.notify_one();
+    };
+    let ((code, _), ()) = tokio::join!(send(s, "POST", uri, auth, body), between);
+    let stored = f.db.lock().unwrap().docs.get(doc).cloned();
+    (code, stored)
+}
+
+fn an_update() -> Value {
+    json!({"display_name": "Acme", "email": "new@example.test", "notes": "n"})
+}
+
+#[tokio::test]
+async fn tn6_a_partner_wiped_while_its_record_is_rewritten_does_not_come_back() {
+    let (f, s) = start().await;
+    let mut wrong = Vec::new();
+    for route in ["dashboard key", "admin key", "admin update"] {
+        assert_eq!(create(&s, "Acme Corp", "first@example.test").await, 200);
+        let session = log_in(&s, "first@example.test", "acme-corp").await;
+        let request = match route {
+            "dashboard key" => (
+                "/api/dashboard/regenerate-key",
+                session.as_str(),
+                Value::Null,
+            ),
+            "admin key" => (
+                "/api/admin/partners/acme-corp/regenerate-key",
+                ADMIN,
+                Value::Null,
+            ),
+            _ => ("/api/admin/partners/acme-corp", ADMIN, an_update()),
+        };
+        let (code, stored) = change_under(&f, &s, request, |_| None).await;
+        if code == 200 || stored.is_some() {
+            wrong.push(format!("{route}: {code}, back: {}", stored.is_some()));
+        }
+        f.db.lock().unwrap().docs.remove("partners/acme-corp");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn tn7_a_later_partner_with_the_same_slug_keeps_its_own_key_and_address() {
+    let (f, s) = start().await;
+    assert_eq!(create(&s, "Acme Corp", "first@example.test").await, 200);
+    let session = log_in(&s, "first@example.test", "acme-corp").await;
+    let key = (
+        "/api/dashboard/regenerate-key",
+        session.as_str(),
+        Value::Null,
+    );
+    let later = json!({
+        "display_name": {"stringValue": "Acme Corp"},
+        "email": {"stringValue": "third@example.test"},
+        "api_key_hash": {"stringValue": "33"},
+        "notes": {"stringValue": ""},
+        "account_id": {"stringValue": "another account"},
+    });
+    let (code, stored) = change_under(&f, &s, key, |_| Some(later.clone())).await;
+    assert_eq!(
+        stored,
+        Some(later),
+        "the later partner's record was changed"
+    );
+    assert_ne!(code, 200);
+}
+
+#[tokio::test]
+async fn tn8_an_update_does_not_put_back_a_key_that_was_replaced_meanwhile() {
+    let (f, s) = start().await;
+    assert_eq!(create(&s, "Acme Corp", "first@example.test").await, 200);
+    let update = ("/api/admin/partners/acme-corp", ADMIN, an_update());
+    let (code, stored) = change_under(&f, &s, update, |old| {
+        let mut new = old.unwrap();
+        new["api_key_hash"] = json!({"stringValue": "a newer key"});
+        Some(new)
+    })
+    .await;
+    let stored = stored.unwrap();
+    assert_eq!(stored["api_key_hash"]["stringValue"], "a newer key");
+    assert_ne!(code, 200, "answered as saved: {stored}");
+}

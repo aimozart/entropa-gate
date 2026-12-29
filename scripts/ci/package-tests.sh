@@ -2,7 +2,7 @@
 # The Linux package tests that need no static package build, in the pinned image: the licence text choice, the installer
 # under odd prefixes and failed installs, and upgrade, rollback and uninstall on packages assembled from a release build.
 # Not here: scripts/tests/pkg1-install.sh and pkg1-bite.sh. They test the static package of scripts/pkg1-build.sh, which
-# needs a systemd user scope, a container engine and minisign.
+# needs a systemd user scope, a container engine and minisign: see .github/workflows/package-static.yml.
 set -euo pipefail
 source "$(dirname "$0")/../lib-docker.sh"
 in_dev bash -ec '

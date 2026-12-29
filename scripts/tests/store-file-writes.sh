@@ -45,9 +45,7 @@ crates/platinum/src/lib.rs copy_private create_new 1               # a snapshot'
 crates/gate/src/plant.rs plant fs_write 1                          # test helper behind feature `plant`
 crates/gate/src/plant.rs plant rename 1                            # test helper behind feature `plant`
 crates/gate/src/work.rs export_work create_dir 2                   # export to a folder the operator names: made again by rerunning
-crates/gate/src/work.rs export_work fs_copy 2                      # export to a folder the operator names: made again by rerunning
 crates/gate/src/explorer.rs generate create_dir 1                  # explorer pages to a folder the operator names: regenerated
-crates/gate/src/explorer.rs write fs_write 1                       # explorer pages to a folder the operator names: regenerated
 LIST
 )
 want=$(printf '%s\n' "$LIST" | sed -e 's/#.*//' -e 's/[[:space:]]*$//' | awk 'NF==4{print $1" "$2" "$3" "$4}' | sort)

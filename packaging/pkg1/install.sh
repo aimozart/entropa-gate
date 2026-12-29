@@ -67,26 +67,37 @@ if [ "$older" = 0 ] && [ -n "$installed" ] && [ "$version" != "$installed" ] &&
   die "this package ($version) is older than the installed version ($installed); pass --allow-downgrade if you mean to go back, or use rollback.sh"
 fi
 
-# 2. install, only under the prefix; a failure removes what this run created
-created=""
-cleanup() { rc=$?; if [ $rc -ne 0 ]; then printf '%s\n' "$created" | while IFS= read -r p; do [ -z "$p" ] || rm -f "$p"; done; echo "install failed; files created by this run were removed" >&2; fi; exit $rc; }
+# 2. install, only under the prefix. Every file is first written next to its place. They are renamed into place only when
+# all of them were written, in the order below and the record last; a failure leaves what was installed as it was.
+staged=""; moved=""; new_dirs=""
+lines() { printf '%s\n' "$1" | sed '/^$/d'; }
+cleanup() {
+  rc=$?; [ $rc -ne 0 ] || exit 0
+  trap - EXIT; set +e
+  # put back what was already renamed, then remove what this run wrote
+  lines "$moved" | { lost=0; while IFS= read -r p; do if [ -e "$p.old.$$" ]; then mv -f "$p.old.$$" "$p" || lost=1; else rm -f "$p" || lost=1; fi; done; exit $lost; }
+  lost=$?
+  lines "$staged" | while IFS= read -r p; do rm -f "$p.new.$$"; [ "$lost" != 0 ] || rm -f "$p.old.$$"; done
+  lines "$new_dirs" | sed '1!G;h;$!d' | while IFS= read -r d; do rmdir "$d" 2>/dev/null; done
+  if [ "$lost" != 0 ]; then echo "install failed and not every earlier file could be put back: copies are under $prefix with names ending .old.$$" >&2
+  elif [ -n "$installed" ]; then echo "install failed; the installed files are as they were" >&2
+  else echo "install failed; nothing was installed" >&2; fi
+  exit $rc
+}
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 share="$prefix/share/entropa-gate"; record="$share/install-record"
 old_dirs=""
 [ -f "$record" ] && old_dirs=$(sed -n 's/^dir //p' "$record")
-new_dirs=""
 for d in "$prefix" "$prefix/bin" "$prefix/share" "$share"; do
   if [ ! -d "$d" ]; then mkdir "$d"; new_dirs="$new_dirs
 $d"; fi
 done
 prev="$share/previous"; saved=""
-put() { # $1 source, $2 destination, $3 mode
-  # one path to a line: a prefix with spaces must never split into other paths
-  [ -e "$2" ] || created="$created
-$2.new.$$
-$2"
-  cp "$1" "$2.new.$$"; chmod "$3" "$2.new.$$"; mv -f "$2.new.$$" "$2"
-}
+stage() { [ ! -d "$1" ] || die "$1 is a directory"; staged="$staged
+$1"; } # one path to a line: a prefix with spaces must never split into other paths
+put() { stage "$2"; cp "$1" "$2.new.$$"; chmod "$3" "$2.new.$$"; } # $1 source, $2 destination, $3 mode
+text() { stage "$2"; printf '%s\n' "$1" | tee "$2.new.$$" >/dev/null; } # $1 content, $2 destination
 # an earlier install with different binaries is saved first, so that rollback.sh can put it back
 if [ -f "$record" ] && [ -f "$prefix/bin/entropa-gate" ] && [ -f "$prefix/bin/entropa-release" ] &&
    { ! cmp -s entropa-gate "$prefix/bin/entropa-gate" || ! cmp -s entropa-release "$prefix/bin/entropa-release"; }; then
@@ -95,15 +106,17 @@ if [ -f "$record" ] && [ -f "$prefix/bin/entropa-gate" ] && [ -f "$prefix/bin/en
 $prev"; fi
   put "$prefix/bin/entropa-gate" "$prev/entropa-gate" 755
   put "$prefix/bin/entropa-release" "$prev/entropa-release" 755
-  sed -n 's/^version //p' "$record" | head -1 > "$prev/VERSION.new.$$"; mv -f "$prev/VERSION.new.$$" "$prev/VERSION"
-  (cd "$prev" && sha256sum entropa-gate entropa-release VERSION > SHA256SUMS.new.$$ && mv -f SHA256SUMS.new.$$ SHA256SUMS)
+  text "$installed" "$prev/VERSION"
+  sums=$(cd "$prev" && for f in entropa-gate entropa-release VERSION; do h=$(sha256sum < "$f.new.$$") || exit 1; echo "${h%% *}  $f"; done)
+  text "$sums" "$prev/SHA256SUMS"
+  saved=1
 fi
-[ -f "$prev/SHA256SUMS" ] && saved=1
+[ ! -f "$prev/SHA256SUMS" ] || saved=1
 put entropa-gate "$prefix/bin/entropa-gate" 755
 put entropa-release "$prefix/bin/entropa-release" 755
 put uninstall.sh "$share/uninstall.sh" 755
 put rollback.sh "$share/rollback.sh" 755
-{
+body=$(
   echo "entropa-gate install record v1"
   echo "prefix $prefix"
   echo "version $version"
@@ -114,9 +127,21 @@ put rollback.sh "$share/rollback.sh" 755
   echo "file $share/rollback.sh"
   if [ -n "$saved" ]; then for f in entropa-gate entropa-release VERSION SHA256SUMS; do echo "file $prev/$f"; done; fi
   { printf '%s\n' "$old_dirs"; printf '%s\n' "$new_dirs"; } | sed '/^$/d' | LC_ALL=C sort -u | sed 's/^/dir /'
-} > "$record.new.$$"
-mv -f "$record.new.$$" "$record"
+)
+text "$body" "$record"
+
+# everything is written: rename into place, keeping each replaced file until all of them are in
+set -f; oifs=$IFS; IFS='
+'
+for p in $staged; do
+  [ ! -e "$p" ] || ln "$p" "$p.old.$$" 2>/dev/null || cp -p "$p" "$p.old.$$"
+  mv -f "$p.new.$$" "$p"
+  moved="$moved
+$p"
+done
 trap - EXIT
+for p in $staged; do rm -f "$p.old.$$"; done
+IFS=$oifs; set +f
 echo "installed entropa-gate $version into $prefix/bin (verified: $mode)"
 case ":${PATH:-}:" in *":$prefix/bin:"*) ;; *) echo "$prefix/bin is not on your PATH. Add this line to your shell profile (this installer never edits it):"; echo "  export PATH=\"$prefix/bin:\$PATH\"" ;; esac
 echo "uninstall: sh $share/uninstall.sh   (the installed copy; it removes only what this installer installed, never your keys or ledgers)"

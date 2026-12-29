@@ -17,8 +17,8 @@ pub struct Limits {
     pub body: Duration,
     /// A write to the client that makes no progress for this long ends the connection.
     pub write_idle: Duration,
-    /// Once a connection has been open this long, any further write fails. It does not stop a handler that is still
-    /// working, so a write to storage is never cut off half way.
+    /// Once a connection has been open this long, any further write fails. This age limit does not itself stop a handler
+    /// that is still working. A client that hangs up does: the handler is dropped where it is waiting.
     pub connection_max: Duration,
     /// At most this many connections are served at once; more wait to be accepted.
     pub max_connections: usize,
