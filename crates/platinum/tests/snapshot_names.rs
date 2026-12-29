@@ -1,7 +1,5 @@
 //! A server that cannot copy a ledger names only the ledger's own files in its answer; the name of any other entry stands in the
 //! server's log, on one line and with its control characters escaped. Synthetic keys and loopback only.
-// Unix only: makes symbolic links and names with control characters
-#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -67,6 +65,8 @@ fn body(answer: &str) -> &str {
     answer.split_once("\r\n\r\n").unwrap().1
 }
 
+// Unix only: makes a symbolic link with control characters in its name
+#[cfg(unix)]
 #[test]
 fn nm1_the_answer_does_not_carry_the_name_of_an_entry_that_is_not_the_ledgers_own() {
     let d = node("nm1");
@@ -88,6 +88,8 @@ fn nm1_the_answer_does_not_carry_the_name_of_an_entry_that_is_not_the_ledgers_ow
     assert!(!log.contains('\u{1b}'), "{log:?}");
 }
 
+// Unix only: makes a symbolic link
+#[cfg(unix)]
 #[test]
 fn nm2_the_answer_names_an_entry_that_is_one_of_the_ledgers_own_files() {
     let d = node("nm2");
