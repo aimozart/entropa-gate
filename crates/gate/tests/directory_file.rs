@@ -392,11 +392,6 @@ fn df9_undoing_a_revocation_is_said_for_each_key() {
     let mut wrong = Vec::new();
     for (name, new, said) in [
         (
-            "dropped",
-            vec![at(Value::Null), other.clone()],
-            vec!["index 0", "ACTIVE AGAIN"],
-        ),
-        (
             "raised past the end",
             vec![at(json!(3)), other.clone()],
             vec!["index 0", "revoked_at 3", "ACTIVE AGAIN"],
@@ -415,6 +410,11 @@ fn df9_undoing_a_revocation_is_said_for_each_key() {
             "an empty directory",
             vec![],
             vec!["index 0", "gone from the directory"],
+        ),
+        (
+            "dropped",
+            vec![at(Value::Null), other.clone()],
+            vec!["index 0", "ACTIVE AGAIN"],
         ),
     ] {
         // revoking, and setting the same again, says nothing
