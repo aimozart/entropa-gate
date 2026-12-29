@@ -50,10 +50,10 @@ assemble() { # $1 = binaries directory, $2 = work directory (new), $3 = tarball 
   local stage="$2/entropa-gate-$VERSION"
   mkdir -p "$stage"
   cp "$1/entropa-gate" "$1/entropa-release" "$stage/"
-  cp packaging/pkg1/install.sh packaging/pkg1/uninstall.sh packaging/pkg1/README.txt "$stage/"
+  cp packaging/pkg1/install.sh packaging/pkg1/uninstall.sh packaging/pkg1/upgrade.sh packaging/pkg1/rollback.sh packaging/pkg1/README.txt "$stage/"
   cp "$(pkg1_license_file "$SRC")" "$stage/LICENSE"
   printf '%s\n' "$VERSION" > "$stage/VERSION"
-  chmod 0755 "$stage/entropa-gate" "$stage/entropa-release" "$stage/install.sh" "$stage/uninstall.sh"; chmod 0644 "$stage/README.txt" "$stage/LICENSE" "$stage/VERSION"
+  chmod 0755 "$stage/entropa-gate" "$stage/entropa-release" "$stage/install.sh" "$stage/uninstall.sh" "$stage/upgrade.sh" "$stage/rollback.sh"; chmod 0644 "$stage/README.txt" "$stage/LICENSE" "$stage/VERSION"
   "$stage/entropa-release" sbom --lock Cargo.lock --product entropa-gate --version "$VERSION" --out "$stage/SBOM.cdx.json" >/dev/null
   chmod 0644 "$stage/SBOM.cdx.json"
   (cd "$stage" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum > ../SHA256SUMS.tmp && mv ../SHA256SUMS.tmp SHA256SUMS)

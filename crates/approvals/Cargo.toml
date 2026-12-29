@@ -6,6 +6,12 @@ authors.workspace = true
 license = "Apache-2.0"
 publish = false
 description = "Signed approval records (request, approve, deny, consume) and a human gate over the Entropa log."
+repository = "https://github.com/aimozart/entropa-gate"
+documentation = "https://docs.rs/entropa-approvals"
+readme = "README.md"
+keywords = ["approval", "audit-log", "ml-dsa", "agents"]
+categories = ["cryptography"]
+include = ["/src/**", "/README.md", "/LICENSE", "/Cargo.toml"]
 
 [dependencies]
 entropa-core = { path = "../core", version = "0.2.0", default-features = false }
@@ -19,7 +25,7 @@ serde_json = { workspace = true }
 proptest = "1"
 
 [features]
-# `signing` (default) forwards to entropa-core; without it this crate only verifies (BV1: builds for wasm32-unknown-unknown without a randomness source).
+# `signing` (default) forwards to entropa-core; without it this crate only verifies (builds for wasm32-unknown-unknown without a randomness source).
 default = ["signing"]
 signing = ["entropa-core/signing"]
 

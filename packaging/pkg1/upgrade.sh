@@ -1,0 +1,13 @@
+#!/bin/sh
+# Upgrades an existing install: the same checks and options as install.sh, refused where nothing is installed. The version
+# being replaced is saved for rollback.sh. Never touches keys or ledgers.
+#   sh ./upgrade.sh --minisign-pubkey KEY [--prefix DIR]   or   --pubkey HEX
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+prefix="${HOME:-}/.local"; prev=""
+for a in "$@"; do
+  [ "$prev" = "--prefix" ] && prefix=$a
+  prev=$a
+done
+[ -f "$prefix/share/entropa-gate/install-record" ] || { echo "upgrade refused: nothing is installed under $prefix (use install.sh)" >&2; exit 1; }
+exec sh "$here/install.sh" "$@"
