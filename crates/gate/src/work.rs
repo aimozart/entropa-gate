@@ -1084,13 +1084,22 @@ pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
     Ok(out)
 }
 
+/// Copy `from` to `dir/name`, keeping its permissions. The bytes are read first and the file is replaced whole, so a link
+/// at the name is not written through and a file copied onto itself keeps its content.
+fn export_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
+    let permissions = std::fs::metadata(from)?.permissions();
+    let bytes = std::fs::read(from)?;
+    entropa_ledger::durable::replace_durably(dir, name, &bytes)?;
+    std::fs::set_permissions(dir.join(name), permissions)
+}
+
 /// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
     std::fs::create_dir_all(out).map_err(|_| fail())?;
     for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
         if dir.join(f).exists() {
-            std::fs::copy(dir.join(f), out.join(f)).map_err(|_| fail())?;
+            export_file(&dir.join(f), out, f).map_err(|_| fail())?;
         }
     }
     for sub in [WORK, APPROVALS] {
@@ -1101,7 +1110,7 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
         std::fs::create_dir_all(out.join(sub)).map_err(|_| fail())?;
         for f in ["records.log", "checkpoints.log", "witnesses.log"] {
             if from.join(f).exists() {
-                std::fs::copy(from.join(f), out.join(sub).join(f)).map_err(|_| fail())?;
+                export_file(&from.join(f), &out.join(sub), f).map_err(|_| fail())?;
             }
         }
     }
@@ -1526,5 +1535,21 @@ mod outbox_off_unix_tests {
         let t = tempfile::tempdir().unwrap();
         assert!(queue(t.path(), &serde_json::json!({"x": 1})).is_err());
         assert!(pending_files(t.path()).is_empty());
+    }
+}
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it. The target has put `data` in the files of `dir`.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_state_files(dir: &Path, data: &[u8]) {
+    let _ = read_newest(dir);
+    let _ = node_trust(dir);
+    let _ = entropa_tokens::revocation_list_stamp(data);
+    if let Ok(t) = std::str::from_utf8(data) {
+        let _ = parse_directory(t);
+        let _ = parse_request(t, 1_700_000_000);
+        if let Ok(v) = serde_json::from_str::<Value>(t) {
+            let _ = well_formed(&v);
+        }
     }
 }

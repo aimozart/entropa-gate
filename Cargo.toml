@@ -52,6 +52,8 @@ thiserror = "2"
 base64 = "0.22"
 
 [workspace.lints.rust]
+# set by `cargo fuzz`: the hooks the fuzz targets call exist in that build only
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 unsafe_code = "forbid"
 missing_docs = "warn"
 

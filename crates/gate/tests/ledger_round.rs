@@ -6,6 +6,9 @@
 //!   {"schema":..., "records": 1..50, "cases": [{"id", "class", "target": "records"|"checkpoints"|"anchor",
 //!   "op": "flip"|"delete"|"insert"|"truncate"|"drop_line"|"dup_line"|"swap_lines"|"none", "at": 0.0..1.0,
 //!   "byte": 0..255 (insert), "expect": "refuse"|"accept"}]}
+//! Two more operations put in what a second ledger holds, with "from": "other" (another node, another key) or "fork" (the
+//! same key and node, other records after the same start): "splice_line" replaces the line at "at" with the second
+//! ledger's line there, and "replace_file" the whole file; target "ledger" (replace_file only) replaces both files.
 //! "at" picks the byte, or for line operations the line, as a fraction of the file. A case counts as accepted when
 //! `check --anchor` on the changed copy succeeds; the anchor is a signed one taken before the change.
 #![allow(
@@ -102,6 +105,32 @@ fn change(data: &[u8], op: &str, at: f64, byte: Option<u64>) -> Vec<u8> {
 }
 
 #[cfg(unix)]
+/// `data` with the line at `at` replaced by the line in the same place of `second`.
+fn splice(data: &[u8], second: &[u8], at: f64) -> Vec<u8> {
+    let mut lines: Vec<&[u8]> = data.split_inclusive(|b| *b == b'\n').collect();
+    let i = ((at * lines.len() as f64) as usize).min(lines.len().saturating_sub(1));
+    lines[i] = second
+        .split_inclusive(|b| *b == b'\n')
+        .nth(i)
+        .expect("the second ledger is shorter");
+    lines.concat()
+}
+
+#[cfg(unix)]
+/// Add `records` synthetic records whose text holds `mark`.
+fn fill(node: &str, records: u64, mark: &str) {
+    for i in 0..records {
+        let request = json!({"label": "nl_query", "decision": "allow", "reason": "guard_passed",
+            "input": format!("{mark} {i}"), "output": "o", "run_id": format!("t-{i}"), "provider": "vertex",
+            "model_id": "m", "input_tokens": 1, "output_tokens": 1, "cost_micro_usd": 1, "ts": 1_700_000_000 + i});
+        assert!(
+            gate(&["record", "--dir", node], request.to_string().as_bytes()),
+            "record failed"
+        );
+    }
+}
+
+#[cfg(unix)]
 /// The counts for the set in `bytes`; nothing is parsed unless the bytes have the hash `sha`.
 fn round(bytes: &[u8], sha: &str) -> Value {
     assert!(
@@ -126,13 +155,19 @@ fn round(bytes: &[u8], sha: &str) -> Value {
     let (node, anchor) = (work.path().join("node"), work.path().join("anchor"));
     let (n, a) = (node.to_str().unwrap(), anchor.to_str().unwrap());
     assert!(gate(&["init", "--dir", n], b""), "init failed");
-    for i in 0..records {
-        let request = json!({"label": "nl_query", "decision": "allow", "reason": "guard_passed",
-            "input": format!("synthetic {i}"), "output": "o", "run_id": format!("t-{i}"), "provider": "vertex",
-            "model_id": "m", "input_tokens": 1, "output_tokens": 1, "cost_micro_usd": 1, "ts": 1_700_000_000 + i});
+    let (fork, other) = (work.path().join("fork"), work.path().join("other"));
+    copy(&node, &fork);
+    assert!(
+        gate(&["init", "--dir", other.to_str().unwrap()], b""),
+        "init failed"
+    );
+    fill(n, records, "synthetic");
+    for second in [&fork, &other] {
+        let second = second.to_str().unwrap();
+        fill(second, records, "changed");
         assert!(
-            gate(&["record", "--dir", n], request.to_string().as_bytes()),
-            "record failed"
+            gate(&["check", "--dir", second], b""),
+            "a second ledger does not check on its own"
         );
     }
     assert!(
@@ -170,18 +205,41 @@ fn round(bytes: &[u8], sha: &str) -> Value {
         let own = work.path().join(format!("a{k}"));
         copy(&node, &dir);
         std::fs::copy(&anchor, &own).unwrap();
-        let path = match target {
-            "anchor" => own.clone(),
-            "records" | "checkpoints" => dir.join("ledger").join(format!("{target}.log")),
+        let ledger_file = |d: &Path, f: &str| d.join("ledger").join(format!("{f}.log"));
+        let paths = match target {
+            "anchor" => vec![own.clone()],
+            "records" | "checkpoints" => vec![ledger_file(&dir, target)],
+            "ledger" if op == "replace_file" => ["records", "checkpoints"]
+                .map(|f| ledger_file(&dir, f))
+                .to_vec(),
             _ => panic!("refused: unknown target"),
         };
-        let data = std::fs::read(&path).unwrap();
-        let new = change(&data, op, at, case["byte"].as_u64());
-        assert!(
-            op == "none" || new != data,
-            "refused: case {id} changes nothing"
-        );
-        std::fs::write(&path, new).unwrap();
+        for path in paths {
+            let data = std::fs::read(&path).unwrap();
+            let new = if matches!(op, "splice_line" | "replace_file") {
+                let from = match case["from"].as_str() {
+                    Some("fork") => &fork,
+                    Some("other") => &other,
+                    _ => panic!("refused: from"),
+                };
+                let name = path
+                    .strip_prefix(dir.join("ledger"))
+                    .expect("refused: unknown target");
+                let second = std::fs::read(from.join("ledger").join(name)).unwrap();
+                if op == "splice_line" {
+                    splice(&data, &second, at)
+                } else {
+                    second
+                }
+            } else {
+                change(&data, op, at, case["byte"].as_u64())
+            };
+            assert!(
+                op == "none" || new != data,
+                "refused: case {id} changes nothing"
+            );
+            std::fs::write(&path, new).unwrap();
+        }
         let accepted = gate(
             &[
                 "check",
@@ -280,4 +338,31 @@ fn the_runner_counts_a_wrong_answer_in_each_direction() {
 #[should_panic(expected = "nothing was parsed")]
 fn the_runner_refuses_a_set_with_another_hash() {
     round(DEV, &"0".repeat(64));
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn lines_and_files_of_a_second_ledger_are_refused_under_the_first_ones_anchor() {
+    let mut cases = vec![
+        json!({"id": "control", "class": "control", "target": "records", "op": "none", "at": 0, "expect": "accept"}),
+    ];
+    for from in ["fork", "other"] {
+        for target in ["records", "checkpoints"] {
+            for at in [0.0, 0.5, 1.0] {
+                cases.push(json!({"id": format!("{from}-{target}-{at}"), "class": format!("splice-{from}"),
+                    "target": target, "op": "splice_line", "from": from, "at": at, "expect": "refuse"}));
+            }
+        }
+        for target in ["records", "checkpoints", "ledger"] {
+            cases.push(
+                json!({"id": format!("{from}-{target}-file"), "class": format!("replace-{from}"),
+                "target": target, "op": "replace_file", "from": from, "at": 0, "expect": "refuse"}),
+            );
+        }
+    }
+    let set = json!({"schema": "ledger-tamper-v1", "records": 5, "cases": cases}).to_string();
+    let report = round(set.as_bytes(), &hex::encode(Sha256::digest(&set)));
+    assert_eq!(report["cases"], 19);
+    assert_eq!(failed(&report), Vec::<String>::new());
 }

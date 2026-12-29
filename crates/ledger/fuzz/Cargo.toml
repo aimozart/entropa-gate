@@ -38,3 +38,9 @@ name = "pin_file"
 path = "fuzz_targets/pin_file.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "witness_lines"
+path = "fuzz_targets/witness_lines.rs"
+test = false
+doc = false
