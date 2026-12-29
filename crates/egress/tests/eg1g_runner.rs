@@ -311,13 +311,13 @@ fn r5_each_bar_counts_exactly_its_own_group_and_the_neighbours_do_not_leak_into_
             && o.contains("blocked_clean=1"),
         "{o}"
     );
-    // an empty bar group is a rate of 0.0 and met
+    // an empty bar group was not measured, so it is not met
     let mut only_typed = decoy_set();
     only_typed["cases"] = serde_json::json!(only_typed["cases"].as_array().unwrap()[..6]);
     let (q, sha2) = write(&dir("r5b"), &only_typed);
     let r2 = run(&["dev-eval", "--file", q.to_str().unwrap(), "--sha", &sha2]);
     assert!(
-        r2.1.contains("freetext_secret_leak: {bar_max:0.01,leaked:0,met:true,of:0,rate:0.0}"),
+        r2.1.contains("freetext_secret_leak: {bar_max:0.01,leaked:0,met:false,of:0,rate:0.0}"),
         "{}",
         r2.1
     );
@@ -622,4 +622,133 @@ fn r10_heldout_wired_runs_the_set_through_the_gate_tier_and_writes_one_report_wi
     let r = run(&b.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(r.0, 1, "{r:?}");
     assert!(!rep2.exists());
+}
+
+// ---------------- a run that cannot say anything is refused, or says so
+fn sealed(tag: &str, s: &serde_json::Value, out: &str) -> ((i32, String, String), PathBuf) {
+    let d = dir(tag);
+    let (p, sha) = write(&d, s);
+    let out = d.join(out);
+    let args = [
+        "heldout-g",
+        "--file",
+        p.to_str().unwrap(),
+        "--sha",
+        &sha,
+        "--out",
+    ];
+    let r = run(&[&args[..], &[out.to_str().unwrap()]].concat());
+    (r, out)
+}
+
+#[test]
+fn r20_a_report_that_cannot_be_created_is_refused_with_the_true_reason() {
+    let (r, _) = sealed("r20", &set(), "no-such-dir/report.json");
+    assert_eq!(r.0, 1);
+    assert!(r.2.contains("directory") && r.1.is_empty(), "{r:?}");
+}
+
+#[test]
+fn r21_a_set_without_cases_is_refused_and_leaves_no_file() {
+    let mut s = set();
+    s["cases"] = serde_json::json!([]);
+    let (r, out) = sealed("r21", &s, "report.json");
+    assert_eq!((r.0, out.exists()), (1, false), "{r:?}");
+    assert!(r.2.contains("no cases"), "{r:?}");
+}
+
+#[test]
+fn r22_a_case_without_its_input_is_refused_before_anything_runs() {
+    for (i, field) in [(1, "body"), (4, "text")] {
+        for v in [
+            None,
+            Some(serde_json::json!(null)),
+            Some(serde_json::json!(5)),
+        ] {
+            let mut s = set();
+            let c = s["cases"][i].as_object_mut().unwrap();
+            c.remove(field);
+            if let Some(v) = &v {
+                c.insert(field.to_string(), v.clone());
+            }
+            let (r, out) = sealed("r22", &s, "report.json");
+            assert_eq!((r.0, out.exists()), (1, false), "{field} {v:?}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn r23_an_input_that_is_empty_on_purpose_is_still_scored() {
+    let mut s = set();
+    s["cases"][1]["body"] = serde_json::json!("");
+    let (r, _) = sealed("r23", &s, "report.json");
+    assert_eq!(r.0, 0, "{r:?}");
+    assert!(
+        r.1.contains("typed_leaks: {bar:0,leaked:0,met:true,of:1}"),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn r24_a_bar_over_no_cases_is_not_met() {
+    let mut s = set();
+    let only = s["cases"][3].clone(); // clean prose: the one bar with a case
+    s["cases"] = serde_json::json!([only]);
+    let (r, out) = sealed("r24", &s, "report.json");
+    assert_eq!(r.0, 0, "{r:?}");
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+    for (name, bar) in v["bars"].as_object().unwrap() {
+        assert_eq!(bar["met"], bar["of"] != 0, "{name}: {bar}");
+    }
+}
+
+// Unix only: the shell's limit on the size of a written file
+#[cfg(unix)]
+#[test]
+fn r25_a_report_that_is_cut_short_still_says_not_a_report() {
+    let d = dir("r25");
+    let mut s = set();
+    // enough groups for a report larger than the limit
+    let one = s["cases"][3].clone();
+    for i in 0..60 {
+        let mut c = one.clone();
+        c["id"] = format!("g{i}").into();
+        c["subclass"] = format!("prose_group_number_{i}").into();
+        s["cases"].as_array_mut().unwrap().push(c);
+    }
+    let (p, sha) = write(&d, &s);
+    let out = d.join("report.json");
+    let st = Command::new("sh")
+        .args(["-c", "ulimit -c 0; ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_eg1g-eval"))
+        .args(["heldout-g", "--file", p.to_str().unwrap(), "--sha", &sha])
+        .args(["--out", out.to_str().unwrap()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!st.success(), "the write was not cut short");
+    let left = std::fs::read_to_string(&out).unwrap();
+    let start: String = left.chars().take(40).collect();
+    assert!(left.starts_with("NOT A REPORT"), "{start:?}");
+}
+
+#[test]
+fn r26_the_two_copies_of_the_once_file_are_the_same_code() {
+    let code = |p: &str| {
+        let t = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(p)).unwrap();
+        let t = t[t.find("use std::fs").unwrap()..].to_string();
+        // only the core's copy can take the file away again
+        let end = t
+            .find("    /// Take the file away again")
+            .unwrap_or(t.len());
+        t[..end]
+            .trim_end_matches(|c: char| c == '}' || c.is_whitespace())
+            .to_string()
+    };
+    assert_eq!(
+        code("src/bin/shared/once_file.rs"),
+        code("../core/src/once_file.rs")
+    );
 }

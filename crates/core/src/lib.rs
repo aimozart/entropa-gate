@@ -15,6 +15,8 @@ pub mod env_text;
 pub mod key_read;
 pub mod keyfile_acl;
 pub mod merkle;
+#[doc(hidden)]
+pub mod once_file;
 pub mod pqc;
 pub mod signer;
 pub mod transparency_log;

@@ -203,10 +203,13 @@ impl Server {
             }
         };
         if e.body.to_string().len() > MAX_OUTPUT_BYTES {
-            let _ = self.record(&refused(format!(
+            let e = refused(format!(
                 "tool={name}|args_sha256={args_sha}|verdict=output_too_large"
-            )));
-            return CallOutcome::err("output_too_large", "the result would exceed 64 KiB");
+            ));
+            return match self.record(&e) {
+                Ok(()) => CallOutcome::err("output_too_large", "the result would exceed 64 KiB"),
+                Err(_) => failed(),
+            };
         }
         match self.record(&e) {
             Ok(()) => CallOutcome {

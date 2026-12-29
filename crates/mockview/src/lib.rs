@@ -394,10 +394,20 @@ pub fn generate(
     // one read of the ledger: everything written below is built from these bytes, and only after they verified
     let bytes = read_ledger(ledger_dir)?;
     let (out, report) = render(&bytes, pubkey_hex, cfg)?;
-    std::fs::create_dir_all(out_dir.join("data"))
-        .map_err(|_| io("cannot create the output directory"))?;
+    let data = out_dir.join("data");
+    // before anything is written: a link where the directory goes would put the pages somewhere else
+    if std::fs::symlink_metadata(&data).is_ok_and(|m| !m.is_dir()) {
+        return Err(io("data in the output directory is a link or a file"));
+    }
+    std::fs::create_dir_all(&data).map_err(|_| io("cannot create the output directory"))?;
     for (name, b) in &out {
-        std::fs::write(out_dir.join(name), b).map_err(|_| io("cannot write a file"))?;
+        // written beside the name and renamed over it: a link already there is replaced, never written through
+        let (dir, file) = match name.strip_prefix("data/") {
+            Some(file) => (data.as_path(), file),
+            None => (out_dir, name.as_str()),
+        };
+        entropa_ledger::durable::replace_durably(dir, file, b)
+            .map_err(|_| io("cannot write a file"))?;
     }
     Ok(report)
 }

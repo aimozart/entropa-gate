@@ -1,5 +1,9 @@
 name: no-process-files
 on: [push, pull_request]
+# a newer push to a pull request cancels the run it replaces; on main a started run always finishes (scripts/tests/ci-concurrency.sh)
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   guard:
     runs-on: ubuntu-latest

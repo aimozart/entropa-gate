@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# DOC-MODEL1: run every command of docs/public-drafts/MODEL-INTEGRATION.md for real (stand-in model, local, no network beyond 127.0.0.1) and check that each output block in the guide equals what the command printed.
+# DOC-MODEL1: run every command of docs/MODEL-INTEGRATION.md for real (stand-in model, local, no network beyond 127.0.0.1) and check that each output block in the guide equals what the command printed.
 # Usage: scripts/tests/doc-model1.sh BIN_DIR   (a directory holding entropa-guard and entropa-gate, e.g. target/debug after `cargo build -p entropa-try -p entropa-gate --bins`)
 # Exit 0 = every command behaved as written and every output block in the guide matches. The script starts the stand-in model on 127.0.0.1:18931 and stops it again by its process id.
 set -u
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${1:?usage: doc-model1.sh BIN_DIR}"
-GUIDE="$HERE/docs/public-drafts/MODEL-INTEGRATION.md"
+GUIDE="$HERE/docs/MODEL-INTEGRATION.md"
 W="$(mktemp -d "${TMPDIR:-/tmp}/doc-model1.XXXXXX")"
 EX="$HERE/examples/model-integration"
 export ENTROPA_GUARD="$BIN/entropa-guard" ENTROPA_GATE="$BIN/entropa-gate"

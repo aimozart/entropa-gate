@@ -218,6 +218,9 @@ fn parse_inner(bytes: &[u8]) -> Result<File, String> {
     if f.schema != "ls3d-sealed-v1" {
         return Err("unknown schema".into());
     }
+    if f.scenarios.is_empty() {
+        return Err("no scenarios".into());
+    }
     if f.scenarios.len() > MAX_SCENARIOS {
         return Err("too many scenarios".into());
     }

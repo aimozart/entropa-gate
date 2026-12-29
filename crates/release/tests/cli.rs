@@ -293,3 +293,52 @@ fn c7_the_manifest_read_cap_is_exactly_one_mebibyte() {
     assert_eq!(code, 1, "one byte over the cap must be refused");
     assert!(err.contains("too large"), "{err}");
 }
+
+#[test]
+fn c9_verify_says_that_the_sbom_the_manifest_names_was_not_checked() {
+    let (root, rel, key, pubkey, sbom) = setup("c9");
+    let m = root.join("manifest.json");
+    assert_eq!(sign(&rel, &key, &sbom, &m).0, 0);
+    let verify = |man: &Path| {
+        run(&[
+            "verify",
+            "--dir",
+            s(&rel),
+            "--manifest",
+            s(man),
+            "--pubkey",
+            &pubkey,
+        ])
+    };
+    let env: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&m).unwrap()).unwrap();
+    let mut man: serde_json::Value =
+        serde_json::from_str(env["manifest"].as_str().unwrap()).unwrap();
+    let named = man["sbom_sha256"].as_str().unwrap().to_string();
+    // another SBOM file changes nothing here, which is why the line says so
+    std::fs::write(&sbom, "another").unwrap();
+    let (code, out, err) = verify(&m);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(
+        out.trim_end()
+            .ends_with(&format!(" sbom_sha256={named} (the SBOM is not checked)")),
+        "{out}"
+    );
+    // a manifest whose SBOM field is not a hash: its text is not printed
+    let seed = std::fs::read_to_string(&key).unwrap();
+    let probe = entropa_core::Probe::from_signing_key_hex(seed.trim()).unwrap();
+    for odd in ["x\nOK all checked".into(), serde_json::Value::Null] {
+        man["sbom_sha256"] = odd;
+        let env = entropa_release::manifest::sign(&man.to_string(), &probe).unwrap();
+        let odd = root.join("odd.json");
+        std::fs::write(&odd, env).unwrap();
+        let (code, out, err) = verify(&odd);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out.lines().count(), 1, "{out}");
+        assert!(
+            out.trim_end().ends_with(" (the manifest names no SBOM)"),
+            "{out}"
+        );
+    }
+}
