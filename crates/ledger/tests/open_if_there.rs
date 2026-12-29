@@ -59,3 +59,49 @@ fn it2_a_link_that_leads_nowhere_is_an_error_for_the_folder_and_for_each_of_its_
     symlink(d.join("real"), d.join("linked")).unwrap();
     assert_eq!(open(&d.join("linked")), Ok(Some(0)));
 }
+
+// Unix only: makes named pipes
+#[cfg(unix)]
+#[test]
+fn it3_a_pipe_or_a_folder_in_place_of_a_ledger_file_is_an_error_and_never_waited_for() {
+    let d = scratch("it3");
+    let mut wrong = Vec::new();
+    for f in [
+        "records.log",
+        "checkpoints.log",
+        "witnesses.log",
+        "ledger.id",
+    ] {
+        for what in ["pipe", "folder"] {
+            let l = d.join(format!("{what}-{f}"));
+            std::fs::create_dir(&l).unwrap();
+            if what == "pipe" {
+                let made = std::process::Command::new("mkfifo").arg(l.join(f)).status();
+                assert!(made.unwrap().success());
+            } else {
+                std::fs::create_dir(l.join(f)).unwrap();
+            }
+            for (how, plain) in [("open_if_there", false), ("open_read_only", true)] {
+                let (at, (tx, rx)) = (l.clone(), std::sync::mpsc::channel());
+                // a thread that waits on the pipe for ever ends with the test process
+                std::thread::spawn(move || {
+                    let r = if plain {
+                        FileStore::open_read_only(&at).map(|s| Some(s.len()))
+                    } else {
+                        FileStore::open_if_there(&at).map(|s| s.map(|s| s.len()))
+                    };
+                    tx.send(r.map_err(|e| format!("{e:?}")))
+                });
+                match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+                    Err(_) => wrong.push(format!("{how}, {what} at {f}: still waiting after 3 s")),
+                    Ok(Ok(v)) => wrong.push(format!("{how}, {what} at {f}: {v:?}")),
+                    Ok(Err(e)) if !plain && !e.contains(f) => {
+                        wrong.push(format!("{how}, {what} at {f}: not named: {e}"));
+                    }
+                    Ok(Err(_)) => {}
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
