@@ -23,3 +23,6 @@
 2. Proposed: refuse a checkpoint line that is not in the exact form the writer makes. First show that every ledger we have, and every older writer version, still verifies. The anchor file stays tolerant (people copy it by hand), and that is documented.
 3. The result goes on the results page as a failed bar, next to T1.
 4. A fix needs a new set to be measured; L1 cannot be reused.
+
+## Addition, 3:55 AM: second opinion by Sulu (a throwaway ledger, not the sealed set)
+Sulu agrees: LOW, the values read are the same and the signature is over the values. Of 18 rewrites of checkpoints.log 6 were accepted: a space before the final newline, spaces after every colon and comma, a tab at the start of a line, reversed field order (so the reading above is now confirmed), a letter of the root as a JSON escape, CRLF line ends. 12 were refused, among them other number forms, upper case, repeated or unknown fields, blank lines and a missing final newline. Not tested: the anchor file, version 3 checkpoints, older writer versions.
