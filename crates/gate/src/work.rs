@@ -1152,10 +1152,26 @@ pub fn set_directory_file(dir: &Path, file: &Path) -> Res<()> {
 fn load_directory(dir: &Path) -> Option<Directory> {
     parse_directory(&String::from_utf8(read_trusted(dir, "approvals-directory.json")?).ok()?)
 }
+/// The whole directory or nothing: a field that is not known, repeated or of another kind, a key named twice, or a key id that
+/// is not the key's refuses it, so a revocation written wrongly is never read as an active key.
 fn parse_directory(text: &str) -> Option<Directory> {
-    let v: Value = serde_json::from_str(text).ok()?;
+    const FIELDS: [&str; 6] = [
+        "key_id",
+        "pubkey",
+        "role",
+        "may_approve",
+        "may_attest_for",
+        "revoked_at",
+    ];
+    let v = entropa_witness::strict_json::from_str(text).ok()?;
+    if v.as_object()?.keys().any(|k| k != "actors") {
+        return None;
+    }
     let mut d = Directory::new();
     for a in v["actors"].as_array()? {
+        if a.as_object()?.keys().any(|k| !FIELDS.contains(&k.as_str())) {
+            return None;
+        }
         let actor = Actor {
             pubkey_hex: a["pubkey"].as_str()?.to_string(),
             role: role_parse(a["role"].as_str()?)?,
@@ -1169,11 +1185,19 @@ fn parse_directory(text: &str) -> Option<Directory> {
                 .iter()
                 .map(|c| c.as_str().map(String::from))
                 .collect::<Option<Vec<_>>>()?,
-            revoked_at: a["revoked_at"]
-                .as_u64()
-                .and_then(|n| usize::try_from(n).ok()),
+            revoked_at: match &a["revoked_at"] {
+                Value::Null => None,
+                n => Some(usize::try_from(n.as_u64()?).ok()?),
+            },
         };
-        d.actors.insert(a["key_id"].as_str()?.to_string(), actor);
+        let id = a["key_id"].as_str()?;
+        // a human without a key has an id made from a name, which is not in the file
+        if !actor.pubkey_hex.is_empty() && entropa_approvals::key_id(&actor.pubkey_hex) != id {
+            return None;
+        }
+        if d.actors.insert(id.to_string(), actor).is_some() {
+            return None;
+        }
     }
     Some(d)
 }
