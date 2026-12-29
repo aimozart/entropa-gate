@@ -31,11 +31,9 @@ use checkpoint::checkpoint_digest;
 /// exists unpaired at that level — a binary-counter-style incremental structure (RFC
 /// 6962 calls this the tree's "frontier"). This is what makes `root()`/`checkpoint()`
 /// amortized O(1) per append (worst case O(log n), bounded by tree height, never by
-/// total log size) instead of rehashing all history on every call. Real production
-/// incident this fixes, 2026-08-25: at the live chain's actual scale (~193,000+
-/// records), the naive full-rebuild approach cost 36ms *per checkpoint call* and grew
-/// without bound — exactly the class of problem event-driven checkpointing (running on
-/// every `/api/tx`) cannot tolerate.
+/// total log size) instead of rehashing all history on every call. Benchmark note: at
+/// about two hundred thousand records, rebuilding the whole tree cost 36ms *per
+/// checkpoint call* and grew with the log, too slow for a checkpoint on every append.
 #[derive(Debug, Default, Clone)]
 pub struct TransparencyLog {
     records: Vec<Vec<u8>>,
@@ -287,14 +285,10 @@ mod tests {
         Probe::spawn()
     }
 
-    /// Real-scale benchmark, per the sequencing decision to benchmark before deciding
-    /// to go live: checkpointing on every append (the event-driven design this whole
-    /// migration requires — see a stage record (not published)'s "Checkpointing
-    /// must be event-driven" section) at the live chain's actual current scale
-    /// (~193,000+ records and growing). `#[ignore]`d — real hashing work, too slow for
-    /// every `cargo test --workspace` run, same posture as `chain.rs`'s own real-scale
-    /// forecast test. Run explicitly with `cargo test -- --ignored --nocapture` before
-    /// trusting this design's per-request cost at production scale.
+    /// Benchmark of a checkpoint on every append at about two hundred thousand records.
+    /// `#[ignore]`d: real hashing work, too slow for every `cargo test --workspace` run.
+    /// Run it with `cargo test -- --ignored --nocapture` before relying on the per-request
+    /// cost of this design at that size.
     #[test]
     #[ignore]
     fn checkpoint_cost_at_real_production_scale() {
