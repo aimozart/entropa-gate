@@ -167,3 +167,27 @@ fn ls2_an_svg_logo_holds_only_what_is_on_the_allow_list() {
         .collect();
     assert!(accepted.is_empty(), "accepted: {accepted:#?}");
 }
+
+// Linux only: the kernel's symbol list says it is 0 bytes long and gives megabytes
+#[cfg(target_os = "linux")]
+#[test]
+fn ls3_a_logo_that_gives_more_than_its_size_says_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("node");
+    keys::init(&d).unwrap();
+    node::record(&d, REQ).unwrap();
+    let source = "/proc/kallsyms";
+    assert_eq!(std::fs::metadata(source).unwrap().len(), 0);
+    assert!(std::fs::read(source).unwrap().len() > 200 * 1024);
+    let logo = t.path().join("logo.png");
+    std::os::unix::fs::symlink(source, &logo).unwrap();
+    let cfg = Config::parse(&format!(
+        "org_name = \"X\"\nlogo_file = '{}'\n",
+        logo.display()
+    ))
+    .unwrap();
+    let out = t.path().join("site");
+    let made = generate(&d, &cfg, &out).is_ok();
+    let copied = std::fs::metadata(out.join("logo.png")).map_or(0, |m| m.len());
+    assert_eq!((made, copied), (false, 0), "(site made, bytes copied)");
+}

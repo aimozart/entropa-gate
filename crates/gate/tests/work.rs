@@ -1853,3 +1853,86 @@ fn t51_a_work_export_refuses_a_pipe_or_a_folder_where_a_file_goes_before_it_writ
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t52_an_outbox_entry_with_a_key_given_twice_is_set_aside_and_never_recorded() {
+    let mut wrong = Vec::new();
+    let id = format!("{:032x}", 2);
+    let work = |more: &str| {
+        format!(
+            r#""work":{{"event":"finding","subject":"bob","token_id":"{id}","id":"f-1","severity":"low","counts":[]{more}}}"#
+        )
+    };
+    let entry = |head: &str, work: &str| format!(r#"{{"handle":"builder-agent",{head},{work}}}"#);
+    let ts = format!(r#""ts":{NOW}"#);
+    let cases = [
+        ("control", entry(&ts, &work("")), Ok(1)),
+        ("id", entry(&ts, &work(r#","id":"f-2""#)), Ok(0)),
+        (
+            "severity",
+            entry(&ts, &work(r#","severity":"high""#)),
+            Ok(0),
+        ),
+        ("ts", entry(&format!("{ts},{ts}"), &work("")), Ok(0)),
+        (
+            "work",
+            entry(&ts, &format!("{},{}", work(""), work(""))),
+            Ok(0),
+        ),
+    ];
+    for (what, text, want) in cases {
+        let n = node();
+        let out = n.dir.join("outbox");
+        std::fs::create_dir(&out).unwrap();
+        // Unix only: the outbox must be the owner's alone
+        std::fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        std::fs::create_dir(out.join("done")).unwrap();
+        std::fs::set_permissions(
+            out.join("done"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        std::fs::write(out.join("00000001.json"), &text).unwrap();
+        let taken = replay_outbox(&n.dir, NOW);
+        let kept = std::fs::read_to_string(out.join("stuck/00000001.json")).ok();
+        let set_aside = kept.as_deref() == Some(text.as_str());
+        if taken != want || set_aside != (want == Ok(0)) {
+            wrong.push(format!("{what}: {taken:?}, set aside {set_aside}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t53_a_pipe_in_place_of_the_node_public_key_is_an_error_and_never_waited_for() {
+    let n = node();
+    let a = appr_dir(&n, None, true);
+    record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+    ask(&n, &a, ActionClass::Publish, NOW);
+    let at = n.dir.join("node.pub");
+    std::fs::remove_file(&at).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&at).status();
+    assert!(made.unwrap().success());
+    let calls: [(&str, fn(&Path) -> bool); 3] = [
+        ("work verify", |d| verify_work(d).is_err()),
+        ("work read", |d| read_work(d).is_err()),
+        ("approvals read", |d| read_approvals(d).is_err()),
+    ];
+    let mut wrong = Vec::new();
+    for (what, refused) in calls {
+        let (dir, (tx, rx)) = (n.dir.clone(), std::sync::mpsc::channel());
+        // a thread that waits on the pipe for ever ends with the test process
+        std::thread::spawn(move || tx.send(refused(&dir)));
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(true) => {}
+            Ok(false) => wrong.push(format!("{what}: accepted")),
+            Err(_) => wrong.push(format!("{what}: still waiting after 5 s")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
