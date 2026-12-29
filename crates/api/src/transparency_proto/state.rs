@@ -504,7 +504,7 @@ impl ProtoState {
         };
         // in memory only, the copy is the store
         if matches!(*self.store, RecordStore::Memory(_)) {
-            return Ok(held().is_none_or(|stored| stored == payload));
+            return Ok(held().is_some_and(|stored| stored == payload));
         }
         let Some(Some((stored, _))) =
             transparency_persistence::load_record_at(&self.epoch, partner, index).await
@@ -697,6 +697,22 @@ mod tests {
         let receipt = entry.log.receipt(index, &checkpoint).unwrap();
         drop(partners);
         assert!(verify_receipt(&receipt, &state.signer_pubkey_hex()));
+    }
+
+    #[tokio::test]
+    async fn in_memory_a_record_that_is_not_held_is_not_the_stored_one() {
+        let state = ProtoState::new();
+        let none = state.stored_is("acme", 0, b"one").await;
+        assert!(matches!(none, Ok(false)), "no tree at all");
+        state.ingest("acme", b"one").await.unwrap();
+        for (index, payload, want) in [
+            (0, &b"one"[..], true),
+            (0, b"two", false),
+            (1, b"one", false),
+        ] {
+            let got = state.stored_is("acme", index, payload).await;
+            assert!(matches!(got, Ok(same) if same == want), "index {index}");
+        }
     }
 
     #[tokio::test]

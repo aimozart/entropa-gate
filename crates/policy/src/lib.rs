@@ -2,8 +2,9 @@
 //!
 //! A Cedar policy gate combined with the approvals gate, specified in
 //! `docs/ARCHITECTURE-CEDAR.md`: the approvals result is placed in the Cedar context, Cedar decides,
-//! and a code guard keeps hard-rule classes owner-only whatever the policy text says. Any Cedar
-//! evaluation error fails closed. Decisions can be written to the log as signed, data-minimal
+//! and a code guard refuses a guarded class without an approval, and a hard-rule class whose
+//! approval is only attested, whatever the policy text says. That the one who acts is a human is
+//! policy text (`hard-rule-actions-need-a-human`), not code. Any Cedar evaluation error fails closed. Decisions can be written to the log as signed, data-minimal
 //! records.
 
 use entropa_approvals::{ActionClass, BlockReason};

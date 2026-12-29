@@ -102,7 +102,6 @@ s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.
 print("entropa-try-http listening 127.0.0.1:%d trusted_hops=1" % s.getsockname()[1], flush=True)
 if MODE == "noisy": print("hello this is not a stats line", flush=True)
 if MODE == "stderr": print("oops", file=sys.stderr, flush=True)
-served = [0]
 def handle(c):
     c.settimeout(3)
     buf = b""
@@ -122,11 +121,10 @@ def handle(c):
         if MODE == "hang": time.sleep(30); return
         if MODE == "leak": print(rest.decode("latin1"), flush=True)
         c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Fake: 1\r\nConnection: close\r\n\r\n{}")
+        if MODE == "die": os._exit(0) # before the close: a client that saw the end must not find this server still answering
     except Exception: pass
     finally:
         c.close()
-    served[0] += 1
-    if MODE == "die" and served[0] >= 1: os._exit(0)
 while True:
     c, _ = s.accept()
     threading.Thread(target=handle, args=(c,), daemon=True).start()
