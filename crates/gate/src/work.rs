@@ -1160,7 +1160,7 @@ pub fn set_directory(dir: &Path, directory: &Directory) -> Res<()> {
 }
 /// Set the approvals directory from a file in the format [`set_directory`] writes; the file is read and checked first.
 pub fn set_directory_file(dir: &Path, file: &Path) -> Res<()> {
-    let text = crate::in_file::text(file, "the directory file").map_err(GateError::Io)?;
+    let text = crate::input::text(file, "the directory file").map_err(GateError::Io)?;
     let d = parse_directory(&text)
         .ok_or_else(|| GateError::Invalid("the directory file is not valid".into()))?;
     set_directory(dir, &d)

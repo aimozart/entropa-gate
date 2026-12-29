@@ -2,7 +2,7 @@
 //! `status --dir D [--config C]`, and `work ...` (work records and approvals, see [`crate::work`]).
 use crate::config::Config;
 use crate::opts::{self, Spec};
-use crate::{in_file, keys, node, GateError};
+use crate::{input, keys, node, GateError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -87,7 +87,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         "status" => node::status(&dir).and_then(|s| {
             let org = match flag(args, "--config") {
                 Some(p) => {
-                    let t = in_file::text(Path::new(&p), "the config").map_err(GateError::Io)?;
+                    let t = input::text(Path::new(&p), "the config").map_err(GateError::Io)?;
                     format!("org: {}\n", Config::parse(&t)?.org_name)
                 }
                 None => String::new(),
@@ -152,7 +152,7 @@ fn explorer_cmd(args: &[String], dir: &std::path::Path) -> Result<String, GateEr
         .ok_or_else(|| GateError::Invalid("explorer needs --config FILE".into()))?;
     let out =
         flag(args, "--out").ok_or_else(|| GateError::Invalid("explorer needs --out DIR".into()))?;
-    let text = in_file::text(Path::new(&cfg_path), "the config").map_err(GateError::Io)?;
+    let text = input::text(Path::new(&cfg_path), "the config").map_err(GateError::Io)?;
     let cfg = Config::parse(&text)?;
     let g = crate::explorer::generate(dir, &cfg, std::path::Path::new(&out))?;
     Ok(format!(
@@ -191,7 +191,7 @@ fn licence_cmd(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         return 2;
     };
     let (key, source) = match flag(args, "--pubkey-file") {
-        Some(p) => match in_file::text(Path::new(&p), "the public key file") {
+        Some(p) => match input::text(Path::new(&p), "the public key file") {
             Ok(t) => (
                 Some(t.trim().to_string()),
                 "file (not the key built into this binary)",
@@ -210,7 +210,7 @@ fn licence_cmd(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         );
         return 1;
     };
-    let bytes = match in_file::bytes(Path::new(&file), "the licence file") {
+    let bytes = match input::bytes(Path::new(&file), "the licence file") {
         Ok(b) => b,
         Err(e) => {
             let _ = writeln!(err, "licence: {e}");
@@ -346,7 +346,7 @@ fn work_cmd(
                     }
                 }
             }
-            in_file::text(Path::new(&issuer), "the issuer key")
+            input::text(Path::new(&issuer), "the issuer key")
                 .map_err(GateError::Io)
                 .and_then(|k| {
                     if o.flag("--replace") {
@@ -361,7 +361,7 @@ fn work_cmd(
             let Some(f) = need("--file") else {
                 return usage(err);
             };
-            in_file::bytes(Path::new(&f), "the revocation list")
+            input::bytes(Path::new(&f), "the revocation list")
                 .map_err(GateError::Io)
                 .and_then(|b| work::set_revocations(&dir, &b))
                 .map(|()| "stored".to_string())
@@ -376,7 +376,7 @@ fn work_cmd(
             let Some(tok) = need("--token") else {
                 return usage(err);
             };
-            let token = match in_file::bytes(Path::new(&tok), "the token file") {
+            let token = match input::bytes(Path::new(&tok), "the token file") {
                 Ok(b) => b,
                 Err(e) => {
                     let _ = writeln!(err, "{e}");
