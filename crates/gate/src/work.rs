@@ -127,6 +127,8 @@ fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
     std::fs::rename(&tmp, &target).map_err(|_| fail())?;
     // the new name is made durable before the write is acknowledged; if it cannot be, the file in force goes back to what it was
     if entropa_ledger::durable::sync_dir(dir).is_err() {
+        #[cfg(test)]
+        rollback_hook::run();
         match prev {
             Some(p) => {
                 let _ = std::fs::rename(p, &target);
@@ -776,6 +778,38 @@ mod durable_tests {
     }
 
     #[test]
+    fn gd3b_when_the_old_file_cannot_be_put_back_the_refusal_names_the_file_that_may_be_in_force() {
+        let refusal = |r: Res<()>| match r {
+            Err(GateError::Io(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        let t = tempfile::tempdir().unwrap();
+        // put back: the plain refusal, as before
+        replace_file(t.path(), "f.json", b"one").unwrap();
+        seam::fail_next();
+        let plain = refusal(replace_file(t.path(), "f.json", b"two"));
+        assert_eq!(plain, "cannot write a file");
+        // the kept copy is gone when it is needed
+        let kept = t.path().join("f.json.prev-1");
+        super::rollback_hook::set(move || {
+            std::fs::rename(&kept, kept.with_extension("x")).unwrap()
+        });
+        seam::fail_next();
+        let m = refusal(replace_file(t.path(), "f.json", b"two"));
+        assert_eq!(std::fs::read(t.path().join("f.json")).unwrap(), b"two");
+        assert!(m.contains("f.json") && m.contains("may be in force"), "{m}");
+        // nothing was there before, and the new file cannot be taken out again
+        let (new, away) = (t.path().join("g.json"), t.path().join("away"));
+        super::rollback_hook::set(move || {
+            std::fs::rename(&new, &away).unwrap();
+            std::fs::create_dir(&new).unwrap();
+        });
+        seam::fail_next();
+        let m = refusal(replace_file(t.path(), "g.json", b"new"));
+        assert!(m.contains("g.json") && m.contains("may be in force"), "{m}");
+    }
+
+    #[test]
     fn gd4_a_failed_directory_sync_refuses_the_entry_and_queues_nothing() {
         let t = tempfile::tempdir().unwrap();
         queue(t.path(), &serde_json::json!({"x": 1})).unwrap();
@@ -790,6 +824,24 @@ mod durable_tests {
             before,
             "an unacknowledged entry was left queued"
         );
+    }
+}
+
+/// Tests only: something done once between a failed directory sync and the roll-back of a replaced file.
+#[cfg(test)]
+mod rollback_hook {
+    use std::cell::RefCell;
+    type Hook = Box<dyn FnOnce()>;
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+    pub fn set(f: impl FnOnce() + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+    pub fn run() {
+        if let Some(f) = HOOK.with(|h| h.borrow_mut().take()) {
+            f();
+        }
     }
 }
 
