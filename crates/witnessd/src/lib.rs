@@ -633,6 +633,15 @@ mod state_text_props {
         }
 
         #[test]
+        fn wtp4_a_state_cut_anywhere_is_refused((st, t) in state()) {
+            let whole = state_text(&st, t);
+            for k in 0..whole.len() {
+                let got = parse_state(&whole[..k]);
+                prop_assert!(got.is_err(), "{:?} reads as {:?}", &whole[..k], got);
+            }
+        }
+
+        #[test]
         fn wtp3_the_only_text_read_is_the_writers_own(text in near_state()) {
             if let Ok((st, t)) = parse_state(&text) {
                 // the writer's text, with or without its final newline

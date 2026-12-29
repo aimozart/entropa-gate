@@ -180,3 +180,48 @@ fn rn5_a_list_the_configured_issuer_did_not_sign_is_refused_and_changes_nothing(
     );
     assert!(bob_refused(&n));
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn6_a_cut_newest_time_never_lets_an_older_list_back_in_and_the_refusal_says_what_to_do() {
+    let n = node();
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    assert!(bob_refused(&n));
+    let file = n.dir.join("work-revocations.newest");
+    let whole = std::fs::read(&file).unwrap();
+    let mut wrong = Vec::new();
+    let odd: Vec<Vec<u8>> = (1..whole.len())
+        .map(|k| whole[..k].to_vec())
+        .chain([
+            [&whole[..whole.len() - 1], b"\r\n"].concat(),
+            [&whole[..], b"\n"].concat(),
+        ])
+        .collect();
+    for text in odd {
+        std::fs::write(&file, &text).unwrap();
+        // the list from before bob was revoked: genuine, and older
+        match set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 5)) {
+            Ok(()) => wrong.push(format!(
+                "taken with {:?}",
+                String::from_utf8_lossy(&text[17.min(text.len())..])
+            )),
+            Err(e) => {
+                let e = format!("{e:?}");
+                if !(e.contains("work-revocations.newest") && e.contains("list in force")) {
+                    wrong.push(e);
+                }
+            }
+        }
+        assert!(bob_refused(&n) || !wrong.is_empty());
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(6)]
+    );
+    // put right again, the node goes on
+    std::fs::write(&file, &whole).unwrap();
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 11)).unwrap();
+}
