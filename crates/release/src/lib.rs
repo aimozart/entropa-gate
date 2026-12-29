@@ -216,6 +216,8 @@ pub mod manifest {
         pub artifacts: usize,
         /// The signer's short key id.
         pub key_id: String,
+        /// The sha256 of the SBOM as the manifest names it, when it names one. The SBOM itself is NOT checked.
+        pub sbom_sha256: Option<String>,
     }
 
     fn sha256_hex(b: &[u8]) -> String {
@@ -458,6 +460,12 @@ pub mod manifest {
                 version: version.to_string(),
                 artifacts: listed.len(),
                 key_id: kid,
+                sbom_sha256: m["sbom_sha256"]
+                    .as_str()
+                    .filter(|h| {
+                        h.len() == 64 && h.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+                    .map(String::from),
             },
             listed,
         })
@@ -757,8 +765,12 @@ pub mod cli {
                     let signed = manifest::open(&env, &pk).map_err(|e| e.to_string())?;
                     check_files(Path::new(&d), Path::new(&m), &signed)?;
                     let v = signed.into_verified();
+                    let sbom = match v.sbom_sha256 {
+                        Some(h) => format!("sbom_sha256={h} (the SBOM is not checked)"),
+                        None => "(the manifest names no SBOM)".to_string(),
+                    };
                     Ok(format!(
-                        "OK {} {} artifacts={} key_id={}",
+                        "OK {} {} artifacts={} key_id={} {sbom}",
                         v.product, v.version, v.artifacts, v.key_id
                     ))
                 })(),
