@@ -54,7 +54,8 @@ fn load_state(p: &Path) -> Res<BTreeMap<String, Kept>> {
         .ok_or_else(|| STATE_UNREADABLE.to_string())
 }
 
-fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
+/// The text of the state file.
+fn state_text(s: &BTreeMap<String, Kept>) -> String {
     let v: Value = s
         .iter()
         .map(|(k, (pk, n, root))| match root {
@@ -63,11 +64,15 @@ fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
         })
         .collect::<serde_json::Map<_, _>>()
         .into();
+    v.to_string()
+}
+
+fn save_state(p: &Path, s: &BTreeMap<String, Kept>) -> Res<()> {
     // replaced whole (temporary name, synced, renamed, directory synced): a crash never leaves a cut state
     let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
         return Err("cannot save the witness state".to_string());
     };
-    entropa_ledger::durable::replace_durably(dir, name, v.to_string().as_bytes())
+    entropa_ledger::durable::replace_durably(dir, name, state_text(s).as_bytes())
         .map_err(|_| "cannot save the witness state".to_string())
 }
 
@@ -253,7 +258,7 @@ fn request_body(
 /// is refused. One result per reply.
 pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
     let state_path = ledger.join("witness-state.json");
-    let stmts_path = ledger.join("witness-statements.jsonl");
+    let stmts_path = ledger.join(STATEMENTS_FILE);
     let mut state = match load_state(&state_path) {
         Ok(s) => s,
         Err(e) => return replies.iter().map(|_| Err(e.clone())).collect(),
@@ -315,27 +320,90 @@ fn cut_off(p: &Path) -> std::io::Result<bool> {
     Ok(last != *b"\n")
 }
 
-/// The kept statements of the ledger in `dir/sub`, newest last, each with the witness key that signed it.
-pub fn kept_statements(dir: &Path, sub: &str) -> Vec<Value> {
-    let p = dir.join(sub).join("witness-statements.jsonl");
-    let text = std::fs::read_to_string(p).unwrap_or_default();
-    let mut v: Vec<Value> = text
-        .lines()
-        .filter_map(|l| {
-            let st: Value = serde_json::from_str(l).ok()?;
-            Some(json!({"witness_pubkey": st["witness_pubkey"], "size": st["size"], "root": st["root"], "witness_time": st["witness_time"], "previous_size": st["previous_size"], "statement": l}))
-        })
-        .collect();
-    let n = v.len();
-    if n > 200 {
-        v.drain(..n - 200);
-    }
-    v
+/// Where a ledger keeps the witness statements, one line each.
+pub(crate) const STATEMENTS_FILE: &str = "witness-statements.jsonl";
+
+/// The most statements an export shows.
+const MAX_SHOWN: usize = 200;
+
+/// What a ledger's statements file holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Statements {
+    /// The newest statements (at most 200), newest last, each with the witness key that signed it.
+    pub shown: Vec<Value>,
+    /// How many older ones are left out.
+    pub older: usize,
+    /// Lines that are not statements.
+    pub skipped: usize,
+    /// The last line has no line end and is not a statement: what a crash or a full disk leaves.
+    pub last_line_cut: bool,
 }
 
-/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
-#[cfg(fuzzing)]
+/// The kept statements of the ledger in `dir/sub`. A missing file is none; a file that cannot be read or is not text is refused, so
+/// that damage is never taken for a ledger without witnesses.
+pub fn read_statements(dir: &Path, sub: &str) -> Res<Statements> {
+    let text = match std::fs::read_to_string(dir.join(sub).join(STATEMENTS_FILE)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Statements::default()),
+        Err(_) => {
+            return Err(format!(
+                "the kept witness statements ({STATEMENTS_FILE}) cannot be read"
+            ))
+        }
+    };
+    let mut r = Statements::default();
+    for line in text.split_inclusive('\n') {
+        let l = line.trim_end_matches(['\n', '\r']);
+        match shown(l) {
+            Some(v) => r.shown.push(v),
+            None if line.ends_with('\n') => r.skipped += 1,
+            None => r.last_line_cut = true,
+        }
+    }
+    r.older = r.shown.len().saturating_sub(MAX_SHOWN);
+    r.shown.drain(..r.older);
+    Ok(r)
+}
+
+/// One line as an export shows it; none when it does not name its witness, size and root.
+fn shown(l: &str) -> Option<Value> {
+    let st: Value = serde_json::from_str(l).ok()?;
+    let (key, size, root) = (&st["witness_pubkey"], &st["size"], &st["root"]);
+    if !key.is_string() || !size.is_u64() || !root.is_string() {
+        return None;
+    }
+    Some(
+        json!({"witness_pubkey": key, "size": size, "root": root, "witness_time": st["witness_time"], "previous_size": st["previous_size"], "statement": l}),
+    )
+}
+
+/// For the fuzz target and the test over its seeds: no other build has it. Whether the state in `p` is accepted; then it is written
+/// back as the node writes it and must read as the same again.
+#[cfg(any(test, fuzzing))]
 #[doc(hidden)]
-pub fn fuzz_load_state(p: &Path) {
-    let _ = load_state(p);
+#[allow(clippy::expect_used)]
+pub fn fuzz_load_state(p: &Path) -> bool {
+    let Ok(state) = load_state(p) else {
+        return false;
+    };
+    std::fs::write(p, state_text(&state)).expect("written");
+    assert_eq!(load_state(p), Ok(state));
+    true
+}
+
+#[cfg(test)]
+mod fuzz_seeds {
+    #[test]
+    fn every_seed_is_accepted() {
+        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/seeds/witness_state");
+        let p = std::env::temp_dir().join(format!("witness-state-seeds-{}", std::process::id()));
+        let mut n = 0;
+        for e in std::fs::read_dir(seeds).unwrap() {
+            let seed = e.unwrap().path();
+            std::fs::copy(&seed, &p).unwrap();
+            assert!(super::fuzz_load_state(&p), "{}", seed.display());
+            n += 1;
+        }
+        assert!(n >= 2, "only {n} seeds");
+    }
 }

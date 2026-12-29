@@ -256,6 +256,99 @@ mod linux {
         drop(s);
         assert!(!alive(pid));
     }
+
+    /// Whether a process still runs (a stopped helper may stay a zombie until init collects it: that is not running).
+    fn running(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            s.rsplit(')')
+                .next()
+                .is_some_and(|r| !r.trim_start().starts_with(['Z', 'X']))
+        })
+    }
+    /// Ask for a helper with `cmd`; the outcome and the helper's process id.
+    fn with_helper(s: &Supervisor, cmd: &str, budget_ms: u32) -> (DetectorOutcome, Duration, u32) {
+        let f = std::env::temp_dir().join(format!("detector-{cmd}-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let (o, took) = timed(s, &format!("{cmd}:{}", f.display()), budget_ms);
+        let pid = std::fs::read_to_string(&f).unwrap().parse().unwrap();
+        (o, took, pid)
+    }
+    /// True once the process has stopped; gives up after a second.
+    fn stops(pid: u32) -> bool {
+        (0..100).any(|_| {
+            let gone = !running(pid);
+            if !gone {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            gone
+        })
+    }
+    /// The helper that a failed check would leave behind is stopped before the test ends.
+    fn assert_stopped(pid: u32, when: &str) {
+        let ok = stops(pid);
+        if !ok {
+            let _ = std::process::Command::new("kill")
+                .arg(pid.to_string())
+                .status();
+        }
+        assert!(ok, "the child's helper process still runs {when}");
+    }
+
+    #[test]
+    fn r13_a_helper_the_child_started_is_stopped_with_it_on_a_timeout() {
+        let s = sup();
+        let (o, _, helper) = with_helper(&s, "helper", 500);
+        assert!(matches!(o, DetectorOutcome::Timeout { .. }), "{o:?}");
+        assert_stopped(helper, "after a timeout");
+        assert_eq!(scored(&timed(&s, "answer:5", 2000).0), Some(5));
+    }
+
+    #[test]
+    fn r14_a_helper_the_child_started_is_stopped_when_the_supervisor_is_dropped() {
+        let s = sup();
+        let (o, _, helper) = with_helper(&s, "helper-answer", 2000);
+        assert_eq!(scored(&o), Some(5), "{o:?}");
+        assert!(running(helper), "the helper lives as long as its worker");
+        drop(s);
+        assert_stopped(helper, "after the drop");
+    }
+
+    #[test]
+    fn r15_a_child_that_exits_while_a_helper_holds_its_pipes_is_a_crash_at_once() {
+        let s = sup();
+        let (o, took, helper) = with_helper(&s, "helper-exit", 3000);
+        assert_stopped(helper, "after its parent exited");
+        assert_eq!(o, DetectorOutcome::Error("crash"));
+        assert!(took < Duration::from_millis(1500), "{took:?}");
+    }
+
+    #[test]
+    fn r16_a_second_reply_sent_with_the_first_is_never_taken_for_the_next_answer() {
+        let s = sup();
+        for i in 0..50 {
+            assert_eq!(scored(&timed(&s, "twice", 2000).0), Some(5), "call {i}");
+            assert_eq!(
+                timed(&s, "answer:7", 2000).0,
+                DetectorOutcome::Error("bad_frame"),
+                "call {i}"
+            );
+        }
+        assert_eq!(scored(&timed(&s, "answer:7", 2000).0), Some(7));
+    }
+
+    #[test]
+    fn r17_a_single_byte_that_waits_before_a_request_is_bad_frame_and_replaces_the_worker() {
+        let s = sup();
+        assert_eq!(scored(&timed(&s, "stray", 2000).0), Some(5));
+        let pid = s.worker_pid().unwrap();
+        // the child would never answer this one: only the waiting byte can give the reason, before the request is sent
+        assert_eq!(
+            timed(&s, "hang", 500).0,
+            DetectorOutcome::Error("bad_frame")
+        );
+        assert!(!alive(pid));
+        assert_eq!(scored(&timed(&s, "answer:7", 2000).0), Some(7));
+    }
 }
 
 /// Other platforms: no memory cap can be enforced here yet, so the supervisor refuses to start (fail closed).

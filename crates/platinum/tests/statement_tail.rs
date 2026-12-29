@@ -1,6 +1,6 @@
 //! A statements file cut in the middle of a line (a crash or a full disk) does not swallow the next statement kept.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use entropa_platinum::{kept_statements, write_back, WitnessReply};
+use entropa_platinum::{read_statements, write_back, WitnessReply};
 use std::path::PathBuf;
 
 #[test]
@@ -21,7 +21,7 @@ fn st1_a_statement_kept_after_a_cut_line_is_still_read() {
         statement: statement.into(),
     };
     assert_eq!(write_back(&ledger, &[reply]), [Ok(())]);
-    let kept = kept_statements(&dir, "ledger");
+    let kept = read_statements(&dir, "ledger").unwrap().shown;
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0]["statement"], statement);
 }

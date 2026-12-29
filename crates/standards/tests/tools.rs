@@ -339,6 +339,27 @@ fn t7_if_the_record_cannot_be_written_no_answer_is_returned() {
 }
 
 #[test]
+fn t7b_an_answer_that_is_too_large_and_cannot_be_recorded_says_the_record_failed() {
+    let log = Log::default();
+    // enough corpus versions for their list to pass 64 KiB
+    let r = || {
+        let mut r = Retriever::from_clauses("v0", &"a".repeat(64), vec![]);
+        for i in 0..900 {
+            r.add_clauses(&format!("v{i}"), &"a".repeat(64), vec![]);
+        }
+        r
+    };
+    let mut s = Server::new(r(), Box::new(log.clone()), "t1");
+    let out = s.call("list_versions", &json!({}));
+    assert_eq!(out.body["error"], "output_too_large");
+    assert_eq!(log.0.lock().unwrap().len(), 1);
+    let mut s = Server::new(r(), Box::new(Broken), "t1");
+    let out = s.call("list_versions", &json!({}));
+    assert!(out.is_error);
+    assert_eq!(out.body["error"], "record_failed", "{}", out.body);
+}
+
+#[test]
 fn t8_run_ids_are_unique_valid_and_bounded() {
     let (mut s, log) = server();
     for i in 0..300 {
