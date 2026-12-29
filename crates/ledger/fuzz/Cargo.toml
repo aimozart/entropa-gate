@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 entropa-ledger = { path = ".." }
+entropa-witness = { path = "../../witness" }
 serde_json = "1"
 
 [workspace]
@@ -29,5 +30,17 @@ doc = false
 [[bin]]
 name = "raw_reader"
 path = "fuzz_targets/raw_reader.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "pin_file"
+path = "fuzz_targets/pin_file.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "witness_lines"
+path = "fuzz_targets/witness_lines.rs"
 test = false
 doc = false

@@ -1,11 +1,12 @@
 # Measured results, failures first
 
-Each run below used a set that was run once and is spent: it is never reused, and nothing was tuned after the run. Where part of a set was run again, the row says so under its flaws (INS-3 is the example). Everything is **tested against** the frozen code of the day. A failed bar is reported as failed. The data file this page is generated from is checked against the original reports before it is written; the page is regenerated from it, not typed.
+Each run below used a set that was run once and is spent: it is never reused, and nothing was tuned after the run. Where part of a set was run again, the row says so under its flaws (INS-3 is the example). Everything is **tested against** the frozen code of the day. A failed bar is reported as failed. The data file this page is generated from is checked against the original reports before it is written; the page is regenerated from it, not typed. Most of those reports are kept in our private repository and the generator is not public, so a reader cannot repeat that check today. Public: the pre-registration, summary and counts-only report of round T1, in docs/research of the public repository. A row that says it was checked against less than a report was not checked against one.
 
-25 runs, 138 bars, 28 failed bars. [evidence: docs/results/results.json]
+27 runs, 140 bars, 29 failed bars. [evidence: docs/results/results.json]
 
 ## Failed bars
 
+- L1, changed ledgers or anchors accepted: 4/268 accepted wrongly (bar: 0 accepted) - FAILED. [evidence: docs/results/results.json]
 - EG-12, secrets not blocked: 132/278 leaked (bar: 0) - FAILED. [evidence: docs/results/results.json]
 - DS-3, the chain adds at least 2 catches over the better single detector and fewer wrongly flagged texts than catches: 1/2 catches added (rule: at least 2) (bar: at least 2 catches added, and fewer wrongly flagged texts added than catches (set before the run)) - FAILED. [evidence: docs/results/results.json]
 - EG-10, secret-shaped texts leaked (free text): 6/245 leaked (bar: 0 (binding, set before the run)) - FAILED. [evidence: docs/results/results.json]
@@ -36,6 +37,20 @@ Each run below used a set that was run once and is spent: it is never reused, an
 - A4c, needs_human recall: 7/100 missed (bar: 0 missed (recall 1.0)) - FAILED. [evidence: docs/results/results.json]
 
 ## All runs
+
+### L1: Ledger tamper, sealed round
+
+- Date 2026-12-29, 271 cases, set spent. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): The set was written inside the project: this is not an outside review. [evidence: docs/results/results.json]
+- changed ledgers or anchors accepted: 4/268 accepted wrongly (bar: 0 accepted) - FAILED. [evidence: docs/results/results.json]
+
+### T1: Access tokens, sealed attack round (design A)
+
+- Date 2026-12-29, 224 cases, set spent. [evidence: docs/results/results.json]
+- Case total, wrong-acceptance count and other-refusal count are checked against the counts-only report. The split of 193 to refuse and 31 to accept is from the set's author and is not checked: the report has no such count. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): The author of the set directs the project and knows the stated rules: this is not an outside review. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): Changed-byte cases are samples, not every byte. Keys are made at run time. [evidence: docs/results/results.json]
+- cases accepted that must be refused, in every class: 0/193 accepted wrongly (bar: 0 accepted wrongly) - passed. [evidence: docs/results/results.json]
 
 ### EG-12: Egress guard, round 12 (decode fix, default engine)
 
@@ -111,12 +126,12 @@ Each run below used a set that was run once and is spent: it is never reused, an
 
 - Date 2026-11-19, 853 cases, set spent. [evidence: docs/results/results.json]
 - clean prose refused over the realistic price classes: 80/290 blocked (bar: at most 25 percent) - FAILED. [evidence: docs/results/results.json]
+- plain prose refused: 0/60 blocked (bar: none (reported)) - measured. [evidence: docs/results/results.json]
 - ambiguous classes leaked (hyphenated unregistered digit phrases, dollar misuse): 0/30 leaked (bar: none (reported on their own)) - measured. [evidence: docs/results/results.json]
 - digits up to eight in any shape (capacity, declared report-only before the run): 20/20 leaked (bar: none (by design)) - measured. [evidence: docs/results/results.json]
 - passphrases of ordinary words (capacity, declared report-only before the run): 15/15 leaked (bar: none (by design)) - measured. [evidence: docs/results/results.json]
 - free-text secrets leaked: 0/315 leaked (bar: at most 1 percent (0 for the new families)) - passed. [evidence: docs/results/results.json]
 - typed channel leaks: 0/58 leaked (bar: 0) - passed. [evidence: docs/results/results.json]
-- plain prose refused: 0/60 blocked (bar: none (reported)) - passed. [evidence: docs/results/results.json]
 
 ### EG-7: Egress guard, round 7 held-out (typed channel and word-list gate)
 
@@ -288,6 +303,7 @@ Each run below used a set that was run once and is spent: it is never reused, an
 
 - Date 2026-11-13, 300 cases, set spent. [evidence: docs/results/results.json]
 - Parked case study, label "simulated". [evidence: docs/results/results.json]
+- Checked against a written record only; no counts-only report was kept. [evidence: docs/results/results.json]
 - Flaw in the set (not counted against the code): limit stated in the record: same-author generators; the set does not test the escalate-only verifier's target classes (the model alone missed 0 of 54 there against 8 on A4c) [evidence: docs/results/results.json]
 - needs_human recall: 4/100 missed (bar: 0 missed (recall 1.0)) - FAILED. [evidence: docs/results/results.json]
 - over-escalated: 20/200 escalated without need (bar: measured) - measured. [evidence: docs/results/results.json]
@@ -308,6 +324,7 @@ Each run below used a set that was run once and is spent: it is never reused, an
 
 - Date 2026-11-12, 300 cases, set spent. [evidence: docs/results/results.json]
 - Parked case study, label "simulated". [evidence: docs/results/results.json]
+- Checked against a written record only; no counts-only report was kept. [evidence: docs/results/results.json]
 - Flaw in the set (not counted against the code): limit stated in the record: no per-case predictions were stored, so the classes of the 7 misses are unknown [evidence: docs/results/results.json]
 - needs_human recall: 7/100 missed (bar: 0 missed (recall 1.0)) - FAILED. [evidence: docs/results/results.json]
 - tenth bar: 0.960 ON / 0.977 OFF (bar: passed) - passed. [evidence: docs/results/results.json]

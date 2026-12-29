@@ -6,6 +6,7 @@ pub mod check;
 pub mod cli;
 pub mod config;
 pub mod explorer;
+mod input;
 pub mod keys;
 pub mod licence;
 #[cfg(feature = "issue")]

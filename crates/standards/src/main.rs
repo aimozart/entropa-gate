@@ -21,6 +21,14 @@ use entropa_standards::seal::{self, SealError, SealOutcome};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+/// The text of a regular file, asked before it is opened: opening a named pipe that nobody writes to waits for ever.
+fn read_text(path: &str) -> std::io::Result<String> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    std::fs::read_to_string(path)
+}
+
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
@@ -83,7 +91,7 @@ fn main() -> ExitCode {
             ) else {
                 return usage("seal needs --spec, --sources and --store");
             };
-            let Ok(text) = std::fs::read_to_string(&spec) else {
+            let Ok(text) = read_text(&spec) else {
                 return usage("cannot read the spec file");
             };
             let spec = match seal::parse_spec(&text) {
@@ -188,7 +196,7 @@ fn main() -> ExitCode {
                 flag(&args, "--store"),
                 flag(&args, "--version"),
             ) {
-                (Some(m), None, None) => match std::fs::read_to_string(&m) {
+                (Some(m), None, None) => match read_text(&m) {
                     Ok(t) => t,
                     Err(_) => return usage("cannot read the manifest"),
                 },
@@ -201,7 +209,7 @@ fn main() -> ExitCode {
                 },
                 _ => return usage("give --manifest, or --store with --version"),
             };
-            let Ok(text) = std::fs::read_to_string(&cf) else {
+            let Ok(text) = read_text(&cf) else {
                 return usage("cannot read the citations file");
             };
             let c = match citations::parse(&text) {

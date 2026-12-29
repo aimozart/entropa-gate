@@ -87,7 +87,12 @@ pub fn run_cli(args: &[String]) -> i32 {
             return refuse("a report already exists; a sealed set is run once");
         }
     }
-    if std::fs::metadata(&file).is_ok_and(|m| m.len() as usize > schema::MAX_FILE) {
+    let meta = std::fs::metadata(&file);
+    // asked before it is opened: opening a named pipe that nobody writes to waits for ever
+    if meta.as_ref().is_ok_and(|m| !m.is_file()) {
+        return refuse("not a regular file");
+    }
+    if meta.is_ok_and(|m| m.len() as usize > schema::MAX_FILE) {
         return refuse("the file is larger than 16 MiB");
     }
     let Ok(bytes) = std::fs::read(&file) else {

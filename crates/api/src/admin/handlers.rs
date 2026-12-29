@@ -10,8 +10,8 @@ use super::auth::{admin_session_cookie, now_secs, unauthorized_404};
 use super::crypto::{generate_key, hash_key, slugify};
 use super::model::PartnerRecord;
 use super::store::{
-    create_partner, get_partner, list_partners, partner_json, regenerate_key_for, save_partner,
-    Created,
+    create_partner, get_partner, get_partner_to_change, list_partners, partner_json,
+    regenerate_key_for, save_partner, Created,
 };
 
 pub(crate) async fn api_list_partners() -> impl IntoResponse {
@@ -141,13 +141,21 @@ pub(crate) async fn api_update_partner(
     crate::refusal::ClosedPath(slug): crate::refusal::ClosedPath<String>,
     crate::refusal::ClosedJson(body): crate::refusal::ClosedJson<UpdatePartnerRequest>,
 ) -> axum::response::Response {
-    let Some(mut p) = get_partner(&slug).await else {
+    let Some((mut p, version)) = get_partner_to_change(&slug).await else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response();
     };
     p.display_name = body.display_name;
     p.email = body.email;
     p.notes = body.notes;
-    save_partner(&p).await;
+    if !save_partner(&p, &version).await {
+        let error =
+            "not confirmed as saved, or changed by someone else meanwhile: read the partner again";
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": error})),
+        )
+            .into_response();
+    }
     Json(partner_json(&p)).into_response()
 }
 

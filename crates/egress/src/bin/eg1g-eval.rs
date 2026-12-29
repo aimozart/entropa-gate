@@ -115,6 +115,10 @@ fn main() {
         }
     }
     let meta = std::fs::metadata(&file).unwrap_or_else(|_| refuse("the file cannot be read"));
+    // asked before it is opened: opening a named pipe that nobody writes to waits for ever
+    if !meta.is_file() {
+        refuse("not a regular file");
+    }
     if meta.len() > MAX_FILE {
         refuse("the file is larger than 64 MiB");
     }

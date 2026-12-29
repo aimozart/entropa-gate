@@ -87,7 +87,8 @@ impl Drop for PrivateCopy {
 }
 
 fn read_file(p: &Path, what: &str) -> Result<Vec<u8>, Refusal> {
-    std::fs::read(p).map_err(|_| Refusal(format!("the {what} cannot be read")))
+    entropa_core::key_read::read_regular(p)
+        .map_err(|_| Refusal(format!("the {what} cannot be read")))
 }
 
 /// Run the set once and write the report; returns the report text.

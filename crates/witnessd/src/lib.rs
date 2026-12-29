@@ -187,11 +187,11 @@ pub(crate) fn state_text(new: &State, log_timestamp: Option<u64>) -> String {
 }
 
 /// Read a stored state: exactly the text [`state_text`] writes (`<size> <64 lowercase hex>` and, since checkpoint
-/// timestamps are kept, ` <time>`; numbers without leading zeros), with or without its final newline. A state written
+/// timestamps are kept, ` <time>`; numbers without leading zeros), with its final newline: without it a cut time would read as an earlier one. A state written
 /// before timestamps were kept has none (`None`). Any other text is a corrupt state (fail closed).
 pub(crate) fn parse_state(text: &str) -> Result<(State, Option<u64>), StoreError> {
     let corrupt = || fail("corrupt state");
-    let body = text.strip_suffix('\n').unwrap_or(text);
+    let body = text.strip_suffix('\n').ok_or_else(corrupt)?;
     let parts: Vec<&str> = body.split(' ').collect();
     let number = |t: &str| -> Option<u64> {
         let digits = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
@@ -633,16 +633,50 @@ mod state_text_props {
         }
 
         #[test]
+        fn wtp4_a_state_cut_anywhere_is_refused((st, t) in state()) {
+            let whole = state_text(&st, t);
+            for k in 0..whole.len() {
+                let got = parse_state(&whole[..k]);
+                prop_assert!(got.is_err(), "{:?} reads as {:?}", &whole[..k], got);
+            }
+        }
+
+        #[test]
         fn wtp3_the_only_text_read_is_the_writers_own(text in near_state()) {
             if let Ok((st, t)) = parse_state(&text) {
-                // the writer's text, with or without its final newline
-                let canonical = state_text(&st, t);
                 prop_assert_eq!(
-                    text.strip_suffix('\n').unwrap_or(&text),
-                    canonical.strip_suffix('\n').unwrap_or(&canonical),
-                    "text read but not the writer's form: {:?}", text
+                    &text, &state_text(&st, t),
+                    "text read but not the writer's form"
                 );
             }
         }
+    }
+}
+
+/// For the fuzz target and the test over its seeds: no other build has it. Whether the text is accepted; then it must be what the
+/// service writes for that state.
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub fn fuzz_state_text(text: &str) -> bool {
+    let Ok((state, time)) = parse_state(text) else {
+        return false;
+    };
+    assert_eq!(state_text(&state, time), text);
+    true
+}
+
+#[cfg(test)]
+mod fuzz_seeds {
+    #[test]
+    fn every_seed_is_accepted() {
+        let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/seeds/state_text");
+        let mut n = 0;
+        for e in std::fs::read_dir(seeds).unwrap() {
+            let p = e.unwrap().path();
+            let text = std::fs::read_to_string(&p).unwrap();
+            assert!(super::fuzz_state_text(&text), "{}", p.display());
+            n += 1;
+        }
+        assert!(n >= 4, "only {n} seeds");
     }
 }

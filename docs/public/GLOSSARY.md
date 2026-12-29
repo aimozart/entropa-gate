@@ -20,5 +20,5 @@
 - **SBOM**: a software bill of materials, the list of packages a build is made from.
 - **Tier (T0 to T3)**: how much a caller may send to a model and what it may do; higher tiers need stronger tokens.
 - **Token**: a signed statement of what a caller may do (tier, actions, corpus, limits, expiry).
-- **Witness**: an independent party that signs the checkpoints it has seen, so a log cannot show two different histories.
+- **Witness**: a party meant to be independent of the log's operator, which signs the checkpoints it has seen, so a log cannot show two different histories. One witness runs today, and we operate it ourselves.
 - **Word-list gate**: an egress check that accepts free text only if every word is in a pinned vocabulary (the base word list, British spellings derived by rule, a short list of work words, a closed contraction table and any registered names) and simple shape rules hold (plain punctuation, a digit budget, ASCII only); anything else is refused whole.

@@ -52,7 +52,7 @@ fn bounded_text(
     too_large: &str,
 ) -> Result<String, String> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
+    entropa_core::key_read::open_regular(std::path::Path::new(path))
         .and_then(|f| f.take(max as u64 + 1).read_to_end(&mut bytes))
         .map_err(|_| unreadable.to_string())?;
     if bytes.len() > max {
@@ -184,8 +184,14 @@ fn main() {
         include_ledger: with_ledger,
         ..Config::default()
     };
-    if let Some(n) = a.get(4).and_then(|s| s.parse::<usize>().ok()) {
-        cfg.page_size = n;
+    if let Some(n) = a.get(4) {
+        match n.parse::<usize>() {
+            Ok(n) if n > 0 => cfg.page_size = n,
+            _ => {
+                eprintln!("refused: PAGE_SIZE must be a whole number from 1 up");
+                std::process::exit(2);
+            }
+        }
     }
     match generate(Path::new(&a[1]), &a[2], Path::new(&a[3]), &cfg) {
         Ok(r) => println!(
