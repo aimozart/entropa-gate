@@ -261,10 +261,15 @@ fn revocations_lock(dir: &Path) -> Res<std::fs::File> {
 }
 
 /// The stored newest times: none when the file does not exist (a node set up before they were kept); refused when it exists
-/// but is not an owner-only plain file of at most 64 KiB holding `<key id> <time>` lines (fail closed).
+/// but is not an owner-only plain file of at most 64 KiB holding exactly the text [`newest_text`] writes (fail closed): a line cut
+/// short would read as an earlier time, and an older list would be taken again.
 fn read_newest(dir: &Path) -> Res<Vec<(String, u64)>> {
     let p = dir.join(NEWEST_FILE);
-    let unreadable = || GateError::Io("the stored newest revocation time does not read".into());
+    let unreadable = || {
+        GateError::Io(format!(
+            "{NEWEST_FILE} does not read as the node writes it, so no revocation list is taken: its owner must put it right, one line `<key id> <time>` for each issuer key with a time not before that of the list in force (work-revocations.bin)"
+        ))
+    };
     match std::fs::symlink_metadata(&p) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(unreadable()),
@@ -279,13 +284,18 @@ fn read_newest(dir: &Path) -> Res<Vec<(String, u64)>> {
         }
         t.parse().ok()
     };
-    text.lines()
+    let newest = text
+        .lines()
         .map(|l| match l.split(' ').collect::<Vec<_>>().as_slice() {
             [k, t] if !k.is_empty() => number(t).map(|t| ((*k).to_string(), t)),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(unreadable)
+        .ok_or_else(unreadable)?;
+    if newest_text(newest.iter().map(|(k, t)| (k.as_str(), *t))) != text {
+        return Err(unreadable());
+    }
+    Ok(newest)
 }
 
 struct NodeTrust {
@@ -518,8 +528,16 @@ fn work_json(m: &WorkMeta) -> Value {
         "other_commit": m.other_commit, "sha256": m.sha256, "other_sha256": m.other_sha256, "pr": m.pr,
         "counts": m.counts, "severity": m.severity.map(Severity::as_str)})
 }
+/// The work block of an outbox entry; none when a field is missing that every event has, or a known field is neither null nor of its
+/// kind (it would be lost without a word).
 fn work_from_json(v: &Value) -> Option<WorkMeta> {
     let opt = |k: &str| v[k].as_str().map(String::from);
+    let text = ["id", "commit", "other_commit", "sha256", "other_sha256"];
+    if text.iter().any(|k| !v[k].is_null() && !v[k].is_string())
+        || (!v["pr"].is_null() && v["pr"].as_u64().is_none())
+    {
+        return None;
+    }
     Some(WorkMeta {
         event: WorkCode::parse(v["event"].as_str()?)?,
         subject: opt("subject")?,

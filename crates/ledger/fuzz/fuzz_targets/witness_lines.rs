@@ -10,6 +10,11 @@ fuzz_target!(|data: &[u8]| {
     if let Some(store) = load(data) {
         let kept = store.witnesses();
         let mut one_by_one = MemoryStore::default();
+        // an older ledger may hold a statement that ends in a carriage return: it loads, but is not taken anew
+        if kept.iter().any(|w| w.ends_with('\r')) {
+            assert!(kept.iter().any(|w| one_by_one.put_witness(w).is_err()));
+            return;
+        }
         for w in &kept {
             one_by_one.put_witness(w).expect("a loaded line is taken");
         }
