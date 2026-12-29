@@ -17,6 +17,7 @@ source "$(dirname "$0")/lib-docker.sh"
 if want lint; then
 scripts/check-site-links.sh
 scripts/tests/windows-names.sh
+scripts/tests/pkg1-atomic.sh
 scripts/tests/gitattributes-lf.sh
 scripts/tests/cfg-unix.sh
 scripts/tests/no-urandom-keys.sh
