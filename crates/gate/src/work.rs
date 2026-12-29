@@ -1791,6 +1791,33 @@ mod outbox_hook_tests {
         queue(t.path(), &serde_json::json!({"x": 2})).unwrap();
         assert_eq!(ran.get(), 1);
     }
+
+    #[test]
+    fn ob0_events_queued_at_the_same_time_in_a_node_without_an_outbox_are_all_kept() {
+        let mut lost = 0;
+        for _ in 0..200 {
+            let t = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(4);
+            let kept = std::thread::scope(|s| {
+                let all: Vec<_> = (0..4)
+                    .map(|i| {
+                        let (start, dir) = (&start, t.path());
+                        s.spawn(move || {
+                            start.wait();
+                            queue(dir, &serde_json::json!({ "x": i })).is_ok()
+                        })
+                    })
+                    .collect();
+                all.into_iter()
+                    .map(|h| h.join().unwrap())
+                    .filter(|ok| *ok)
+                    .count()
+            });
+            assert_eq!(pending_files(t.path()).len(), kept);
+            lost += 4 - kept;
+        }
+        assert_eq!(lost, 0, "events not kept, of 800");
+    }
 }
 
 /// An outbox entry another command can replay is never one still being written: a replay that runs while an entry is
