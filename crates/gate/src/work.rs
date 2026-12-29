@@ -226,7 +226,7 @@ pub fn set_revocations(dir: &Path, list: &[u8]) -> Res<()> {
     let in_force = stamp_in_force(dir, &trust, &key_id);
     if kept.is_none() && in_force.is_err() {
         return Err(GateError::Io(format!(
-            "the list in force ({IN_FORCE_FILE}) does not read and {NEWEST_FILE} is missing, so nothing says how new it was and no revocation list is taken: its owner must put the list back, the ones before it are kept as {IN_FORCE_FILE}.prev-N"
+            "the list in force ({IN_FORCE_FILE}) does not read and {NEWEST_FILE} is missing, so nothing says how new it was and no revocation list is taken: its owner must put back a copy of the last list the issuer issued ({IN_FORCE_FILE}.prev-N are older ones and would undo later revocations)"
         )));
     }
     for (k, t) in kept.unwrap_or_default() {
