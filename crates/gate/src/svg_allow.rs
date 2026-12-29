@@ -87,11 +87,10 @@ const MAX_DEPTH: usize = 64;
 pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
     let text = std::str::from_utf8(bytes).map_err(|_| "text that is not UTF-8")?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-    {
-        return Err("a control character");
+    if text.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\t' | '\n' | '\r')) || matches!(c, '\u{fffe}' | '\u{ffff}')
+    }) {
+        return Err("a control character or one XML does not allow");
     }
     let mut rest = declaration(text)?;
     let mut open: Vec<&str> = Vec::new();
@@ -102,7 +101,10 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
         if before.contains('&') {
             return Err("an entity or character reference");
         }
-        if open.is_empty() && !before.trim().is_empty() {
+        if before.contains("]]>") {
+            return Err("the end mark of a CDATA section in text");
+        }
+        if open.is_empty() && !before.trim_matches(SPACE).is_empty() {
             return Err("text outside the svg element");
         }
         if from.is_empty() {
@@ -117,7 +119,7 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
             return Err("a DOCTYPE, CDATA section or processing instruction");
         } else if let Some(closing) = from.strip_prefix("</") {
             let end = closing.find('>').ok_or("a tag that is not closed")?;
-            if open.pop() != Some(closing[..end].trim_end()) {
+            if open.pop() != Some(closing[..end].trim_end_matches(SPACE)) {
                 return Err("tags that do not match");
             }
             rest = &closing[end + 1..];
@@ -145,17 +147,64 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), &'static str> {
     }
 }
 
-/// The optional XML declaration, only at the very start and only for UTF-8.
+/// The optional XML declaration, only at the very start: version 1.x, then optionally UTF-8 and standalone.
 fn declaration(text: &str) -> Result<&str, &'static str> {
-    let Some(d) = text.strip_prefix("<?xml ") else {
+    const BAD: &str = "a declaration that is not the plain XML one for UTF-8";
+    // as before, only `<?xml ` with a space is read as the declaration: any other `<?` is refused as an instruction
+    let Some(after_name) = text.strip_prefix("<?xml ") else {
         return Ok(text);
     };
-    let end = d.find("?>").ok_or("a declaration that is not closed")?;
-    let inner = d[..end].to_ascii_lowercase();
-    if inner.contains('<') || (inner.contains("encoding") && !inner.contains("utf-8")) {
-        return Err("a declaration for another encoding");
+    let mut rest = &text[text.len() - after_name.len() - 1..];
+    let mut expected = ["version", "encoding", "standalone"].iter();
+    loop {
+        let trimmed = rest.trim_start_matches(SPACE);
+        if let Some(after) = trimmed.strip_prefix("?>") {
+            // the version has to have been given
+            return if expected.len() < 3 {
+                Ok(after)
+            } else {
+                Err(BAD)
+            };
+        }
+        if trimmed.len() == rest.len() {
+            return Err(BAD);
+        }
+        let (name, value, after) = attribute(trimmed).map_err(|_| BAD)?;
+        let first = expected.len() == 3;
+        if !expected.any(|e| *e == name) || (first && name != "version") {
+            return Err(BAD);
+        }
+        let ok = match name {
+            "version" => value
+                .strip_prefix("1.")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+            "encoding" => value.eq_ignore_ascii_case("utf-8"),
+            _ => matches!(value, "yes" | "no"),
+        };
+        if !ok {
+            return Err(BAD);
+        }
+        rest = after;
     }
-    Ok(&d[end + 2..])
+}
+
+/// XML's white space; other Unicode spaces are not.
+const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// `name="value"` at the start of `s`: the name, the value and what follows.
+fn attribute(s: &str) -> Result<(&str, &str, &str), &'static str> {
+    let (name, after) = s.split_at(name_end(s));
+    let after = after
+        .trim_start_matches(SPACE)
+        .strip_prefix('=')
+        .ok_or("an attribute without a value")?;
+    let after = after.trim_start_matches(SPACE);
+    let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''));
+    let quote = quote.ok_or("an attribute value without quotes")?;
+    let end = after[1..]
+        .find(quote)
+        .ok_or("an attribute value that is not closed")?;
+    Ok((name, &after[1..=end], &after[end + 2..]))
 }
 
 fn name_end(s: &str) -> usize {
@@ -172,7 +221,7 @@ fn start_tag(s: &str) -> Result<(&str, bool, &str), &'static str> {
     let mut seen: Vec<&str> = Vec::new();
     let mut linked = false;
     loop {
-        let trimmed = rest.trim_start();
+        let trimmed = rest.trim_start_matches(SPACE);
         if let Some(after) = trimmed.strip_prefix("/>") {
             return Ok((name, true, after));
         }
@@ -182,18 +231,7 @@ fn start_tag(s: &str) -> Result<(&str, bool, &str), &'static str> {
         if trimmed.len() == rest.len() {
             return Err("a tag that is not well formed");
         }
-        let (attr, after) = trimmed.split_at(name_end(trimmed));
-        let after = after
-            .trim_start()
-            .strip_prefix('=')
-            .ok_or("an attribute without a value")?;
-        let after = after.trim_start();
-        let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''));
-        let quote = quote.ok_or("an attribute value without quotes")?;
-        let end = after[1..]
-            .find(quote)
-            .ok_or("an attribute value that is not closed")?;
-        let value = &after[1..=end];
+        let (attr, value, after) = attribute(trimmed)?;
         if attr.is_empty() || seen.contains(&attr) {
             return Err("an attribute given twice or without a name");
         }
@@ -212,7 +250,7 @@ fn start_tag(s: &str) -> Result<(&str, bool, &str), &'static str> {
             a if ATTRIBUTES.contains(&a) && value_ok(value) => {}
             _ => return Err("an attribute or attribute value that is not on the list"),
         }
-        rest = &after[end + 2..];
+        rest = after;
     }
 }
 
