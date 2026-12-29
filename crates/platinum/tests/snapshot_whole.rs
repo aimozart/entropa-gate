@@ -55,6 +55,8 @@ fn full(name: &str) -> (PathBuf, String) {
     assert_eq!(verify_with(&d, &pk).unwrap(), WHOLE);
     (d, pk)
 }
+/// What a refusal calls an entry that is not one of the ledger's own files (its name stands in the server's log).
+const FOREIGN: &str = "an entry that is not a plain file";
 const WHOLE: &str = "OK records=3 checkpoints=3";
 
 /// The copy is refused and the refusal names `entry`; otherwise what the copy verifies as.
@@ -121,14 +123,14 @@ fn sw3_a_folder_with_the_name_of_a_ledger_file_refuses_the_copy() {
 fn sw4_any_other_entry_that_is_not_a_plain_file_or_a_folder_refuses_the_copy() {
     let (d, pk) = full("sw4");
     std::os::unix::fs::symlink("nowhere", d.join("ledger/other")).unwrap();
-    let link = refused_by_name(&d, &pk, "other");
+    let link = refused_by_name(&d, &pk, FOREIGN);
     let (d, pk) = full("sw4b");
     let made = std::process::Command::new("mkfifo")
         .arg(d.join("ledger/a-pipe"))
         .status()
         .unwrap();
     assert!(made.success());
-    let pipe = refused_by_name(&d, &pk, "a-pipe");
+    let pipe = refused_by_name(&d, &pk, FOREIGN);
     assert_eq!((link, pipe), (Ok(()), Ok(())));
 }
 
