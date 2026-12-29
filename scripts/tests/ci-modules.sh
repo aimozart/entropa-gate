@@ -5,7 +5,11 @@
 #  2. scripts/ci/module.sh shows the last 60 lines of a step that failed (fmt, clippy, test), and nothing of one that passed;
 #  3. it builds admin-ui/dist, as scripts/check.sh does, when a package of the module needs entropa-api (also through a test
 #     dependency) and it is not there, and only then; a build that fails stops the module.
-# Part 1 is also run on lists with one thing wrong. Parts 2 and 3 run module.sh in a scratch folder with a stand-in for cargo.
+#  4. module.sh fetches every locked crate before it tests: a test may ask cargo about the whole workspace offline, and a new machine
+#     has only the crates of its own module;
+#  5. a change to these scripts, or to the workflow, runs every module: a run that starts and tests nothing must not look green.
+# Part 1 is also run on lists with one thing wrong. Parts 2 to 4 run module.sh in a scratch folder with a stand-in for cargo, part 5
+# runs changed.sh in a scratch repository.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$HERE"
@@ -95,4 +99,27 @@ run STUB_API=1 STUB_ADMIN_FAILS=1
 { [ "$rc" -ne 0 ] && [[ "$out" == *"npm says no"* ]]; } && ok "3 a build of the admin page that fails is shown and fails the module" || bad "3 a failed build of the admin page: exit $rc, ${out:0:200}"
 run STUB_FAIL=tree
 { [ "$rc" -ne 0 ] && [[ "$out" == *"no such package"* ]]; } && ok "3 a package cargo does not know is said and fails the module" || bad "3 cargo tree fails: exit $rc, ${out:0:200}"
+run A=1
+{ grep -qxF "cargo fetch --locked" <<< "$log" && [[ "$(grep '^cargo fetch\|^cargo test' <<< "$log" | head -1)" = "cargo fetch --locked" ]]; } && ok "4 every locked crate is fetched before the tests" || bad "4 the locked crates are not fetched before the tests: $log"
+run STUB_FAIL=fetch
+{ [ "$rc" -ne 0 ] && [[ "$log" != *"cargo test"* ]]; } && ok "4 a fetch that fails fails the module" || bad "4 a failed fetch: exit $rc"
+
+c="$tmp/changes"; mkdir -p "$c/scripts/ci" "$c/.github/workflows" "$c/crates/a" "$c/crates/b" "$c/docs"
+cp scripts/ci/changed.sh "$c/scripts/ci/"
+echo '{"one": {"packages": ["entropa-a"], "paths": ["crates/a/"]}, "two": {"packages": ["entropa-b"], "paths": ["crates/b/"]}}' > "$c/scripts/ci/modules.json"
+g() { git -C "$c" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+g init -q . && g add -A && g commit -q -m base
+while IFS='|' read -r file want; do
+  echo "# changed" >> "$c/$file"; g add -A; g commit -q -m "$file"
+  got="$(cd "$c" && bash scripts/ci/changed.sh HEAD~1 2>&1 | paste -sd, -)"
+  [ "$got" = "$want" ] && ok "5 a change to $file runs: ${want:-nothing}" || bad "5 a change to $file runs '$got', wanted '$want'"
+done <<'CHANGES'
+crates/a/lib.rs|one
+docs/page.md|
+Cargo.lock|one,two
+scripts/ci/module.sh|one,two
+scripts/ci/changed.sh|one,two
+.github/workflows/modules.yml|one,two
+CHANGES
+grep -qF '".github/workflows/modules.yml"' .github/workflows/modules.yml && ok "5 the workflow starts when it is changed itself" || bad "5 a change to the workflow does not start it"
 exit $fail
