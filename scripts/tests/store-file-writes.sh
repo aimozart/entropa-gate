@@ -37,9 +37,9 @@ crates/gate/src/work.rs queue dir_builder 1                        # pending: ou
 crates/gate/src/work.rs replay_outbox dir_builder 1                # pending: stuck/'s parent is not synced
 crates/gate/src/work.rs replay_outbox rename 2                     # pending: moves to stuck/ and done/ are not synced
 # no ledger state
-crates/ledger/src/store.rs take_writer_lock create 1               # lock file: no data, made again when missing
-crates/tiers/src/append.rs lock create 2                           # lock files: no data, made again when missing
-crates/gate/src/work.rs revocations_lock create 1                  # lock file: no data, made again when missing
+crates/ledger/src/store.rs take_writer_lock create_new 1           # lock file: no data, made again when missing
+crates/tiers/src/append.rs lock create_new 2                       # lock files: no data, made again when missing
+crates/gate/src/work.rs revocations_lock create_new 1              # lock file: no data, made again when missing
 crates/platinum/src/lib.rs new_private_dir dir_builder 1           # a snapshot's private copy for reading: scratch
 crates/platinum/src/lib.rs copy_private create_new 1               # a snapshot's private copy for reading: scratch
 crates/gate/src/plant.rs plant fs_write 1                          # test helper behind feature `plant`
