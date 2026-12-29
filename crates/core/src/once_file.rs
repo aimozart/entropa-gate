@@ -67,4 +67,11 @@ impl OnceFile {
         let holds = std::fs::read(&self.path).is_ok_and(|b| b == report.as_bytes());
         holds.then_some(()).ok_or(FAILED)
     }
+
+    /// Take the file away again, for a run that gave no result; a file that is no longer this one's is left alone.
+    pub fn discard(self) {
+        if std::fs::read(&self.path).is_ok_and(|b| b == self.mark.as_bytes()) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }

@@ -1,5 +1,5 @@
 //! The report of a run that may happen only once: its file is made before the first case, so that a run with nowhere to report to
-//! never starts, and until the run ends it holds a text that nobody can take for a report. The same as `entropa_core::once_file`:
+//! never starts, and until the run ends it holds a text that nobody can take for a report. As `entropa_core::once_file`, copied:
 //! this crate does not depend on that one.
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
