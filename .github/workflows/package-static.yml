@@ -1,7 +1,7 @@
 # The tests of the static Linux package: a reproducible double build, install in every mode, and the installer's mutation
 # check; and the operator drills. Weekly or by hand only, never on a pull request or a push, and not a required check. It needs more from the runner
-# than the other jobs (a user systemd scope, minisign, a container engine and 25 GB free). UNPROVEN until a first run on a
-# runner has passed: it was written without one.
+# than the other jobs (a user systemd scope, minisign, a container engine and 25 GB free). The job package-static
+# first passed on a runner on 2026-12-29; node-drills is UNPROVEN until its first run on a runner has passed.
 # Not here: scripts/tests/doc-install1.sh. It checks an install guide that is not part of this repository.
 name: package-static
 on:
