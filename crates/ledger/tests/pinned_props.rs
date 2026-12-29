@@ -1,10 +1,12 @@
 //! Properties of the witness pin file and of the count of pinned statements, and a replay of the fuzz target's seeds against the
 //! same oracles. PROPTEST_CASES sets the number of cases for a larger run.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use entropa_core::anchor::{sign_v3, CheckpointV3};
+use entropa_core::merkle::{self, Hash};
 use entropa_core::pqc::Probe;
 use entropa_core::transparency_log::TransparencyLog;
 use entropa_ledger::{
-    verify_bundle_with_witnesses, Generator, Handle, Keys, LedgerStore, MemoryStore,
+    verify_bundle_with_witnesses, FileStore, Generator, Handle, Keys, LedgerStore, MemoryStore,
 };
 use entropa_witness::{LogConfig, State, StateStore, StoreError, Witness};
 use proptest::prelude::*;
@@ -28,11 +30,20 @@ impl StateStore for Empty {
     }
 }
 
+/// What a statement is about, and so whether it counts for the bundle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum About {
+    /// This checkpoint of the bundle (the statement may name the bundle's ledger, or none).
+    Checkpoint(usize),
+    /// The same records under another log key: listed, never counted.
+    OtherLog,
+    /// It names a ledger that is not the bundle's (another id, another role, or one where the bundle names none): refused.
+    OtherLedger,
+}
 struct Statement {
     text: String,
     witness: usize,
-    /// Which checkpoint of the bundle; none for a statement about another log.
-    checkpoint: Option<usize>,
+    about: About,
 }
 struct Known {
     bundle: Value,
@@ -40,53 +51,106 @@ struct Known {
     keys: Vec<String>,
     statements: Vec<Statement>,
 }
+const LEDGER: Hash = [0x3c; 32];
+const TS: u64 = 1_700_000_500;
+
+/// A checkpoint over the first `n` records: the plain form, or the form that names a ledger and its role.
+fn checkpoint(log: &Probe, records: &[Vec<u8>], n: usize, names: Option<(&Hash, &str)>) -> Value {
+    let Some((ledger, role)) = names else {
+        let mut t = TransparencyLog::new();
+        records[..n].iter().for_each(|r| {
+            t.append(r);
+        });
+        return json!(t.checkpoint(log, TS));
+    };
+    json!(v3(log, records, n, ledger, role, None))
+}
+fn v3(
+    log: &Probe,
+    records: &[Vec<u8>],
+    n: usize,
+    ledger: &Hash,
+    role: &str,
+    before: Option<&CheckpointV3>,
+) -> CheckpointV3 {
+    let leaves: Vec<Hash> = records[..n].iter().map(|r| merkle::leaf_hash(r)).collect();
+    let root = merkle::root(&leaves).unwrap();
+    let (counter, prev) = before.map_or((1, [0; 32]), |c| (c.counter + 1, c.chain_digest()));
+    sign_v3(log, ledger, role, counter, &prev, &root, n, TS).unwrap()
+}
+
 impl Known {
-    fn made() -> Known {
+    /// A good bundle without statements, and statements to put in it. `named`: the bundle names its ledger.
+    fn made(named: bool) -> Known {
         let mut g = Generator::new(
             21,
             include_str!("../../../policies/entropa.cedarschema"),
             include_str!("../../../policies/entropa.cedar"),
         )
-        .expect("a generator");
+        .unwrap();
         let mut store = MemoryStore::default();
-        g.run(&mut store, 1, 1_700_000_000).expect("generated");
-        let mut bundle: Value =
-            serde_json::from_str(&g.export_bundle(&store).expect("exported")).expect("JSON");
-        bundle["witnesses"] = json!([]);
+        g.run(&mut store, 1, 1_700_000_000).unwrap();
+        let records: Vec<Vec<u8>> = (0..store.len()).map(|i| store.record(i).unwrap()).collect();
+        let all = records.len();
         // made-up keys for tests only
-        let made = |b: u8| Probe::from_signing_key_hex(&hex(b).repeat(32)).expect("a key");
-        let keys = Keys::from_seed(21).expect("keys");
-        let log = keys.probe(Handle::LogSigner).expect("the log key");
-        let sizes: Vec<usize> = store.checkpoints().iter().map(|c| c.size).collect();
-        let last = *sizes.last().expect("a checkpoint");
-        let mut kinds = vec![(None, last)];
-        kinds.extend(sizes.iter().copied().enumerate().map(|(i, n)| (Some(i), n)));
-        let mut statements = Vec::new();
-        for (checkpoint, size) in kinds {
-            let other = made(0xa7);
-            let log = if checkpoint.is_some() { log } else { &other };
-            let id = log_id_for(&log.pubkey_hex());
-            let mut t = TransparencyLog::new();
-            for i in 0..size {
-                t.append(&store.record(i).expect("a record"));
+        let made = |b: u8| Probe::from_signing_key_hex(&hex(b).repeat(32)).unwrap();
+        let keys = Keys::from_seed(21).unwrap();
+        let log = keys.probe(Handle::LogSigner).unwrap();
+        let other_log = made(0xa7);
+        let ours = Some((&LEDGER, "decisions"));
+        let mut kinds = Vec::new();
+        let exported = if named {
+            let a = v3(log, &records, all / 2, &LEDGER, "decisions", None);
+            let b = v3(log, &records, all, &LEDGER, "decisions", Some(&a));
+            kinds.extend([
+                (About::Checkpoint(0), log, all / 2, None),
+                (About::Checkpoint(0), log, all / 2, ours),
+                (About::Checkpoint(1), log, all, ours),
+                (About::OtherLog, &other_log, all, ours),
+                (
+                    About::OtherLedger,
+                    log,
+                    all,
+                    Some((&[0x4d; 32], "decisions")),
+                ),
+                (About::OtherLedger, log, all, Some((&LEDGER, "approvals"))),
+            ]);
+            g.export_bundle(&file_store(&records, &[a, b])).unwrap()
+        } else {
+            for (i, c) in store.checkpoints().iter().enumerate() {
+                kinds.push((About::Checkpoint(i), log, c.size, None));
             }
-            let cp = t.checkpoint(log, 1_700_000_500);
-            let body =
-                json!({"v":1,"log_id":id,"checkpoint":cp,"consistency":Vec::<String>::new()});
-            for w in 0..WITNESSES {
+            kinds.push((About::OtherLedger, log, all, ours));
+            g.export_bundle(&store).unwrap()
+        };
+        kinds.push((About::OtherLog, &other_log, all, None));
+        let mut bundle: Value = serde_json::from_str(&exported).unwrap();
+        bundle["witnesses"] = json!([]);
+        assert_eq!(!bundle["log"]["ledger_id"].is_null(), named);
+        let mut statements = Vec::new();
+        for (about, log, n, names) in kinds {
+            let id = log_id_for(&log.pubkey_hex());
+            let cp = checkpoint(log, &records, n, names);
+            let v = if names.is_some() { 2 } else { 1 };
+            let body = json!({"v":v,"log_id":id,"checkpoint":cp,"consistency":[]}).to_string();
+            for witness in 0..WITNESSES {
                 let known = LogConfig {
                     log_id: id.clone(),
                     pubkey_hex: log.pubkey_hex(),
                     allow_first: true,
                 };
-                let text = Witness::new(vec![known], Empty, made(0xc0 + w as u8))
-                    .expect("a witness")
-                    .cosign(&body.to_string(), 1_700_000_501)
-                    .expect("cosigned");
+                let mut w = Witness::new(vec![known], Empty, made(0xc0 + witness as u8)).unwrap();
+                if let Some((ledger, _)) = names {
+                    let ledger: String = ledger.iter().map(|b| hex(*b)).collect();
+                    w = w.with_v3_ledgers(&id, &[ledger]).unwrap();
+                }
+                let text = w.cosign(&body, TS + 1).unwrap();
+                let st: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(st["ledger_id"].is_string(), names.is_some(), "{st}");
                 statements.push(Statement {
                     text,
-                    witness: w,
-                    checkpoint,
+                    witness,
+                    about,
                 });
             }
         }
@@ -99,6 +163,26 @@ impl Known {
             statements,
         }
     }
+}
+/// A ledger directory that names its ledger, with these checkpoints.
+fn file_store(records: &[Vec<u8>], checkpoints: &[CheckpointV3]) -> FileStore {
+    let d = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("pinned-props-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let mut s = FileStore::open(&d).unwrap();
+    records.iter().for_each(|r| {
+        s.append(r).unwrap();
+    });
+    drop(s);
+    let lines: String = checkpoints
+        .iter()
+        .map(|c| serde_json::to_string(c).unwrap() + "\n")
+        .collect();
+    std::fs::write(d.join("checkpoints.log"), lines).unwrap();
+    let id: String = LEDGER.iter().map(|b| hex(*b)).collect();
+    let header = format!(r#"{{"log_id":"{id}","role":"decisions","format":3}}"#);
+    std::fs::write(d.join("ledger.id"), header).unwrap();
+    FileStore::open_read_only(&d).unwrap()
 }
 fn hex(b: u8) -> String {
     format!("{b:02x}")
@@ -147,11 +231,15 @@ fn check_counts(k: &Known, set: usize, picks: &[u8]) {
         .iter()
         .map(|p| &k.statements[usize::from(*p) % k.statements.len()])
         .collect();
-    let counts = |s: &&&Statement| chosen.contains(&s.witness) && s.checkpoint.is_some();
+    let counts =
+        |s: &&&Statement| chosen.contains(&s.witness) && matches!(s.about, About::Checkpoint(_));
     let distinct: BTreeSet<_> = picked
         .iter()
         .filter(counts)
-        .map(|s| (s.witness, s.checkpoint))
+        .map(|s| match s.about {
+            About::Checkpoint(i) => (s.witness, Some(i)),
+            _ => (s.witness, None),
+        })
         .collect();
     let heard: BTreeSet<_> = distinct.iter().map(|(w, _)| *w).collect();
     let mut silent: Vec<String> = chosen
@@ -161,7 +249,15 @@ fn check_counts(k: &Known, set: usize, picks: &[u8]) {
         .collect();
     silent.sort();
     let text = with(k, picked.iter().map(|s| s.text.clone()).collect());
-    let r = verify_bundle_with_witnesses(&text, &k.log_pin, &pins).expect("a good bundle");
+    let r = verify_bundle_with_witnesses(&text, &k.log_pin, &pins);
+    if picked.iter().any(|s| s.about == About::OtherLedger) {
+        assert!(
+            r.is_err(),
+            "a statement for another ledger was let in: picks {picks:?}"
+        );
+        return;
+    }
+    let r = r.expect("a good bundle");
     assert_eq!(r.report.witnesses, picked.len());
     assert_eq!(
         r.witnesses_pinned,
@@ -175,9 +271,10 @@ fn check_counts(k: &Known, set: usize, picks: &[u8]) {
     assert_eq!(r.pinned_without_statement, silent);
 }
 
-fn known() -> &'static Known {
-    static KNOWN: OnceLock<Known> = OnceLock::new();
-    KNOWN.get_or_init(Known::made)
+/// The bundle that names no ledger, and the one that does.
+fn known() -> &'static [Known; 2] {
+    static KNOWN: OnceLock<[Known; 2]> = OnceLock::new();
+    KNOWN.get_or_init(|| [Known::made(false), Known::made(true)])
 }
 
 #[test]
@@ -205,24 +302,35 @@ fn pp0_every_seed_meets_the_oracles_and_only_the_valid_pin_files_are_taken() {
 
 #[test]
 fn pp1_every_pair_of_statements_is_counted_right_under_every_choice_of_pins() {
-    let k = known();
-    let checkpoints = k.statements.len() / WITNESSES - 1;
-    assert!(checkpoints >= 2, "the bundle has {checkpoints} checkpoints");
-    let n = u8::try_from(k.statements.len()).unwrap();
+    let [plain, named] = known();
+    let checkpoints = |k: &Known| {
+        let all = k.statements.iter().map(|s| s.about);
+        let mut seen: Vec<About> = all.filter(|a| matches!(a, About::Checkpoint(_))).collect();
+        seen.dedup();
+        seen.len()
+    };
+    assert!(checkpoints(plain) >= 2 && checkpoints(named) >= 2);
     std::thread::scope(|s| {
-        for set in [0, 1, 5, 15] {
-            s.spawn(move || {
-                for (a, b) in (0..n).flat_map(|a| (0..n).map(move |b| (a, b))) {
-                    check_counts(k, set, &[a, b]);
-                }
-            });
+        // in the bundle that names its ledger, the pairs of the first two witnesses
+        for (k, witnesses) in [(plain, WITNESSES), (named, 2)] {
+            for set in [0, 1, 5, 15] {
+                s.spawn(move || {
+                    let of = |i: &u8| k.statements[usize::from(*i)].witness < witnesses;
+                    let n = u8::try_from(k.statements.len()).unwrap();
+                    for a in (0..n).filter(of) {
+                        for b in (0..n).filter(of) {
+                            check_counts(k, set, &[a, b]);
+                        }
+                    }
+                });
+            }
         }
     });
 }
 
 proptest! {
     #[test]
-    fn pp2_any_input_meets_the_oracles(data in proptest::collection::vec(any::<u8>(), 0..40)) {
-        check(known(), &data);
+    fn pp2_any_input_meets_the_oracles(named in any::<bool>(), data in proptest::collection::vec(any::<u8>(), 0..40)) {
+        check(&known()[usize::from(named)], &data);
     }
 }
