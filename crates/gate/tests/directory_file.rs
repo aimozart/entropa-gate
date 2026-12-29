@@ -332,3 +332,147 @@ fn df8_the_user_is_told_why_a_directory_is_refused_or_no_longer_loads() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Set these actors through the command; it must succeed. Returns what it wrote to stderr.
+#[cfg(unix)]
+fn set(n: &Node, actors: &[Value]) -> String {
+    std::fs::write(&n.file, json!({ "actors": actors }).to_string()).unwrap();
+    let (code, out, err) = gate(n, "directory", &["--file", n.file.to_str().unwrap()], "");
+    assert_eq!((code, out.trim()), (0, "stored"), "{err}");
+    err
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn df9_undoing_a_revocation_is_said_for_each_key() {
+    use entropa_approvals::{encode, key_id, node_id, sign, Event};
+    let n = node();
+    let issuer = entropa_core::Probe::spawn();
+    entropa_gate::work::configure(&n.dir, &issuer.pubkey_hex(), "work-node", &[]).unwrap();
+    let (bob, eve) = (entropa_core::Probe::spawn(), entropa_core::Probe::spawn());
+    let id = key_id(&bob.pubkey_hex());
+    let at = |v: Value| {
+        let mut a = actor(&bob.pubkey_hex());
+        a["revoked_at"] = v;
+        a
+    };
+    let other = actor(&eve.pubkey_hex());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let node_pub = std::fs::read_to_string(n.dir.join("node.pub")).unwrap();
+    let node_id = node_id(node_pub.trim());
+    let ask = |h: &str| {
+        let e = Event::request_for_node(
+            &node_id,
+            &id,
+            now,
+            ActionClass::Merge,
+            &h.repeat(32),
+            "w",
+            60,
+        );
+        gate(
+            &n,
+            "approve",
+            &[],
+            &encode(&sign(&bob, &e).unwrap()).unwrap(),
+        )
+        .0
+    };
+    assert_eq!(set(&n, &[at(Value::Null), other.clone()]), "");
+    assert_eq!(
+        (ask("11"), ask("22")),
+        (0, 0),
+        "setup: two events in the log"
+    );
+
+    let mut wrong = Vec::new();
+    for (name, new, said) in [
+        (
+            "dropped",
+            vec![at(Value::Null), other.clone()],
+            vec!["index 0", "ACTIVE AGAIN"],
+        ),
+        (
+            "raised past the end",
+            vec![at(json!(3)), other.clone()],
+            vec!["index 0", "revoked_at 3", "ACTIVE AGAIN"],
+        ),
+        (
+            "raised within the log",
+            vec![at(json!(2)), other.clone()],
+            vec!["index 0", "revoked_at 2", "count again"],
+        ),
+        (
+            "left out",
+            vec![other.clone()],
+            vec!["index 0", "gone from the directory"],
+        ),
+        (
+            "an empty directory",
+            vec![],
+            vec!["index 0", "gone from the directory"],
+        ),
+    ] {
+        // revoking, and setting the same again, says nothing
+        assert_eq!(set(&n, &[at(json!(0)), other.clone()]), "", "{name}");
+        assert_eq!(set(&n, &[at(json!(0)), other.clone()]), "", "{name}");
+        let err = set(&n, &new);
+        if err.lines().count() != 1 || !err.contains(&id) || !said.iter().all(|t| err.contains(t)) {
+            wrong.push(format!("{name}: {err:?}"));
+        }
+        if name == "dropped" {
+            assert_eq!(ask("33"), 0, "the key is active again, as the warning says");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn df10_revocations_that_cannot_be_compared_are_said_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let good = actor(&entropa_core::Probe::spawn().pubkey_hex());
+    assert_eq!(set(&n, &[good.clone()]), "", "nothing was stored before");
+    let stored = n.dir.join("approvals-directory.json");
+    std::fs::write(&stored, with("revokedat", json!(0))).unwrap();
+    std::fs::set_permissions(&stored, PermissionsExt::from_mode(0o600)).unwrap();
+    let err = set(&n, &[good]);
+    assert!(
+        err.contains("could not be compared") && err.contains("unknown field"),
+        "{err:?}"
+    );
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn df11_a_pubkey_that_is_no_key_is_refused() {
+    let n = node();
+    let mut wrong = Vec::new();
+    for key in [
+        "zz".to_string(),
+        " ".into(),
+        "abc".into(),
+        "ab".into(),
+        "ab".repeat(32),
+        "ab".repeat(1951),
+        "ab".repeat(1953),
+        format!("{} ", "ab".repeat(1952)),
+    ] {
+        // `actor` computes the id the same way the gate does, so only the key itself is wrong
+        if taken(&n, &json!({ "actors": [actor(&key)] }).to_string()) {
+            wrong.push(format!(
+                "{} characters, id {:?}",
+                key.len(),
+                entropa_approvals::key_id(&key)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "taken: {wrong:?}");
+}
