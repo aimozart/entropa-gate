@@ -29,7 +29,6 @@ crates/gate/src/work.rs queue create_new 1                         # temporary e
 crates/gate/src/work.rs queue hard_link 1                          # linked into place, then the directory synced
 # pending: not yet made durable (the node key file and its directories, the exported anchor, the outbox directories and moves)
 crates/gate/src/keys.rs private_dir dir_builder 1                  # pending: a new data directory's parent is not synced
-crates/gate/src/keys.rs new_private_file create_new 1              # pending: the key file's name is not made durable
 crates/gate/src/keys.rs init create_dir 1                          # pending: the ledger directory's parent is not synced
 crates/gate/src/check.rs write_new create_new 1                    # pending: the anchor file is synced, its name is not
 crates/gate/src/check.rs write_new_whole hard_link 1              # pending: the anchor's name is linked to the synced file, not synced

@@ -4,7 +4,7 @@ use crate::keys;
 use crate::opts::{self, Spec};
 use entropa_core::anchor::{assess, Anchor, AnyCheckpoint, Verdict};
 use entropa_core::transparency_log::decode_record;
-use entropa_ledger::{read_raw_with, verify_event, Kind, LedgerError};
+use entropa_ledger::{read_raw_live, verify_event, Kind, LedgerError};
 use entropa_witness::anchor_file::{
     decode_anchor_for, encode_anchor, AnchorFileError, MAX_ANCHOR_BYTES,
 };
@@ -65,7 +65,7 @@ fn judge(
     require_anchor: bool,
 ) -> Result<Judged, String> {
     let mut records_ok = true;
-    let raw = match read_raw_with(&dir.join("ledger"), &mut |bytes| {
+    let raw = match read_raw_live(&dir.join("ledger"), &mut |bytes| {
         let ok = decode_record(bytes)
             .ok()
             .and_then(|(payload, label)| verify_event(&payload, pubkey).ok().map(|ev| (ev, label)))

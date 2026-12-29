@@ -43,6 +43,15 @@ case "$cmd" in
     stage=$(mktemp -d)
     mkdir "$stage/in"
     cp -pR "$a" "$stage/in/node"
+    # what a stopped key writer left (`.<key file>.tmp-<digits>-<digits>`: a second name of the key, or a key that never got its
+    # name) does not go along; the node itself is not touched
+    for f in "$stage/in/node"/.*.key.tmp-*; do
+      [ ! -d "$f" ] || continue
+      l=${f##*/}
+      printf '%s\n' "$l" | grep -qxE '\.(platinum|decisions|evidence|council)\.key\.tmp-[0-9]+-[0-9]+' || continue
+      rm -f "$f"
+      echo "left out: $l (a leftover of a stopped key writer; it stays in the node directory)"
+    done
     [ -z "$config" ] || cp "$config" "$stage/in/config"
     # the anchor is taken from the copy and the copy is checked: a copy cut by a writer at work is refused here
     "$GATE" anchor export --dir "$stage/in/node" --out "$stage/in/anchor" --signed >/dev/null || die "cannot anchor the copy (is the node being written to? try again)"

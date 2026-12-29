@@ -56,6 +56,25 @@ pub fn open_lock(
     }
 }
 
+/// A lock file whose lock is held, given up when this is dropped. Closing the file alone would not do: a program that another thread
+/// starts at that moment holds a copy of every open file until it runs, and the lock would live on in that copy.
+#[derive(Debug)]
+pub struct HeldLock(File);
+
+impl HeldLock {
+    /// `file`, on which the caller has just taken the lock.
+    pub fn of(file: File) -> HeldLock {
+        HeldLock(file)
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        // where this fails the lock goes with the last copy of the file, as before
+        let _ = self.0.unlock();
+    }
+}
+
 /// All of the regular file at `path`, opened by [`open_regular`].
 pub fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut b = Vec::new();

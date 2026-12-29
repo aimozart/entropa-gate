@@ -2,7 +2,7 @@
 
 use crate::LedgerError;
 use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
-use entropa_core::key_read::{open_lock, open_regular};
+use entropa_core::key_read::{open_lock, open_regular, HeldLock};
 use entropa_core::merkle::{leaf_hash, node_hash, Hash};
 use entropa_core::transparency_log::Checkpoint;
 use std::fs::{self, OpenOptions};
@@ -305,8 +305,8 @@ impl LedgerStore for MemoryStore {
 #[derive(Debug)]
 pub struct FileStore {
     dir: PathBuf,
-    /// The writer's handle on `.lock`, which carries the lock (closing it releases the lock); None for a reader.
-    _lock: Option<fs::File>,
+    /// The writer's lock on `.lock`, given up when the store is dropped; None for a reader.
+    _lock: Option<HeldLock>,
     core: Core,
     read_only: bool,
     repairs: Vec<String>,
@@ -327,7 +327,7 @@ fn cut_tail(bytes: &[u8]) -> Option<(usize, &[u8])> {
 }
 
 /// Take the writer lock on `dir/.lock`: refused at once if another handle holds it.
-fn take_writer_lock(dir: &Path) -> Result<fs::File, LedgerError> {
+fn take_writer_lock(dir: &Path) -> Result<HeldLock, LedgerError> {
     // read and write access: Windows can lock only a handle opened for reading or writing; the file holds no data
     let at = dir.join(".lock");
     let f = open_lock(&at, || {
@@ -339,7 +339,7 @@ fn take_writer_lock(dir: &Path) -> Result<fs::File, LedgerError> {
     })
     .map_err(io)?;
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) => Ok(HeldLock::of(f)),
         Err(fs::TryLockError::WouldBlock) => Err(LedgerError::Io(
             "the store is open elsewhere (another writer holds its lock file)".into(),
         )),
@@ -990,7 +990,7 @@ fn fingerprint(path: &Path) -> Result<Option<Fingerprint>, LedgerError> {
 #[derive(Debug)]
 pub struct WarmWriter {
     dir: PathBuf,
-    lock: Option<fs::File>,
+    lock: Option<HeldLock>,
     size: usize,
     /// The roots of the aligned perfect subtrees that make up the tree of `size` leaves, largest first.
     frontier: Vec<Hash>,

@@ -72,7 +72,13 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         return usage(err);
     }
     let result: Result<String, GateError> = match cmd.as_str() {
-        "init" => keys::init(&dir).map(|()| "initialised".to_string()),
+        "init" => {
+            // what a stopped init left beside the key, one line for each name
+            for l in entropa_nodecore::node_files::sweep_key_copies(&dir) {
+                let _ = writeln!(out, "{l}");
+            }
+            keys::init(&dir).map(|()| "initialised".to_string())
+        }
         "record" => {
             let mut buf = Vec::new();
             let _ = stdin
@@ -402,23 +408,43 @@ fn work_cmd(
                 return work_err(WorkError::Refused("bad_event"), err);
             };
             match work::record_work(&dir, &token, &req, now) {
-                Ok(r) => Ok(format!(
-                    r#"{{"index":{},"size":{},"root":"{}"}}"#,
-                    r.index, r.size, r.root
-                )),
+                Ok(r) => {
+                    // recorded; but events may lie where no replay looks
+                    if let Err(WorkError::Io(m)) = work::look_into_outbox(&dir) {
+                        let _ = writeln!(err, "{m}");
+                    }
+                    Ok(format!(
+                        r#"{{"index":{},"size":{},"root":"{}"}}"#,
+                        r.index, r.size, r.root
+                    ))
+                }
                 Err(e) => return work_err(e, err),
             }
         }
         "replay" => match work::replay_outbox(&dir, now) {
-            Ok(n) => Ok(format!("appended {n}")),
+            Ok(n) => match work::look_into_outbox(&dir) {
+                Ok(_) => Ok(format!("appended {n}")),
+                Err(e) => {
+                    if n > 0 {
+                        let _ = writeln!(out, "appended {n}");
+                    }
+                    return work_err(e, err);
+                }
+            },
             Err(e) => return work_err(e, err),
         },
         "status" => {
             // what waits in the outbox and what was set aside; any entry set aside makes the status fail
-            let st = work::outbox_status(&dir);
+            let st = match work::look_into_outbox(&dir) {
+                Ok(st) => st,
+                Err(e) => return work_err(e, err),
+            };
             let _ = writeln!(out, "pending={} stuck={}", st.pending, st.stuck.len());
             for (name, reason) in &st.stuck {
                 let _ = writeln!(out, "stuck {name} {reason}");
+            }
+            if st.unfinished > 0 {
+                let _ = writeln!(out, "unfinished {}", st.unfinished);
             }
             return i32::from(!st.stuck.is_empty());
         }

@@ -63,6 +63,23 @@ for c in $(seq 1 60); do
   for _ in $(seq 1 $((RANDOM % 4 + 1))); do set -- "$@" "${KINDS[$((RANDOM % ${#KINDS[@]}))]}"; done
   case_of "mix-$c" "$@"
 done
+# What a stopped key writer left beside a key (a second name of it, or a key that never got its name) does not go along, and is named.
+d="$W/left"; n="$d/node"
+mkdir -p "$n/ledger" && echo key > "$n/platinum.key" && ln "$n/platinum.key" "$n/.platinum.key.tmp-4242-0"
+for k in decisions evidence council; do echo other > "$n/.$k.key.tmp-7-1"; done
+# names of another form, or below: they are not such leftovers
+others=(.platinum.key.tmp-4242-x .platinum.key.tmp-4242 .platinum.key.tmp-4242-0.bak .other.key.tmp-1-1 platinum.key.tmp-1-1 ledger/.platinum.key.tmp-1-1)
+for o in "${others[@]}"; do echo x > "$n/$o"; done
+was=$(cd "$n" && find . | sort)
+out=$(sh "$B" backup "$n" "$d/a.tar" 2>&1) || bad "leftovers: no backup: $out"
+held=$(tar -tf "$d/a.tar" | sed -n 's|^\./node/||p')
+for l in .platinum.key.tmp-4242-0 .decisions.key.tmp-7-1 .evidence.key.tmp-7-1 .council.key.tmp-7-1; do
+  if printf '%s\n' "$held" | grep -qxF -- "$l"; then bad "leftovers: the archive holds $l"; fi
+  printf '%s\n' "$out" | grep -qF -- "left out: $l " || bad "leftovers: $l is not named"
+done
+for o in platinum.key "${others[@]}"; do printf '%s\n' "$held" | grep -qxF -- "$o" || bad "leftovers: the archive lacks $o"; done
+[ "$(printf '%s\n' "$out" | grep -c '^left out: ')" = 4 ] || bad "leftovers: other names are called left out"
+[ "$(cd "$n" && find . | sort)" = "$was" ] || bad "leftovers: the node was changed"
 [ $fail -ne 0 ] || ok "backup and restore agree on $(ls "$W/c" | wc -l) node directories"
 echo "work directory: $W"
 exit $fail

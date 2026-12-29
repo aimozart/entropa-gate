@@ -4,7 +4,9 @@ use entropa_core::anchor::{sign_v2, AnyCheckpoint};
 use entropa_core::merkle::{self, leaf_hash};
 use entropa_core::transparency_log::TransparencyLog;
 use entropa_core::Probe;
-use entropa_ledger::{read_raw, read_raw_with, LedgerError, MAX_CHECKPOINT_LINE, MAX_RECORD_LINE};
+use entropa_ledger::{
+    read_raw, read_raw_live, read_raw_with, LedgerError, MAX_CHECKPOINT_LINE, MAX_RECORD_LINE,
+};
 use std::path::PathBuf;
 
 fn dir(tag: &str) -> PathBuf {
@@ -201,4 +203,32 @@ fn r6_a_file_that_cannot_be_opened_for_another_reason_than_missing_is_an_io_erro
         return;
     }
     assert!(matches!(r, Err(LedgerError::Io(_))), "{r:?}");
+}
+
+#[test]
+fn r7_the_live_reader_hands_out_each_record_once_while_it_waits_and_ends_when_nothing_comes() {
+    let d = dir("r7");
+    let half = "61".repeat(8);
+    // two records, then half a line that is finished a moment later, then no checkpoint ever
+    put(&d, "records.log", format!("6161\n6262\n{half}").as_bytes());
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    let begun = std::time::Instant::now();
+    let raw = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(d.join("records.log"))
+                .unwrap()
+                .write_all(b"6363\n6464\n")
+                .unwrap();
+        });
+        read_raw_live(&d, &mut |b| seen.push(b.to_vec())).unwrap()
+    });
+    assert!(begun.elapsed() < std::time::Duration::from_secs(10));
+    let want: [&[u8]; 4] = [b"aa", b"bb", b"aaaaaaaacc", b"dd"];
+    assert_eq!(seen, want);
+    assert_eq!((raw.leaves.len(), raw.checkpoints.len()), (4, 0));
+    assert_eq!(read_raw(&d).unwrap(), raw, "both readers agree about it");
 }

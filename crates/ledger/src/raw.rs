@@ -3,8 +3,10 @@ use crate::LedgerError;
 use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
 use entropa_core::merkle::{leaf_hash, Hash};
 use entropa_core::transparency_log::Checkpoint;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The longest record line read (hex of a 64 KiB record, and the newline).
 pub const MAX_RECORD_LINE: usize = 2 * 64 * 1024 + 2;
@@ -25,41 +27,77 @@ fn corrupt(what: &str) -> LedgerError {
     LedgerError::Corrupt(what.to_string())
 }
 
-/// Every line of a file, each read with a hard length limit; a missing file has no lines; a last line without its newline is refused.
-fn bounded_lines(
-    path: &Path,
+/// How long [`read_raw_live`] waits between two looks when nothing was added,
+const LIVE_WAIT: Duration = Duration::from_millis(5);
+/// giving up after this many looks in a row with nothing added (0.2 s),
+const LIVE_IDLE_WAITS: u32 = 40;
+/// or after this many looks in all, while lines go on arriving.
+const LIVE_LOOKS: u32 = 400;
+
+/// The lines of one ledger file, each read with a hard length limit. A missing file has no lines. The file stays open, so a later
+/// [`Lines::read_more`] goes on where the last one stopped and hands out every line once.
+struct Lines {
+    path: PathBuf,
     max: usize,
-    mut each: impl FnMut(&[u8]) -> Result<(), LedgerError>,
-) -> Result<(), LedgerError> {
-    let f = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(LedgerError::Io("a ledger file cannot be read".into())),
-    };
-    let mut r = BufReader::new(f);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        let n = r
-            .by_ref()
-            .take(max as u64 + 1)
-            .read_until(b'\n', &mut buf)
-            .map_err(|_| LedgerError::Io("a ledger file cannot be read".into()))?;
-        if n == 0 {
-            return Ok(());
+    file: Option<BufReader<File>>,
+    /// The start of a last line that has no newline yet.
+    part: Vec<u8>,
+}
+
+impl Lines {
+    fn new(path: PathBuf, max: usize) -> Lines {
+        Lines {
+            path,
+            max,
+            file: None,
+            part: Vec::new(),
         }
-        if buf.last() != Some(&b'\n') {
-            return Err(corrupt(if buf.len() > max {
-                "a line is too long"
-            } else {
-                "file ends with a partial line"
-            }));
+    }
+
+    /// Read what there is now; whether anything was there.
+    fn read_more(
+        &mut self,
+        mut each: impl FnMut(&[u8]) -> Result<(), LedgerError>,
+    ) -> Result<bool, LedgerError> {
+        let unreadable = || LedgerError::Io("a ledger file cannot be read".into());
+        let r = match &mut self.file {
+            Some(r) => r,
+            None => match File::open(&self.path) {
+                Ok(f) => self.file.insert(BufReader::new(f)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(_) => return Err(unreadable()),
+            },
+        };
+        let mut any = false;
+        loop {
+            let left = (self.max + 1).saturating_sub(self.part.len());
+            let n = r
+                .by_ref()
+                .take(left as u64)
+                .read_until(b'\n', &mut self.part)
+                .map_err(|_| unreadable())?;
+            if n == 0 {
+                return Ok(any);
+            }
+            any = true;
+            let ended = self.part.last() == Some(&b'\n');
+            if ended {
+                self.part.pop();
+            }
+            if self.part.len() > self.max {
+                return Err(corrupt("a line is too long"));
+            }
+            if !ended {
+                return Ok(any);
+            }
+            each(&self.part)?;
+            self.part.clear();
         }
-        buf.pop();
-        if buf.len() > max {
-            return Err(corrupt("a line is too long"));
-        }
-        each(&buf)?;
+    }
+
+    /// Whether the last line read so far has no newline.
+    fn cut(&self) -> bool {
+        !self.part.is_empty()
     }
 }
 
@@ -207,25 +245,77 @@ pub fn read_raw_with(
     dir: &Path,
     on_record: &mut dyn FnMut(&[u8]),
 ) -> Result<RawLedger, LedgerError> {
+    read(dir, on_record, false)
+}
+
+/// Like [`read_raw_with`], for a ledger that a writer may be appending to. A record is written before the checkpoint over it, so a
+/// reader can meet a line that is not finished, or one file ahead of the other. While that is so, this reader goes ON reading where it
+/// stopped in both files, until they meet or a short time has passed (40 looks 5 ms apart with nothing added, 400 looks in all). It reads no line
+/// twice (each record goes to `on_record` once), leaves out nothing it has read, and decides nothing: a fault that stays is in the
+/// result, or is the same error, as with `read_raw_with`.
+pub fn read_raw_live(
+    dir: &Path,
+    on_record: &mut dyn FnMut(&[u8]),
+) -> Result<RawLedger, LedgerError> {
+    read(dir, on_record, true)
+}
+
+/// How many records a checkpoint covers.
+fn covered(cp: &AnyCheckpoint) -> usize {
+    match cp {
+        AnyCheckpoint::V1(c) => c.size,
+        AnyCheckpoint::V2(c) => c.size,
+        AnyCheckpoint::V3(c) => c.size,
+    }
+}
+
+fn read(
+    dir: &Path,
+    on_record: &mut dyn FnMut(&[u8]),
+    live: bool,
+) -> Result<RawLedger, LedgerError> {
     let mut leaves = Vec::new();
-    bounded_lines(&dir.join("records.log"), MAX_RECORD_LINE, |l| {
-        let text = std::str::from_utf8(l).map_err(|_| corrupt("a record line is not hex"))?;
-        if text.bytes().any(|b| b.is_ascii_uppercase()) {
-            return Err(corrupt("a record line is not lower-case hex"));
+    let mut checkpoints: Vec<AnyCheckpoint> = Vec::new();
+    let mut records = Lines::new(dir.join("records.log"), MAX_RECORD_LINE);
+    let mut signed = Lines::new(dir.join("checkpoints.log"), MAX_CHECKPOINT_LINE);
+    let mut idle = 0;
+    let mut looks = 0;
+    loop {
+        looks += 1;
+        let mut added = records.read_more(|l| {
+            let text = std::str::from_utf8(l).map_err(|_| corrupt("a record line is not hex"))?;
+            if text.bytes().any(|b| b.is_ascii_uppercase()) {
+                return Err(corrupt("a record line is not lower-case hex"));
+            }
+            let bytes = hex::decode(text).map_err(|_| corrupt("a record line is not hex"))?;
+            if bytes.is_empty() || bytes.len() > MAX_RECORD_BYTES {
+                return Err(corrupt("a stored record is empty or too large"));
+            }
+            leaves.push(leaf_hash(&bytes));
+            on_record(&bytes);
+            Ok(())
+        })?;
+        if !records.cut() {
+            added |= signed.read_more(|l| {
+                checkpoints.push(parse_checkpoint(l)?);
+                Ok(())
+            })?;
         }
-        let bytes = hex::decode(text).map_err(|_| corrupt("a record line is not hex"))?;
-        if bytes.is_empty() || bytes.len() > MAX_RECORD_BYTES {
-            return Err(corrupt("a stored record is empty or too large"));
+        let cut = records.cut() || signed.cut();
+        let level = checkpoints.last().map_or(0, covered) == leaves.len();
+        if !live || (level && !cut) || looks >= LIVE_LOOKS || idle >= LIVE_IDLE_WAITS {
+            if cut {
+                return Err(corrupt("file ends with a partial line"));
+            }
+            break;
         }
-        leaves.push(leaf_hash(&bytes));
-        on_record(&bytes);
-        Ok(())
-    })?;
-    let mut checkpoints = Vec::new();
-    bounded_lines(&dir.join("checkpoints.log"), MAX_CHECKPOINT_LINE, |l| {
-        checkpoints.push(parse_checkpoint(l)?);
-        Ok(())
-    })?;
+        if added {
+            idle = 0;
+        } else {
+            idle += 1;
+            std::thread::sleep(LIVE_WAIT);
+        }
+    }
     // every v3 line must name the ledger in the header (and a header that is present must be valid)
     let header = crate::header::read_header(dir)?;
     crate::header::check_header(header.as_ref(), &checkpoints)?;

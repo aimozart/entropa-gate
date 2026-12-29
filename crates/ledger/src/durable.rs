@@ -189,7 +189,7 @@ pub mod seam {
         static DIR_SYNCS: Cell<u32> = const { Cell::new(0) };
         static DATA_SYNCS: Cell<u32> = const { Cell::new(0) };
         static RENAMES: Cell<u32> = const { Cell::new(0) };
-        static FAIL_NEXT_DIR_SYNC: Cell<bool> = const { Cell::new(false) };
+        static FAIL_DIR_SYNC_IN: Cell<u32> = const { Cell::new(0) };
         static WRITER_OPENS: Cell<u32> = const { Cell::new(0) };
     }
     /// Stores opened for writing by this thread so far (each reads and checks its whole ledger).
@@ -213,11 +213,19 @@ pub mod seam {
     }
     /// Make this thread's next directory sync fail.
     pub fn fail_next() {
-        FAIL_NEXT_DIR_SYNC.with(|f| f.set(true));
+        fail_after(0);
+    }
+    /// Let this thread's next `n` directory syncs pass and make the one after them fail.
+    pub fn fail_after(n: u32) {
+        FAIL_DIR_SYNC_IN.with(|f| f.set(n + 1));
     }
     pub(crate) fn note_dir_sync() -> bool {
         DIR_SYNCS.with(|c| c.set(c.get() + 1));
-        FAIL_NEXT_DIR_SYNC.with(|f| f.replace(false))
+        FAIL_DIR_SYNC_IN.with(|f| {
+            let left = f.get();
+            f.set(left.saturating_sub(1));
+            left == 1
+        })
     }
     pub(crate) fn note_data_sync() {
         DATA_SYNCS.with(|c| c.set(c.get() + 1));

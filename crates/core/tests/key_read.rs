@@ -1,7 +1,7 @@
 //! A key file is opened once: its mode is checked on the OPEN handle and the key is read from that same handle, so a file
 //! swapped in at the path between the check and the read is never the one used.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use entropa_core::key_read::{read_checked, KeyRead};
+use entropa_core::key_read::{open_lock, read_checked, HeldLock, KeyRead};
 use std::path::PathBuf;
 
 fn dir(tag: &str) -> PathBuf {
@@ -71,4 +71,20 @@ fn k4_the_three_key_loads_use_the_one_open() {
             "{file} does not load its key through read_checked"
         );
     }
+}
+
+#[test]
+fn k5_a_held_lock_is_free_for_others_when_dropped_even_while_a_copy_of_the_file_is_open() {
+    let d = dir("held");
+    let at = d.join(".lock");
+    let open = || open_lock(&at, || std::fs::File::create_new(&at)).unwrap();
+    let f = open();
+    f.try_lock().unwrap();
+    // the copy a program being started holds is one of this kind
+    let copy = f.try_clone().unwrap();
+    let held = HeldLock::of(f);
+    assert!(open().try_lock().is_err(), "held");
+    drop(held);
+    assert!(open().try_lock().is_ok(), "the lock lived on in a copy");
+    drop(copy);
 }
