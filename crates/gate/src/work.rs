@@ -1356,7 +1356,7 @@ fn covers_every_record(logs: &[Option<ReadFile>; 3]) -> bool {
 /// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key. What is not there yet is left out;
 /// anything that is there but cannot be read is an error. Everything is read before anything is written, and a file is replaced
 /// whole, so a link at its name is not written through and a file copied onto itself keeps its content. Each ledger is copied as
-/// it is between two appends, also while a writer appends (see [`read_logs`]).
+/// it is between two appends, also while a writer appends (see `read_logs`).
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
     // before anything is written: a link where a directory goes would put the files somewhere else
