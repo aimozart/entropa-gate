@@ -1804,3 +1804,52 @@ fn t50_no_ledger_yet_reads_as_empty_and_a_link_to_a_ledger_folder_as_that_ledger
     export_work(&n.dir, &out).unwrap();
     assert_eq!(verify_work(&out).unwrap(), whole);
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t51_a_work_export_refuses_a_pipe_or_a_folder_where_a_file_goes_before_it_writes_anything() {
+    let mut wrong = Vec::new();
+    let public = ["node.pub", "work-trust.json", "approvals-directory.json"];
+    let of_a_ledger = ["records.log", "checkpoints.log", "witnesses.log"];
+    let mut sources: Vec<(&str, &str)> = public.iter().map(|f| ("", *f)).collect();
+    for sub in ["work", "approvals"] {
+        sources.extend(of_a_ledger.iter().map(|f| (sub, *f)));
+    }
+    for (sub, name) in sources {
+        for what in ["a pipe", "a folder"] {
+            let n = node();
+            let a = appr_dir(&n, None, true);
+            record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+            ask(&n, &a, ActionClass::Publish, NOW);
+            let at = n.dir.join(sub).join(name);
+            if at.exists() {
+                std::fs::remove_file(&at).unwrap();
+            }
+            if what == "a pipe" {
+                let made = std::process::Command::new("mkfifo").arg(&at).status();
+                assert!(made.unwrap().success());
+            } else {
+                std::fs::create_dir(&at).unwrap();
+            }
+            let (dir, out) = (n.dir.clone(), n._t.path().join("out"));
+            let to = out.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // a thread that waits on the pipe for ever ends with the test process
+            std::thread::spawn(move || tx.send(export_work(&dir, &to).map_err(|e| e.to_string())));
+            let case = format!("{what} at {sub}/{name}");
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Err(_) => wrong.push(format!("{case}: still waiting after 5 s")),
+                Ok(Ok(())) => wrong.push(format!("{case}: exported")),
+                Ok(Err(e)) if !e.contains(name) || !e.contains(sub) => {
+                    wrong.push(format!("{case}: not named: {e}"));
+                }
+                Ok(Err(_)) => {}
+            }
+            if out.exists() {
+                wrong.push(format!("{case}: something was written"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
