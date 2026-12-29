@@ -9,6 +9,14 @@ set -eu
 umask 077
 GATE=${GATE:-entropa-gate}
 die() { echo "refused: $*" >&2; exit 1; }
+# What an archive may hold. The one rule, judged on the archive itself, by backup (on the one it has just made) and by
+# restore: no path leaving the archive or holding two dots in a row, and nothing but plain files and directories.
+judge() {
+  list=$(tar -tf "$1") || die "not a readable archive"
+  case "$list" in /*|*"
+/"*|*..*) die "the archive names a path outside itself, or a name with two dots in a row" ;; esac
+  [ -z "$(tar -tvf "$1" | grep -v '^[-d]')" ] || die "the archive holds a link or a special file"
+}
 usage() { sed -n '2,8p' "$0" >&2; exit 2; }
 [ $# -ge 3 ] || usage
 cmd=$1; a=$2; b=$3; shift 3
@@ -27,12 +35,16 @@ case "$cmd" in
     [ -d "$a/ledger" ] || die "not a node directory: $a"
     [ ! -e "$b" ] || die "the archive already exists: $b"
     stage=$(mktemp -d)
-    cp -pR "$a" "$stage/node"
-    [ -z "$config" ] || cp "$config" "$stage/config"
+    mkdir "$stage/in"
+    cp -pR "$a" "$stage/in/node"
+    [ -z "$config" ] || cp "$config" "$stage/in/config"
     # the anchor is taken from the copy and the copy is checked: a copy cut by a writer at work is refused here
-    "$GATE" anchor export --dir "$stage/node" --out "$stage/anchor" --signed >/dev/null || die "cannot anchor the copy (is the node being written to? try again)"
-    "$GATE" check --dir "$stage/node" --anchor "$stage/anchor" --require-anchor >/dev/null || die "the copy does not check"
-    tar -C "$stage" -cf "$b" .
+    "$GATE" anchor export --dir "$stage/in/node" --out "$stage/in/anchor" --signed >/dev/null || die "cannot anchor the copy (is the node being written to? try again)"
+    "$GATE" check --dir "$stage/in/node" --anchor "$stage/in/anchor" --require-anchor >/dev/null || die "the copy does not check"
+    tar -C "$stage/in" -cf "$stage/archive" .
+    # an archive restore would refuse is no backup: it is judged before it is put where it was asked for
+    judge "$stage/archive"
+    mv "$stage/archive" "$b"
     echo "archive: $b"
     echo "sha256: $(sha256sum "$b" | cut -c1-64)"
     ;;
@@ -41,10 +53,7 @@ case "$cmd" in
     [ -f "$a" ] || die "no such archive: $a"
     [ ! -e "$b" ] || die "the target already exists: $b"
     [ "$(sha256sum "$a" | cut -c1-64)" = "$want" ] || die "the archive does not have that sha256"
-    list=$(tar -tf "$a") || die "not a readable archive"
-    case "$list" in /*|*"
-/"*|*..*) die "the archive names a path outside itself" ;; esac
-    [ -z "$(tar -tvf "$a" | grep -v '^[-d]')" ] || die "the archive holds a link or a special file"
+    judge "$a"
     stage=$(mktemp -d "$(dirname "$b")/.restore.XXXXXX")
     tar -C "$stage" -xpf "$a"
     set -- --anchor "$stage/anchor"
