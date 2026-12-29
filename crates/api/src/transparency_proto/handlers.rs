@@ -248,10 +248,12 @@ async fn admin_cancel_and_wipe(
 /// customer's own passwordless session (never another customer's).
 async fn customer_cancel_and_wipe(
     State(state): State<ProtoState>,
-    axum::extract::Extension(crate::dashboard::CustomerSlug(slug)): axum::extract::Extension<
-        crate::dashboard::CustomerSlug,
-    >,
+    axum::extract::Extension(session): axum::extract::Extension<crate::dashboard::CustomerSession>,
 ) -> axum::response::Response {
+    let slug = match session.partner().await {
+        Ok(p) => p.slug,
+        Err(refused) => return axum::response::IntoResponse::into_response(refused),
+    };
     match cancel_and_wipe(&state, &slug).await {
         Ok(()) => Json(serde_json::json!({
             "ok": true,
