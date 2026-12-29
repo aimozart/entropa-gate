@@ -2,7 +2,7 @@
 
 Each run below used a set that was run once and is spent: it is never reused, and nothing was tuned after the run. Where part of a set was run again, the row says so under its flaws (INS-3 is the example). Everything is **tested against** the frozen code of the day. A failed bar is reported as failed. The data file this page is generated from is checked against the original reports before it is written; the page is regenerated from it, not typed.
 
-25 runs, 138 bars, 28 failed bars. [evidence: docs/results/results.json]
+26 runs, 139 bars, 28 failed bars. [evidence: docs/results/results.json]
 
 ## Failed bars
 
@@ -36,6 +36,13 @@ Each run below used a set that was run once and is spent: it is never reused, an
 - A4c, needs_human recall: 7/100 missed (bar: 0 missed (recall 1.0)) - FAILED. [evidence: docs/results/results.json]
 
 ## All runs
+
+### T1: Access tokens, sealed attack round (design A)
+
+- Date 2026-12-29, 224 cases, set spent. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): The author of the set directs the project and knows the stated rules: this is not an outside review. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): Changed-byte cases are samples, not every byte. Keys are made at run time. [evidence: docs/results/results.json]
+- cases accepted that must be refused, in every class: 0/193 accepted wrongly (bar: 0 accepted wrongly) - passed. [evidence: docs/results/results.json]
 
 ### EG-12: Egress guard, round 12 (decode fix, default engine)
 

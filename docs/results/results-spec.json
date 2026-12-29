@@ -3489,7 +3489,16 @@
      "bar_verified": false,
      "result": "fail",
      "note": "Earlier build on the same set: 162 of 278. The default engine does not block a bare random token, hex string, base64 blob or grouped key in prose; it allows it with an advisory hint. The word-list gate is off by default.",
-     "checks": []
+     "checks": [
+      {
+       "file": "docs/research/EG12-round12-summary-2026-12-22.md",
+       "contains": "padding then base64 8/8 (0 of 8"
+      },
+      {
+       "file": "docs/research/EG12-round12-summary-2026-12-22.md",
+       "contains": "hex of key=value 27/27 (5 of 27)"
+      }
+     ]
     },
     {
      "name": "price rows refused",
@@ -3502,7 +3511,87 @@
      "checks": []
     }
    ],
-   "numbers_verified": false
+   "numbers_verified": false,
+   "notes": "From the summary, the two places the fix was aimed at, before then after: padded base64 0 of 8 blocked, then 8 of 8; hex of a key=value line 5 of 27, then 27 of 27."
+  },
+  {
+   "id": "T1",
+   "title": "Access tokens, sealed attack round (design A)",
+   "area": "access tokens",
+   "date": "2026-12-29",
+   "set_size": 224,
+   "set_size_note": "193 expected to be refused, 31 to be accepted; 15 classes",
+   "set_spent": true,
+   "set_flaws": [
+    "The author of the set directs the project and knows the stated rules: this is not an outside review.",
+    "Changed-byte cases are samples, not every byte. Keys are made at run time."
+   ],
+   "sources": [
+    {
+     "file": "EG-T1-token-round-prereg-2026-12-28.md",
+     "type": "pre-registration"
+    },
+    {
+     "file": "EG-T1-token-round-summary-2026-12-29.md",
+     "type": "summary"
+    },
+    {
+     "file": "EG-tok13-report-2026-12-29.json",
+     "type": "report (counts only)"
+    }
+   ],
+   "notes": "Reported, not a bar: 0 of 31 good tokens refused, and 0 of 224 cases refused for another reason than expected. Forecast before the run: 0 wrong acceptances, 0 to 4 other-reason refusals.",
+   "numbers_verified": true,
+   "verification_note": "Case total, wrong-acceptance count and other-refusal count are checked against the counts-only report. The split of 193 to refuse and 31 to accept is from the set's author and is not checked: the report has no such count.",
+   "bars": [
+    {
+     "name": "cases accepted that must be refused, in every class",
+     "numerator": 0,
+     "denominator": 193,
+     "meaning": "accepted wrongly",
+     "bar": "0 accepted wrongly",
+     "bar_verified": true,
+     "result": "pass",
+     "checks": [
+      {
+       "file": "EG-tok13-report-2026-12-29.json",
+       "path": "cases",
+       "equals": 224,
+       "is": "set_size"
+      },
+      {
+       "file": "EG-tok13-report-2026-12-29.json",
+       "sum": "accepted_wrongly",
+       "equals": 0,
+       "is": "numerator"
+      },
+      {
+       "file": "EG-tok13-report-2026-12-29.json",
+       "sum": "n",
+       "equals": 224,
+       "is": "set_size"
+      },
+      {
+       "file": "EG-tok13-report-2026-12-29.json",
+       "sum": "refused_wrongly_or_other_reason",
+       "equals": 0
+      },
+      {
+       "file": "EG-tok13-report-2026-12-29.json",
+       "path": "set_sha256",
+       "equals": "997339fce06ea395519390ff303984aa4233182526891b2f57e466c2f012f23a"
+      },
+      {
+       "file": "EG-T1-token-round-prereg-2026-12-28.md",
+       "contains": "997339fce06ea395519390ff303984aa4233182526891b2f57e466c2f012f23a"
+      },
+      {
+       "file": "EG-T1-token-round-prereg-2026-12-28.md",
+       "contains": "BINDING BAR: zero cases accepted wrongly"
+      }
+     ]
+    }
+   ]
   }
  ]
 }
