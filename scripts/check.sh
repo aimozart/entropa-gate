@@ -23,6 +23,7 @@ scripts/tests/no-urandom-keys.sh
 scripts/tests/cfg-unix-tests.sh
 scripts/tests/ci-browser-verifier.sh
 scripts/tests/actions-pinned.sh
+scripts/tests/node-backup-rule.sh
 scripts/tests/approval-vectors.sh
 scripts/tests/served-pages-safe.sh
 scripts/tests/no-urandom.sh
