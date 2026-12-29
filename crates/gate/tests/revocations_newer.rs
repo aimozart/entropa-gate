@@ -69,6 +69,15 @@ fn bob_refused(n: &Node) -> bool {
     )
 }
 
+/// With a newest file that is damaged nothing is recorded at all, and the list in force is still the one that revokes bob.
+fn nothing_recorded(n: &Node, in_force: &[u8]) -> bool {
+    std::fs::read(n.dir.join("work-revocations.bin")).unwrap() == in_force
+        && matches!(
+            record_work(&n.dir, &bob(n), &finding("f"), NOW + 20),
+            Err(WorkError::Refused("revocation_invalid"))
+        )
+}
+
 // Unix only: makes a node key, and key files are refused off Unix
 #[cfg(unix)]
 #[test]
@@ -213,7 +222,7 @@ fn rn6_a_cut_newest_time_never_lets_an_older_list_back_in_and_the_refusal_says_w
                 }
             }
         }
-        assert!(bob_refused(&n) || !wrong.is_empty());
+        assert!(nothing_recorded(&n, &revoking_bob(&n, NOW + 10)) || !wrong.is_empty());
     }
     assert!(
         wrong.is_empty(),
@@ -223,6 +232,7 @@ fn rn6_a_cut_newest_time_never_lets_an_older_list_back_in_and_the_refusal_says_w
     );
     // put right again, the node goes on
     std::fs::write(&file, &whole).unwrap();
+    assert!(bob_refused(&n));
     set_revocations(&n.dir, &revoking_bob(&n, NOW + 11)).unwrap();
 }
 
@@ -247,7 +257,7 @@ fn rn7_an_empty_or_missing_newest_time_never_lets_an_older_list_in_the_list_in_f
             "{at}: {e}"
         );
     }
-    assert!(bob_refused(&n));
+    assert!(nothing_recorded(&n, &revoking_bob(&n, NOW + 10)));
     // missing: the list in force says how new it is
     let n = node();
     set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
@@ -285,8 +295,9 @@ fn rn8_a_newest_file_cut_at_a_line_never_lets_an_older_list_of_the_issuer_in_for
             set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 9)).is_err(),
             "an older list was taken with only {other:?} kept"
         );
-        assert!(bob_refused(&n));
+        assert!(nothing_recorded(&n, &revoking_bob(&n, NOW + 10)));
         set_revocations(&n.dir, &revoking_bob(&n, NOW + 11)).unwrap();
+        assert!(bob_refused(&n));
         assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
     }
     assert!((1..12).contains(&cut_first), "only one order was tried");
