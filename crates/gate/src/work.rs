@@ -1087,13 +1087,64 @@ pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
 /// Copy `from` to `dir/name`, keeping its permissions. The bytes are read first and the file is replaced whole, so a link
 /// at the name is not written through and a file copied onto itself keeps its content.
 fn export_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
+    export_bytes(from, &std::fs::read(from)?, dir, name)
+}
+/// Like [`export_file`], with the bytes of `from` already read.
+fn export_bytes(from: &Path, bytes: &[u8], dir: &Path, name: &str) -> std::io::Result<()> {
     let permissions = std::fs::metadata(from)?.permissions();
-    let bytes = std::fs::read(from)?;
-    entropa_ledger::durable::replace_durably(dir, name, &bytes)?;
+    entropa_ledger::durable::replace_durably(dir, name, bytes)?;
     std::fs::set_permissions(dir.join(name), permissions)
 }
 
-/// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
+/// The files of a ledger an export copies, in the order a writer appends to them.
+const LOGS: [&str; 3] = ["records.log", "checkpoints.log", "witnesses.log"];
+/// An export that meets a ledger in the middle of an append reads it again this many times at most,
+const EXPORT_WAITS: u32 = 20;
+/// this long apart.
+const EXPORT_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// The bytes of each of [`LOGS`] in `from` (`None` for one that is not there), read again while a writer is appending: until no
+/// file changed during the read and the last checkpoint counts every record. No lock is taken. A ledger that stays otherwise (a
+/// writer died, a file is damaged) is returned as it is after the last wait, nothing cut: verify says what is wrong with it.
+fn read_logs(from: &Path) -> std::io::Result<[Option<Vec<u8>>; 3]> {
+    let mut waits = 0;
+    loop {
+        let mut logs = [None, None, None];
+        for (log, name) in logs.iter_mut().zip(LOGS) {
+            let path = from.join(name);
+            if path.exists() {
+                *log = Some(std::fs::read(path)?);
+            }
+        }
+        let unchanged = logs.iter().zip(LOGS).all(|(log, name)| {
+            let now = std::fs::metadata(from.join(name)).map_or(0, |m| m.len());
+            now == log.as_ref().map_or(0, |b| b.len() as u64)
+        });
+        if (unchanged && covers_every_record(&logs)) || waits == EXPORT_WAITS {
+            return Ok(logs);
+        }
+        waits += 1;
+        std::thread::sleep(EXPORT_WAIT);
+    }
+}
+
+/// Whether every line is whole and the last checkpoint counts as many records as there are. Only to see an append under way:
+/// nothing here is checked as verify checks it.
+fn covers_every_record(logs: &[Option<Vec<u8>>; 3]) -> bool {
+    let [records, checkpoints, witnesses] = logs.each_ref().map(|l| l.as_deref().unwrap_or(b""));
+    let whole = |b: &[u8]| b.is_empty() || b.ends_with(b"\n");
+    let counted = match checkpoints.split(|b| *b == b'\n').rfind(|l| !l.is_empty()) {
+        None => Some(0),
+        Some(line) => serde_json::from_slice::<Value>(line)
+            .ok()
+            .and_then(|c| c["size"].as_u64()),
+    };
+    let held = records.iter().filter(|b| **b == b'\n').count() as u64;
+    [records, checkpoints, witnesses].into_iter().all(whole) && counted == Some(held)
+}
+
+/// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key. Each ledger is copied as it
+/// is between two appends, also while a writer appends (see [`read_logs`]).
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
     std::fs::create_dir_all(out).map_err(|_| fail())?;
@@ -1108,9 +1159,10 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
             continue;
         }
         std::fs::create_dir_all(out.join(sub)).map_err(|_| fail())?;
-        for f in ["records.log", "checkpoints.log", "witnesses.log"] {
-            if from.join(f).exists() {
-                export_file(&from.join(f), &out.join(sub), f).map_err(|_| fail())?;
+        let logs = read_logs(&from).map_err(|_| fail())?;
+        for (log, f) in logs.iter().zip(LOGS) {
+            if let Some(bytes) = log {
+                export_bytes(&from.join(f), bytes, &out.join(sub), f).map_err(|_| fail())?;
             }
         }
     }
