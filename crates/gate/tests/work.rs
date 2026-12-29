@@ -1618,6 +1618,9 @@ fn an_outbox_entry_with_a_known_field_of_the_wrong_kind_goes_to_stuck_and_never_
         ("pr", "\"18\""),
         ("pr", "-1"),
         ("pr", "1.0"),
+        // a field no event has would be lost the same way
+        ("note", "\"x\""),
+        ("note", "null"),
     ] {
         let n = node();
         let out = n.dir.join("outbox");

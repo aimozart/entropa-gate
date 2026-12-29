@@ -4,7 +4,7 @@
 //! does not read refuses every set (fail closed). Test keys only; no network.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_core::Probe;
-use entropa_gate::work::{configure, record_work, set_revocations, WorkError};
+use entropa_gate::work::{configure, configure_replace, record_work, set_revocations, WorkError};
 use entropa_ledger::Handle;
 use entropa_tokens::{empty_revocations, issue_a, issue_revocations, Claims, Reason, Tier};
 use std::path::PathBuf;
@@ -224,4 +224,151 @@ fn rn6_a_cut_newest_time_never_lets_an_older_list_back_in_and_the_refusal_says_w
     // put right again, the node goes on
     std::fs::write(&file, &whole).unwrap();
     set_revocations(&n.dir, &revoking_bob(&n, NOW + 11)).unwrap();
+}
+
+const NEWEST: &str = "work-revocations.newest";
+const IN_FORCE: &str = "work-revocations.bin";
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn7_an_empty_or_missing_newest_time_never_lets_an_older_list_in_the_list_in_force_has_its_own() {
+    // empty: the node never writes that, so nothing is taken until it is put right
+    let n = node();
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    std::fs::write(n.dir.join(NEWEST), "").unwrap();
+    for at in [NOW + 5, NOW + 11] {
+        let e = format!(
+            "{:?}",
+            set_revocations(&n.dir, &empty_revocations(&n.issuer, at))
+        );
+        assert!(
+            e.contains(NEWEST) && e.contains("put it right"),
+            "{at}: {e}"
+        );
+    }
+    assert!(bob_refused(&n));
+    // missing: the list in force says how new it is
+    let n = node();
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    std::fs::rename(n.dir.join(NEWEST), n.dir.join("away")).unwrap();
+    assert!(
+        set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 9)).is_err(),
+        "an older list was taken"
+    );
+    assert!(bob_refused(&n));
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+    set_revocations(&n.dir, &revoking_bob(&n, NOW + 11)).unwrap();
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn8_a_newest_file_cut_at_a_line_never_lets_an_older_list_of_the_issuer_in_force_in() {
+    // the two key ids sort either way, so both the first and the last line are the one cut in some round
+    let mut cut_first = 0;
+    for _ in 0..12 {
+        let mut n = node();
+        n.issuer = Probe::spawn();
+        let subjects = [("bob", Handle::BuilderAgent)];
+        configure_replace(&n.dir, &n.issuer.pubkey_hex(), AUD, &subjects).unwrap();
+        set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
+        let file = n.dir.join(NEWEST);
+        let whole = std::fs::read_to_string(&file).unwrap();
+        let mine = format!(" {}\n", NOW + 10);
+        let lines: Vec<&str> = whole.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), 2);
+        cut_first += usize::from(lines[0].ends_with(&mine));
+        let other: String = lines.into_iter().filter(|l| !l.ends_with(&mine)).collect();
+        std::fs::write(&file, &other).unwrap();
+        assert!(
+            set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 9)).is_err(),
+            "an older list was taken with only {other:?} kept"
+        );
+        assert!(bob_refused(&n));
+        set_revocations(&n.dir, &revoking_bob(&n, NOW + 11)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 2);
+    }
+    assert!((1..12).contains(&cut_first), "only one order was tried");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn9_a_list_in_force_that_does_not_read_can_be_replaced_only_while_the_newest_time_is_kept() {
+    let n = node();
+    let good = revoking_bob(&n, NOW + 10);
+    set_revocations(&n.dir, &good).unwrap();
+    let newest = std::fs::read(n.dir.join(NEWEST)).unwrap();
+    let broken = [
+        ("empty", Vec::new()),
+        ("cut", good[..good.len() / 2].to_vec()),
+        ("not a list", b"{}".to_vec()),
+        ("an earlier time over the same signature", {
+            let t = String::from_utf8(good.clone()).unwrap();
+            t.replace(
+                &format!("\"issued_at\":{}", NOW + 10),
+                &format!("\"issued_at\":{}", NOW + 1),
+            )
+            .into_bytes()
+        }),
+    ];
+    for (what, bytes) in broken {
+        assert_ne!(bytes, good, "{what}");
+        std::fs::write(n.dir.join(IN_FORCE), &bytes).unwrap();
+        // without the newest time nothing says how old the list in force was
+        std::fs::rename(n.dir.join(NEWEST), n.dir.join("away")).unwrap();
+        for at in [NOW + 5, NOW + 11] {
+            let e = format!(
+                "{:?}",
+                set_revocations(&n.dir, &empty_revocations(&n.issuer, at))
+            );
+            assert!(
+                e.contains(IN_FORCE) && e.contains(".prev-"),
+                "{what}, {at}: {e}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(n.dir.join(IN_FORCE)).unwrap(),
+            bytes,
+            "{what}"
+        );
+        // with it, an older one is refused and a current one repairs the node
+        std::fs::write(n.dir.join(NEWEST), &newest).unwrap();
+        assert!(
+            set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 9)).is_err(),
+            "{what}: an older list was taken"
+        );
+        set_revocations(&n.dir, &good).unwrap();
+        assert!(bob_refused(&n), "{what}");
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rn10_a_trust_file_with_an_unknown_or_repeated_field_is_not_a_trust() {
+    let n = node();
+    let file = n.dir.join("work-trust.json");
+    let whole = std::fs::read_to_string(&file).unwrap();
+    let subjects = r#""subjects":{"bob":"builder-agent"}"#;
+    assert!(whole.contains(subjects), "{whole}");
+    for more in [
+        r#""note":"x""#,
+        r#""subjects":{"mallory":"builder-agent"}"#,
+        r#""audience":"another""#,
+    ] {
+        for text in [
+            whole.replacen('{', &format!("{{{more},"), 1),
+            whole.replace(subjects, &format!("{subjects},{more}")),
+        ] {
+            std::fs::write(&file, &text).unwrap();
+            let r = set_revocations(&n.dir, &empty_revocations(&n.issuer, NOW + 1));
+            assert!(r.is_err(), "taken with {text}");
+            let r = record_work(&n.dir, &bob(&n), &finding("f"), NOW + 2);
+            assert!(r.is_err(), "recorded with {text}: {r:?}");
+        }
+    }
+    std::fs::write(&file, &whole).unwrap();
+    record_work(&n.dir, &bob(&n), &finding("f"), NOW + 2).unwrap();
 }
