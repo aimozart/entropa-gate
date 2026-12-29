@@ -670,7 +670,12 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
             let mut b = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-            b.create(&d).map_err(|_| fail())?;
+            match b.create(&d) {
+                Ok(()) => {}
+                // made at the same moment by another record; checked below like one that was there before
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(fail()),
+            }
         }
         if !plain_dir(&d) || !owner_only_writable(dir, &d) {
             return Err(fail());
