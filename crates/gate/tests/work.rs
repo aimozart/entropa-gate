@@ -1909,6 +1909,57 @@ fn t52_an_outbox_entry_with_a_key_given_twice_is_set_aside_and_never_recorded() 
 // Unix only: makes a node key, and key files are refused off Unix
 #[cfg(unix)]
 #[test]
+fn t55_an_outbox_entry_with_a_field_the_node_never_writes_is_set_aside_and_never_recorded() {
+    let mut wrong = Vec::new();
+    let id = format!("{:032x}", 2);
+    let work = |more: &str| {
+        format!(
+            r#""work":{{"event":"finding","subject":"bob","token_id":"{id}","id":"f-1","severity":"low","counts":[]{more}}}"#
+        )
+    };
+    let entry = |head: &str, work: &str| format!(r#"{{"handle":"builder-agent",{head},{work}}}"#);
+    let ts = format!(r#""ts":{NOW}"#);
+    let cases = [
+        ("control", entry(&ts, &work("")), Ok(1)),
+        (
+            "beside the three fields",
+            entry(&format!(r#"{ts},"note":"x""#), &work("")),
+            Ok(0),
+        ),
+        (
+            "with no value",
+            entry(&format!(r#"{ts},"note":null"#), &work("")),
+            Ok(0),
+        ),
+        ("in the work", entry(&ts, &work(r#","note":"x""#)), Ok(0)),
+    ];
+    for (what, text, want) in cases {
+        let n = node();
+        let out = n.dir.join("outbox");
+        std::fs::create_dir(&out).unwrap();
+        // Unix only: the outbox must be the owner's alone
+        std::fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        std::fs::create_dir(out.join("done")).unwrap();
+        std::fs::set_permissions(
+            out.join("done"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        std::fs::write(out.join("00000001.json"), &text).unwrap();
+        let taken = replay_outbox(&n.dir, NOW);
+        let kept = std::fs::read_to_string(out.join("stuck/00000001.json")).ok();
+        let set_aside = kept.as_deref() == Some(text.as_str());
+        if taken != want || set_aside != (want == Ok(0)) {
+            wrong.push(format!("{what}: {taken:?}, set aside {set_aside}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
 fn t53_a_pipe_in_place_of_the_node_public_key_is_an_error_and_never_waited_for() {
     let n = node();
     let a = appr_dir(&n, None, true);

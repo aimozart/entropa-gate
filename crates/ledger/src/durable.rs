@@ -179,7 +179,7 @@ pub fn replace_durably(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<
 }
 
 /// Tests only (the ledger's unit tests, or the `sync-seam` feature, which only the tests of tiers, platinum and gate turn on and
-/// which a release build refuses): counts this thread's directory syncs, data syncs and renames, and can make the next directory
+/// which a release build refuses): counts this thread's directory syncs, data syncs, renames and stores opened for writing, and can make the next directory
 /// sync fail (a link into place counts as a rename). It only records; with no failure asked for, nothing behaves differently.
 #[cfg(any(test, feature = "sync-seam"))]
 #[doc(hidden)]
@@ -190,6 +190,14 @@ pub mod seam {
         static DATA_SYNCS: Cell<u32> = const { Cell::new(0) };
         static RENAMES: Cell<u32> = const { Cell::new(0) };
         static FAIL_NEXT_DIR_SYNC: Cell<bool> = const { Cell::new(false) };
+        static WRITER_OPENS: Cell<u32> = const { Cell::new(0) };
+    }
+    /// Stores opened for writing by this thread so far (each reads and checks its whole ledger).
+    pub fn writer_opens() -> u32 {
+        WRITER_OPENS.with(Cell::get)
+    }
+    pub(crate) fn note_writer_open() {
+        WRITER_OPENS.with(|c| c.set(c.get() + 1));
     }
     /// Directory syncs made by this thread so far.
     pub fn count() -> u32 {

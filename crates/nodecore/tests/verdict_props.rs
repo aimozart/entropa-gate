@@ -2,11 +2,16 @@
 //! signed are cut, mixed and damaged at random; whatever is still called OK must be what the key signed: every record one of its
 //! records, every checkpoint one of its checkpoints over exactly these records, the last one over them all. The reader of a directory
 //! and the reader of the same bytes must agree. PROPTEST_CASES sets the number of cases for a larger run.
+//!
+//! What the random changes of `vp1` reach: lines missing, doubled, moved, damaged, or taken from another of the known ledgers. They
+//! never sign anything, so however many they are, no wrong line that is well signed comes out of them. Those are `vp3`: ledgers
+//! signed here, right but for one thing, which must be refused for exactly that thing.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use entropa_core::anchor::{sign_v3, AnyCheckpoint};
+use entropa_core::anchor::{sign_v2, sign_v3, AnyCheckpoint};
 use entropa_core::merkle::{leaf_hash, root, Hash};
+use entropa_core::transparency_log::{encode_record, sign_checkpoint, Checkpoint};
 use entropa_core::Probe;
-use entropa_ledger::{Kind, LedgerStore, MemoryStore};
+use entropa_ledger::{encode_event, sign_event, Kind, LedgerStore, MemoryStore};
 use entropa_nodecore::{
     append, append_record_v2, append_v2, decision_fields, evidence_event, verify_ledger,
 };
@@ -268,6 +273,10 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
 
 /// The verdict on these files: read from a directory, and from the same bytes; the two must agree.
 fn verdict(f: &Files) -> Result<String, String> {
+    verdict_and_reason(f).0
+}
+/// The same, and what the reader of the bytes said: a directory that does not open does not say why.
+fn verdict_and_reason(f: &Files) -> (Result<String, String>, Result<String, String>) {
     let d = scratch();
     for (i, name) in NAMES.iter().enumerate() {
         std::fs::write(d.join(SUB).join(name), f.bytes(i)).unwrap();
@@ -289,7 +298,7 @@ fn verdict(f: &Files) -> Result<String, String> {
         "{from_dir:?} {from_bytes:?}"
     );
     std::fs::remove_dir_all(&d).unwrap();
-    from_dir
+    (from_dir, from_bytes)
 }
 
 /// Why files that were called OK are not what the key signed.
@@ -409,4 +418,518 @@ fn vp2_every_state_a_ledger_had_is_ok_and_only_with_its_own_key_and_use() {
             }
         }
     }
+}
+
+/// One thing wrong in a ledger that is signed right in every other way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Wrong {
+    /// A record signed by another key, under this key's checkpoints.
+    RecordKey,
+    /// A record whose label is not its event's kind.
+    RecordLabel,
+    /// A record of another use, signed by this key.
+    RecordKind,
+    /// A record with no label; one whose event is not written as the node writes it; one with a byte too many.
+    RecordNoLabel,
+    RecordText,
+    RecordBytes,
+    /// The last record has no checkpoint; or the last record is gone and its checkpoint is not.
+    NotCovered,
+    RecordGone,
+    /// A checkpoint signed by another key: one that names that key, or one that names this key; one this key signed that names the other.
+    SignedByOther,
+    SignedByOtherNamesThis,
+    NamesOther,
+    /// A checkpoint whose signature is this key's, for the same checkpoint with one value changed.
+    SignatureFor(Part),
+    /// A checkpoint over other records than these.
+    OtherRoot,
+    /// A checkpoint over fewer records than the one before.
+    Older,
+    /// A v2 or v3 checkpoint that skips a number, or that names another checkpoint as the one before.
+    Counter,
+    Link,
+    /// A v1 checkpoint after a v2 or v3 one; a v2 one after a v3 one.
+    BackToV1,
+    BackToV2,
+    /// A v3 checkpoint that names another ledger, or another role, than the v3 checkpoint before it.
+    OtherLog,
+    OtherRole,
+    /// The header is missing, or names another ledger or role than every v3 checkpoint.
+    NoHeader,
+    HeaderLog,
+    HeaderRole,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Time,
+    Size,
+    Root,
+    Counter,
+    Link,
+    Log,
+    Role,
+}
+use Wrong::*;
+const MATCH: &str = "a checkpoint does not match the records";
+const SIGNATURE: &str = "checkpoint {i}: signature does not verify";
+const HEADER: &str = "another ledger than the header";
+/// Each with what the refusal must say, so that it is refused for this and not for something else.
+const WRONG: [(Wrong, &str); 29] = [
+    (RecordKey, "record {i}: signature does not verify"),
+    (RecordLabel, "record {i}: not an accepted kind"),
+    (RecordKind, "record {i}: not an accepted kind"),
+    (RecordNoLabel, "record {i}: not an accepted kind"),
+    (RecordText, "record {i}: the event does not decode"),
+    (RecordBytes, "record {i}: undecodable"),
+    (NotCovered, "last checkpoint does not cover every record"),
+    (RecordGone, MATCH),
+    (SignedByOther, SIGNATURE),
+    (SignedByOtherNamesThis, SIGNATURE),
+    (NamesOther, SIGNATURE),
+    (SignatureFor(Part::Time), SIGNATURE),
+    (SignatureFor(Part::Size), SIGNATURE),
+    (SignatureFor(Part::Root), SIGNATURE),
+    (SignatureFor(Part::Counter), SIGNATURE),
+    (SignatureFor(Part::Link), SIGNATURE),
+    (SignatureFor(Part::Log), SIGNATURE),
+    (SignatureFor(Part::Role), SIGNATURE),
+    (OtherRoot, MATCH),
+    (Older, MATCH),
+    (Counter, MATCH),
+    (Link, MATCH),
+    (BackToV1, MATCH),
+    (BackToV2, MATCH),
+    (OtherLog, MATCH),
+    (OtherRole, MATCH),
+    (NoHeader, "without the ledger header"),
+    (HeaderLog, HEADER),
+    (HeaderRole, HEADER),
+];
+
+/// A ledger's checkpoints: the records each covers, and how many of them are v1 and v2 (the rest are v3).
+#[derive(Clone, Debug)]
+struct Shape {
+    sizes: Vec<usize>,
+    v1: usize,
+    v2: usize,
+}
+impl Shape {
+    fn version(&self, i: usize) -> u8 {
+        match i {
+            _ if i < self.v1 => 1,
+            _ if i < self.v1 + self.v2 => 2,
+            _ => 3,
+        }
+    }
+    fn has_v3(&self) -> bool {
+        self.sizes.len() > self.v1 + self.v2
+    }
+    /// Where `w` can be: a record for the first three, a checkpoint for the others.
+    fn places(&self, w: Wrong) -> Vec<usize> {
+        let n = self.sizes.len();
+        let version = |i: usize| self.version(i);
+        let after = |i: usize| i.checked_sub(1).map_or(0, version);
+        let all = 0..n;
+        match w {
+            RecordKey | RecordLabel | RecordKind | RecordNoLabel | RecordText | RecordBytes => {
+                (0..self.sizes[n - 1]).collect()
+            }
+            SignatureFor(Part::Counter | Part::Link) => all.filter(|i| version(*i) > 1).collect(),
+            SignatureFor(Part::Log | Part::Role) => all.filter(|i| version(*i) == 3).collect(),
+            SignedByOther | SignedByOtherNamesThis | NamesOther | SignatureFor(_) | OtherRoot => {
+                all.collect()
+            }
+            // the last one still covers every record, so nothing else is wrong
+            Older => all
+                .filter(|i| *i > 0 && i + 1 < n && self.sizes[i - 1] > 1)
+                .collect(),
+            Counter | Link => all.filter(|i| version(*i) > 1).collect(),
+            BackToV1 => all.filter(|i| after(*i) > 1).collect(),
+            BackToV2 => all.filter(|i| after(*i) == 3).collect(),
+            OtherLog | OtherRole => all.filter(|i| after(*i) == 3 && version(*i) == 3).collect(),
+            NotCovered | RecordGone => vec![0],
+            NoHeader | HeaderLog | HeaderRole => (0..usize::from(self.has_v3())).collect(),
+        }
+    }
+}
+
+struct Signed {
+    ours: Probe,
+    other: Probe,
+    /// Records as they are stored: right ones, and for each kind of wrong record one for each place.
+    good: Vec<Vec<u8>>,
+    bad: Vec<(Wrong, Vec<Vec<u8>>)>,
+}
+const MOST: usize = 6;
+fn signed() -> &'static Signed {
+    static S: OnceLock<Signed> = OnceLock::new();
+    S.get_or_init(|| {
+        let key = |b: u8| Probe::from_signing_key_hex(&format!("{b:02x}").repeat(32)).unwrap();
+        let (ours, other) = (key(4), key(5));
+        let evidence = |i: usize| evidence_event(&format!(r#"{{"kind":"evidence.policy","label":"policy_verdict","decision":"allow","reason":"within_limits","control":"hitrust_01_access_control","total":1,"passed":1,"flagged":0,"detail":"six","run_id":"{i:064x}","ts":{}}}"#, 1_800_000_000 + i), &ours.pubkey_hex()).unwrap();
+        let decision = |i: usize| decision_fields(&format!(r#"{{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"six","output":"o","run_id":"{i}","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1,"ts":{}}}"#, 1_800_000_000 + i), &ours.pubkey_hex()).unwrap();
+        let text = |by: &Probe, f: &entropa_ledger::EventFields| encode_event(&sign_event(by, f).unwrap()).unwrap();
+        let record = |by: &Probe, f: &entropa_ledger::EventFields, label: &str| {
+            encode_record(&text(by, f), Some(label)).unwrap()
+        };
+        let each = |make: &dyn Fn(usize) -> Vec<u8>| (0..=MOST).map(make).collect();
+        let right = |i: usize| evidence(i).kind.as_str();
+        let decided = decision(0).kind.as_str();
+        Signed {
+            good: each(&|i| record(&ours, &evidence(i), right(i))),
+            bad: vec![
+                (RecordKey, each(&|i| record(&other, &evidence(i), right(i)))),
+                (RecordLabel, each(&|i| record(&ours, &evidence(i), decided))),
+                (RecordKind, each(&|i| record(&ours, &decision(i), decided))),
+                (RecordNoLabel, each(&|i| encode_record(&text(&ours, &evidence(i)), None).unwrap())),
+                (RecordText, each(&|i| encode_record(&format!("{} ", text(&ours, &evidence(i))), Some(right(i))).unwrap())),
+                (RecordBytes, each(&|i| [record(&ours, &evidence(i), right(i)), vec![0]].concat())),
+            ],
+            ours,
+            other,
+        }
+    })
+}
+
+/// The ledger of this shape, signed line by line, with `wrong` at its place.
+fn make(shape: &Shape, wrong: Option<(Wrong, usize)>) -> Files {
+    let s = signed();
+    let here = |w: Wrong, i: usize| wrong == Some((w, i));
+    let anywhere = |w: Wrong| wrong.is_some_and(|(x, _)| x == w);
+    let n = shape.sizes[shape.sizes.len() - 1];
+    let bad = wrong.and_then(|(w, at)| s.bad.iter().find(|(b, _)| *b == w).map(|(_, r)| (at, r)));
+    let records: Vec<&Vec<u8>> = (0..n + usize::from(anywhere(NotCovered)))
+        .map(|i| match bad {
+            Some((at, bad)) if at == i => &bad[i],
+            _ => &s.good[i],
+        })
+        .collect();
+    let leaves: Vec<Hash> = records.iter().map(|r| leaf_hash(r)).collect();
+    let (mut counter, mut prev) = (0, [0u8; 32]);
+    let mut lines = Vec::new();
+    for (i, size) in shape.sizes.iter().enumerate() {
+        let size = if here(Older, i) {
+            shape.sizes[i - 1] - 1
+        } else {
+            *size
+        };
+        let over = if here(OtherRoot, i) {
+            leaf_hash(b"other")
+        } else {
+            root(&leaves[..size]).unwrap()
+        };
+        let ts = 1_800_000_100 + i as u64;
+        let version = match wrong {
+            Some((BackToV1, at)) if at == i => 1,
+            Some((BackToV2, at)) if at == i => 2,
+            _ => shape.version(i),
+        };
+        let by_other = here(SignedByOther, i) || here(SignedByOtherNamesThis, i);
+        let by = if by_other { &s.other } else { &s.ours };
+        let named = if here(SignedByOther, i) || here(NamesOther, i) {
+            &s.other
+        } else {
+            &s.ours
+        };
+        let number = counter + 1 + u64::from(here(Counter, i));
+        let link = if here(Link, i) { [0x77; 32] } else { prev };
+        let log = if here(OtherLog, i) { [0x4d; 32] } else { LOG };
+        let role = if here(OtherRole, i) {
+            "decisions"
+        } else {
+            "evidence"
+        };
+        // the signature is for these values: the line's own, but for the one that is to differ
+        let part = |p: Part| here(SignatureFor(p), i);
+        let another = |p: Part, h: Hash| if part(p) { [0x55; 32] } else { h };
+        let s_role = if part(Part::Role) { "decisions" } else { role };
+        let s_number = number + u64::from(part(Part::Counter));
+        let s_size = size + usize::from(part(Part::Size));
+        let s_ts = ts + u64::from(part(Part::Time));
+        let (s_over, s_link) = (another(Part::Root, over), another(Part::Link, link));
+        let line = match version {
+            1 => {
+                let mut c: Checkpoint = sign_checkpoint(by, &s_over, s_size, s_ts).unwrap();
+                (c.root, c.size, c.timestamp) = (over, size, ts);
+                c.proposer_pubkey = named.pubkey_hex();
+                serde_json::to_string(&c)
+            }
+            2 => {
+                let mut c = sign_v2(by, s_number, &s_link, &s_over, s_size, s_ts).unwrap();
+                (c.root, c.size, c.timestamp, c.counter, c.prev) = (over, size, ts, number, link);
+                c.proposer_pubkey = named.pubkey_hex();
+                (counter, prev) = (number, c.chain_digest());
+                serde_json::to_string(&c)
+            }
+            _ => {
+                let s_log = another(Part::Log, log);
+                let mut c =
+                    sign_v3(by, &s_log, s_role, s_number, &s_link, &s_over, s_size, s_ts).unwrap();
+                (c.root, c.size, c.timestamp, c.counter, c.prev) = (over, size, ts, number, link);
+                (c.log_id, c.role) = (log, role.to_string());
+                c.proposer_pubkey = named.pubkey_hex();
+                (counter, prev) = (number, c.chain_digest());
+                serde_json::to_string(&c)
+            }
+        };
+        lines.push(format!("{}\n", line.unwrap()).into_bytes());
+    }
+    let kept = records.len() - usize::from(anywhere(RecordGone));
+    let named = if anywhere(HeaderLog) { [0x4d; 32] } else { LOG };
+    let role = if anywhere(HeaderRole) {
+        "decisions"
+    } else {
+        "evidence"
+    };
+    Files {
+        lines: [
+            records[..kept]
+                .iter()
+                .map(|r| format!("{}\n", hex::encode(r)).into_bytes())
+                .collect(),
+            lines,
+            Vec::new(),
+        ],
+        header: (shape.has_v3() && !anywhere(NoHeader)).then(|| header(named, role)),
+    }
+}
+
+/// Whether these files are refused by both readers, for this reason; what they said when not.
+fn refused_for(f: &Files, why: &str) -> Result<(), String> {
+    match verdict_and_reason(f) {
+        (Err(_), Err(said)) if said.contains(why) => Ok(()),
+        said => Err(format!("{said:?}")),
+    }
+}
+
+#[test]
+fn vp3_a_ledger_with_one_well_signed_thing_wrong_is_refused_for_that_thing() {
+    let shape = (0..3usize, 0..4usize, 0..4usize)
+        .prop_filter("no checkpoint", |(a, b, c)| a + b + c > 0)
+        .prop_flat_map(|(v1, v2, v3)| {
+            prop::collection::vec(1..=MOST, v1 + v2 + v3).prop_map(move |mut sizes| {
+                sizes.sort_unstable();
+                Shape { sizes, v1, v2 }
+            })
+        });
+    let reached = std::cell::RefCell::new([0u32; WRONG.len()]);
+    let check = |shape: &Shape| -> Result<(), String> {
+        let ok = format!(
+            "OK records={} checkpoints={}",
+            shape.sizes[shape.sizes.len() - 1],
+            shape.sizes.len()
+        );
+        // control: with nothing wrong it is OK, so what is refused below is refused for the one thing
+        let said = verdict(&make(shape, None));
+        if said.as_ref() != Ok(&ok) {
+            return Err(format!("nothing wrong: {said:?}"));
+        }
+        for (k, (wrong, why)) in WRONG.iter().enumerate() {
+            for i in shape.places(*wrong) {
+                let f = make(shape, Some((*wrong, i)));
+                refused_for(&f, &why.replace("{i}", &i.to_string()))
+                    .map_err(|said| format!("{wrong:?} at {i}: {said}"))?;
+                reached.borrow_mut()[k] += 1;
+            }
+        }
+        Ok(())
+    };
+    // a shape with every kind of checkpoint and room for every wrong thing: none is left to chance
+    let full = Shape {
+        sizes: vec![1, 2, 3, 4, 4, 5, 6],
+        v1: 2,
+        v2: 2,
+    };
+    check(&full).unwrap();
+    assert!(reached.borrow().iter().all(|n| *n > 0), "{reached:?}");
+    let config = Config::default();
+    let mut runner = TestRunner::new(Config {
+        failure_persistence: None,
+        cases: config.cases.div_ceil(64),
+        ..config
+    });
+    runner
+        .run(&shape, |s| check(&s).map_err(TestCaseError::fail))
+        .unwrap();
+    println!(
+        "{} shapes, each wrong thing at so many places: {:?}",
+        runner.config().cases + 1,
+        reached.borrow()
+    );
+}
+
+/// A ledger is one text only: the same ledger written another way is refused too.
+#[test]
+fn vp4_a_right_ledger_written_in_another_text_is_refused() {
+    type Edit = fn(&mut Files);
+    let full = Shape {
+        sizes: vec![1, 2, 3, 4, 4, 5, 6],
+        v1: 2,
+        v2: 2,
+    };
+    let right = make(&full, None);
+    assert!(verdict(&right).is_ok());
+    fn edit(line: &mut Vec<u8>, from: &str, to: &str) {
+        let s = String::from_utf8(line.clone()).unwrap();
+        assert!(s.contains(from), "{from} is not in {s:.80}");
+        *line = s.replacen(from, to, 1).into_bytes();
+    }
+    fn head(f: &mut Files, from: &str, to: &str) {
+        let mut h = f.header.take().unwrap().into_bytes();
+        edit(&mut h, from, to);
+        f.header = Some(String::from_utf8(h).unwrap());
+    }
+    fn change_line(line: &mut Vec<u8>, change: fn(&mut serde_json::Map<String, Value>)) {
+        let mut v: Value = serde_json::from_slice(line).unwrap();
+        change(v.as_object_mut().unwrap());
+        *line = format!("{v}\n").into_bytes();
+    }
+    let cases: [(&str, &str, Edit); 27] = [
+        ("a record in capitals", "lower-case hex", |f| {
+            f.lines[0][2].make_ascii_uppercase()
+        }),
+        ("a record that is not hex", "not hex", |f| {
+            f.lines[0][2][0] = b'g'
+        }),
+        ("an empty record line", "empty or too large", |f| {
+            f.lines[0].insert(2, b"\n".to_vec())
+        }),
+        ("a record with a carriage return", "not hex", |f| {
+            f.lines[0][2].insert(2, b'\r')
+        }),
+        ("a cut last record", "partial line", |f| {
+            f.lines[0][5].truncate(9)
+        }),
+        ("a cut last checkpoint", "partial line", |f| {
+            f.lines[1][6].truncate(9)
+        }),
+        (
+            "an empty checkpoint line",
+            "a checkpoint line is not valid",
+            |f| f.lines[1].insert(2, b"\n".to_vec()),
+        ),
+        (
+            "a checkpoint with another field, v1",
+            "unexpected or missing fields",
+            |f| edit(&mut f.lines[1][1], "{", r#"{"note":1,"#),
+        ),
+        (
+            "a checkpoint with another field, v2",
+            "unexpected or missing fields",
+            |f| edit(&mut f.lines[1][3], "{", r#"{"note":1,"#),
+        ),
+        (
+            "a checkpoint with another field, v3",
+            "unexpected or missing fields",
+            |f| edit(&mut f.lines[1][5], "{", r#"{"note":1,"#),
+        ),
+        (
+            "a checkpoint with a size given twice, v1",
+            "a checkpoint line is not valid",
+            |f| edit(&mut f.lines[1][1], "{", r#"{"size":1,"#),
+        ),
+        (
+            "a checkpoint with a size given twice, v2",
+            "a checkpoint line is not valid",
+            |f| edit(&mut f.lines[1][3], "{", r#"{"size":1,"#),
+        ),
+        (
+            "a checkpoint with a size given twice, v3",
+            "a checkpoint line is not valid",
+            |f| edit(&mut f.lines[1][5], "{", r#"{"size":1,"#),
+        ),
+        (
+            "a checkpoint without its time",
+            "unexpected or missing fields",
+            |f| change_line(&mut f.lines[1][3], |v| drop(v.remove("timestamp"))),
+        ),
+        (
+            "a checkpoint with a size that is not whole",
+            "not a whole number in range",
+            |f| {
+                change_line(&mut f.lines[1][3], |v| {
+                    drop(v.insert("size".into(), 3.0.into()))
+                })
+            },
+        ),
+        (
+            "a checkpoint with a time past 2^53 - 1",
+            "not a whole number in range",
+            |f| {
+                change_line(&mut f.lines[1][3], |v| {
+                    drop(v.insert("timestamp".into(), (1u64 << 53).into()))
+                })
+            },
+        ),
+        (
+            "a checkpoint with its root in capitals",
+            "not lower-case",
+            |f| {
+                change_line(&mut f.lines[1][3], |v| {
+                    let root = v["root"].as_str().unwrap().to_uppercase();
+                    v.insert("root".into(), root.into());
+                })
+            },
+        ),
+        (
+            "a checkpoint line that is too long",
+            "a line is too long",
+            |f| {
+                f.lines[1][3].splice(0..0, vec![b' '; 1 << 20]);
+            },
+        ),
+        ("a record that is too large", "empty or too large", |f| {
+            f.lines[0][2].splice(0..0, vec![b'0'; 1 << 18]);
+        }),
+        ("a witness line that is not JSON", "witness line", |f| {
+            f.lines[2].push(b"no\n".to_vec())
+        }),
+        ("a header with another field", "header is not valid", |f| {
+            head(f, "{", r#"{"note":1,"#)
+        }),
+        (
+            "a header with a field given twice",
+            "header is not valid",
+            |f| head(f, "{", r#"{"format":3,"#),
+        ),
+        ("a header of another format", "header is not valid", |f| {
+            head(f, ":3}", ":4}")
+        }),
+        (
+            "a header with its format as text",
+            "header is not valid",
+            |f| head(f, ":3}", r#":"3"}"#),
+        ),
+        ("a header in capitals", "header is not valid", |f| {
+            head(f, "3c3c", "3C3C")
+        }),
+        ("an empty header", "header is not valid", |f| {
+            f.header = Some(String::new())
+        }),
+        (
+            "a header that is not valid beside no v3 checkpoint",
+            "header is not valid",
+            |f| {
+                *f = make(
+                    &Shape {
+                        sizes: vec![1, 2],
+                        v1: 1,
+                        v2: 1,
+                    },
+                    None,
+                );
+                f.header = Some("{}".into());
+            },
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, why, change) in cases {
+        let mut f = right.clone();
+        change(&mut f);
+        if let Err(said) = refused_for(&f, why) {
+            wrong.push(format!("{what}: {said}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

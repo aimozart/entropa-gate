@@ -1,8 +1,8 @@
 //! State in S3 (feature `aws`): one small object per log, replaced with a conditional write so that two writers
 //! cannot both win. The version tag is the object's ETag. Equivocation evidence is one small object per event
-//! (S3 cannot append), capped at the same count as the file store. Credentials come from the environment only.
+//! (S3 cannot append), capped at the same count and size of one piece as the file store. Credentials come from the environment only.
 
-use crate::{check_id, fail, MAX_EVIDENCE_LINES};
+use crate::{check_id, evidence_line, fail, say_not_kept, MAX_EVIDENCE_LINES};
 use aws_config::BehaviorVersion;
 use aws_sdk_s3::config::{Credentials, Region};
 use aws_sdk_s3::error::{ProvideErrorMetadata, SdkError};
@@ -163,6 +163,15 @@ impl StateStore for S3StateStore {
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         check_id(log_id)?;
         let prefix = format!("{}{log_id}.equivocation/", self.cfg.prefix);
+        let not_kept = || {
+            say_not_kept(
+                &prefix,
+                log_id,
+                "its evidence prefix",
+                "cannot be read or written",
+            );
+            fail("cannot record evidence")
+        };
         let listed = self
             .rt
             .block_on(
@@ -173,8 +182,9 @@ impl StateStore for S3StateStore {
                     .max_keys(MAX_EVIDENCE_LINES as i32)
                     .send(),
             )
-            .map_err(|_| fail("cannot record evidence"))?;
+            .map_err(|_| not_kept())?;
         if listed.key_count().unwrap_or(0) as usize >= MAX_EVIDENCE_LINES {
+            say_not_kept(&prefix, log_id, "its evidence prefix", "is full");
             return Ok(()); // capped so a flood of bad proofs cannot grow the bucket without bound
         }
         let n = std::time::SystemTime::now()
@@ -187,11 +197,11 @@ impl StateStore for S3StateStore {
                     .bucket(&self.cfg.bucket)
                     .key(format!("{prefix}{n}"))
                     .body(ByteStream::from(
-                        evidence.replace(['\n', '\r'], " ").into_bytes(),
+                        evidence_line(log_id, evidence, u64::MAX).into_bytes(),
                     ))
                     .send(),
             )
             .map(|_| ())
-            .map_err(|_| fail("cannot record evidence"))
+            .map_err(|_| not_kept())
     }
 }

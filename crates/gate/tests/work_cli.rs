@@ -501,3 +501,51 @@ fn c11_a_record_refused_for_its_revocation_list_says_what_to_do() {
         assert_eq!(lines.next(), None);
     }
 }
+
+/// Take the last checkpoint away, as a writer killed between a record and its checkpoint leaves the ledger.
+#[cfg(unix)]
+fn last_record_without_checkpoint(n: &Node) {
+    let p = Path::new(&n.dir).join("work/checkpoints.log");
+    let s = std::fs::read_to_string(&p).unwrap();
+    let cut = s.trim_end_matches('\n').rfind('\n').map_or(0, |i| i + 1);
+    std::fs::write(&p, &s[..cut]).unwrap();
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c12_record_and_replay_say_in_one_line_that_a_record_was_set_aside() {
+    let n = node();
+    let tok = n.token(2, "bob", &["red_commit"]);
+    let said = |err: &str, file: &str| {
+        err.lines().count() == 1 && err.starts_with("ledger: ") && err.contains(file)
+    };
+    for c in ["1", "2"] {
+        let (code, _, err) = record(&n, &tok, &red(&c.repeat(40)));
+        assert_eq!(
+            (code, err.as_str()),
+            (0, ""),
+            "nothing set aside, nothing said"
+        );
+    }
+    last_record_without_checkpoint(&n);
+    let (code, out, err) = record(&n, &tok, &red(&"3".repeat(40)));
+    assert_eq!(code, 0);
+    assert!(out.starts_with(r#"{"index":1,"size":2,"root":""#), "{out}");
+    assert!(
+        said(&err, "records.log.uncovered-1"),
+        "record said: {err:?}"
+    );
+
+    last_record_without_checkpoint(&n);
+    let other = entropa_ledger::FileStore::open(&Path::new(&n.dir).join("work")).unwrap();
+    assert_eq!(record(&n, &tok, &red(&"4".repeat(40))).0, 3);
+    drop(other);
+    let (code, out, err) = gate(&["work", "replay", "--dir", &n.dir], "");
+    assert_eq!((code, out.trim()), (0, "appended 1"));
+    assert!(
+        said(&err, "records.log.uncovered-2"),
+        "replay said: {err:?}"
+    );
+    assert_eq!(verify(&n.dir).0, 0);
+}

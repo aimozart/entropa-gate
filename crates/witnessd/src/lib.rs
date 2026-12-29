@@ -20,6 +20,12 @@ use std::sync::{Arc, Mutex};
 
 const MAX_BODY: usize = 66 * 1024;
 pub(crate) const MAX_EVIDENCE_LINES: usize = 100;
+/// The largest piece of evidence kept whole. A checkpoint with a post-quantum signature is about 11 KB.
+const MAX_EVIDENCE_PIECE: usize = 64 * 1024;
+/// The most an evidence log grows to.
+const MAX_EVIDENCE_LOG: u64 = 4 * 1024 * 1024;
+/// More than any [`left_out`] line takes. Room for one is kept for every line a log may still get.
+const LEFT_OUT_ROOM: u64 = 512;
 
 /// The logs this witness watches: `(public key hex, accept the first checkpoint on trust)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,27 +268,106 @@ impl StateStore for FileStateStore {
     fn record_equivocation(&self, log_id: &str, evidence: &str) -> Result<(), StoreError> {
         check_id(log_id)?;
         let _g = self.lock.lock().map_err(|_| fail("lock"))?;
-        let _os = self.dir_lock()?;
-        let p = self
-            .dir
-            .join(format!("{}.equivocation.log", file_id(log_id)));
-        let failed = |_| fail("cannot record evidence");
-        // the lines are counted as bytes, and a log that cannot be read takes no more: either way the limit holds
-        let (n, new) = match entropa_core::key_read::read_regular(&p) {
-            Ok(b) => (b.split_inclusive(|b| *b == b'\n').count(), false),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (0, true),
-            Err(e) => return Err(failed(e)),
-        };
-        if n >= MAX_EVIDENCE_LINES {
-            return Ok(()); // capped so a flood of bad proofs cannot grow the file without bound
+        let name = format!("{}.equivocation.log", file_id(log_id));
+        let p = self.dir.join(&name);
+        let kept = self.dir_lock().and_then(|_os| {
+            add_evidence(&p, log_id, evidence).map_err(|_| fail("cannot record evidence"))
+        });
+        match kept {
+            Ok(true) => {}
+            Ok(false) => say_not_kept(&p.to_string_lossy(), log_id, &name, "is full"),
+            Err(_) => say_not_kept(
+                &p.to_string_lossy(),
+                log_id,
+                &name,
+                "cannot be read or written",
+            ),
         }
-        use std::io::Write;
-        let mut o = std::fs::OpenOptions::new();
-        // made only when new: through a link that leads nowhere it would be made somewhere else
-        o.append(true).create_new(new);
-        let mut f = o.open(&p).map_err(failed)?;
-        writeln!(f, "{}", evidence.replace(['\n', '\r'], " "))
-            .map_err(|_| fail("cannot record evidence"))
+        kept.map(|_| ())
+    }
+}
+
+/// Add a piece of evidence to the log at `p`; `false` when the log is full. A log that cannot be read takes no more, so its limits
+/// always hold.
+fn add_evidence(p: &Path, log_id: &str, evidence: &str) -> std::io::Result<bool> {
+    let so_far = evidence_so_far(p)?;
+    let (n, bytes, cut) = so_far.unwrap_or((0, 0, false));
+    if n >= MAX_EVIDENCE_LINES {
+        return Ok(false); // capped so a flood of bad proofs cannot grow the file without bound
+    }
+    let kept_free = (MAX_EVIDENCE_LINES - n) as u64 * LEFT_OUT_ROOM;
+    let room = MAX_EVIDENCE_LOG.saturating_sub(bytes + kept_free);
+    let mut o = std::fs::OpenOptions::new();
+    // made only when new: through a link that leads nowhere it would be made somewhere else
+    o.append(true).create_new(so_far.is_none());
+    // a last line cut by a crash is ended first, so that this piece does not become part of it
+    let before = if cut { "\n" } else { "" };
+    let line = format!("{before}{}\n", evidence_line(log_id, evidence, room));
+    std::io::Write::write_all(&mut o.open(p)?, line.as_bytes())?;
+    Ok(true)
+}
+
+/// Say on stderr that evidence against `log_id` was not kept: once in this process for each log (`at` tells them apart), since whoever
+/// sends conflicting checkpoints could otherwise fill the service's own log. Nothing of the evidence is said.
+pub(crate) fn say_not_kept(at: &str, log_id: &str, name: &str, why: &str) {
+    static SAID: Mutex<std::collections::BTreeSet<String>> =
+        Mutex::new(std::collections::BTreeSet::new());
+    if SAID.lock().is_ok_and(|mut s| s.insert(at.to_string())) {
+        // never a panic when stderr takes nothing: the store's lock is held here, and no state could be written after it
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            format!(
+                "witness evidence against log {log_id} was not kept: {name} {why} (said once)\n"
+            )
+            .as_bytes(),
+        );
+    }
+}
+
+/// The line kept for a piece of evidence: the piece on one line, or, when it is too large or more than `room`, its hash and size,
+/// so that a refused contradiction never goes unrecorded for its size.
+pub(crate) fn evidence_line(log_id: &str, evidence: &str, room: u64) -> String {
+    if evidence.len() <= MAX_EVIDENCE_PIECE && (evidence.len() as u64) < room {
+        return evidence.replace(['\n', '\r'], " ");
+    }
+    left_out(log_id, evidence)
+}
+
+fn left_out(log_id: &str, evidence: &str) -> String {
+    serde_json::json!({
+        "type": "witness.evidence.left_out",
+        "log_id": log_id,
+        "blake3": hex::encode(blake3::hash(evidence.as_bytes()).as_bytes()),
+        "bytes": evidence.len(),
+    })
+    .to_string()
+}
+
+/// The lines and bytes of the evidence log at `p` and whether its last line was cut, `None` when there is none. Only a plain file is one, never a link to one: the
+/// evidence would be written into a file somewhere else.
+fn evidence_so_far(p: &Path) -> std::io::Result<Option<(usize, u64, bool)>> {
+    match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_file() => {
+            let e = std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a plain file");
+            return Err(e);
+        }
+        Ok(_) => {}
+    }
+    // counted as bytes (it need not be text), in parts: a log from before its size was limited may be large
+    let mut f = entropa_core::key_read::open_regular(p)?;
+    let (mut ends, mut bytes, mut last) = (0, 0u64, b'\n');
+    let mut part = vec![0; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut f, &mut part)?;
+        let Some(read) = part.get(..n).filter(|r| !r.is_empty()) else {
+            let cut = last != b'\n';
+            return Ok(Some((ends + usize::from(cut), bytes, cut)));
+        };
+        ends += read.iter().filter(|b| **b == b'\n').count();
+        bytes += n as u64;
+        last = read.last().copied().unwrap_or(last);
     }
 }
 

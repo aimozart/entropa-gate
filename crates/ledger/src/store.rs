@@ -566,6 +566,8 @@ impl FileStore {
     pub fn open(dir: &Path) -> Result<FileStore, LedgerError> {
         crate::durable::create_dir_durably(dir).map_err(io)?;
         let lock = take_writer_lock(dir)?;
+        #[cfg(any(test, feature = "sync-seam"))]
+        crate::durable::seam::note_writer_open();
         let mut store = FileStore {
             dir: dir.to_path_buf(),
             _lock: Some(lock),
