@@ -1,44 +1,28 @@
 //! The command line: `sealed`, `prereg make|verify`, `bounds`, `mutate`, `fuzz`. Exit 0 ran, 1 runner or tool error, 2 refused or usage. Output never holds case, target or key content.
 use crate::sealed::{run as run_sealed, Options};
 use crate::{prereg, stats, wrap, Refusal};
+use entropa_release::opts::{self, Opts, Spec};
 use std::io::Write;
 use std::path::PathBuf;
 
 const USAGE: &str = "usage: entropa-check sealed --file SET --sha HEX --out REPORT --target PATH [--arg A]... [--forecast FILE] [--prereg FILE --prereg-pubkey HEX | --no-prereg] [--runner FILE] [--anchor-ledger DIR] | prereg make --stage ID --file SET --forecast FILE --target PATH --key SEEDFILE --out PREREG [--runner FILE] [--not-key-id ID]... [--anchor-ledger DIR] | prereg verify --prereg FILE --pubkey HEX | bounds --n N --k K | mutate -- ARGS | fuzz TARGET SECONDS";
-
-fn flag(args: &[String], name: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1))
-        .cloned()
-}
-fn flags(args: &[String], name: &str) -> Vec<String> {
-    args.iter()
-        .enumerate()
-        .filter(|(_, a)| *a == name)
-        .filter_map(|(i, _)| args.get(i + 1).cloned())
-        .collect()
-}
-fn has(args: &[String], name: &str) -> bool {
-    args.iter().any(|a| a == name)
-}
 
 fn read(p: &str, what: &str) -> Result<Vec<u8>, Refusal> {
     entropa_core::key_read::read_regular(std::path::Path::new(p))
         .map_err(|_| Refusal(format!("the {what} cannot be read")))
 }
 
-fn sealed(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn sealed(given: &Opts, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let (Some(file), Some(sha), Some(o), Some(target)) = (
-        flag(args, "--file"),
-        flag(args, "--sha"),
-        flag(args, "--out"),
-        flag(args, "--target"),
+        given.one("--file"),
+        given.one("--sha"),
+        given.one("--out"),
+        given.one("--target"),
     ) else {
         let _ = writeln!(err, "{USAGE}");
         return 2;
     };
-    let prereg = match (flag(args, "--prereg"), flag(args, "--prereg-pubkey")) {
+    let prereg = match (given.one("--prereg"), given.one("--prereg-pubkey")) {
         (Some(p), Some(k)) => Some((PathBuf::from(p), k)),
         (None, None) => None,
         _ => {
@@ -51,12 +35,12 @@ fn sealed(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         sha,
         out: PathBuf::from(o.clone()),
         target: PathBuf::from(target),
-        args: flags(args, "--arg"),
-        forecast: flag(args, "--forecast").map(PathBuf::from),
+        args: given.all("--arg"),
+        forecast: given.one("--forecast").map(PathBuf::from),
         prereg,
-        no_prereg: has(args, "--no-prereg"),
-        runner: flag(args, "--runner").map(PathBuf::from),
-        anchor_ledger: flag(args, "--anchor-ledger").map(PathBuf::from),
+        no_prereg: given.has("--no-prereg"),
+        runner: given.one("--runner").map(PathBuf::from),
+        anchor_ledger: given.one("--anchor-ledger").map(PathBuf::from),
     };
     match run_sealed(&opts) {
         Err(e) => {
@@ -98,14 +82,14 @@ fn sealed(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     }
 }
 
-fn prereg_make(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn prereg_make(given: &Opts, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let (Some(stage), Some(set), Some(fc), Some(target), Some(key), Some(o)) = (
-        flag(args, "--stage"),
-        flag(args, "--file"),
-        flag(args, "--forecast"),
-        flag(args, "--target"),
-        flag(args, "--key"),
-        flag(args, "--out"),
+        given.one("--stage"),
+        given.one("--file"),
+        given.one("--forecast"),
+        given.one("--target"),
+        given.one("--key"),
+        given.one("--out"),
     ) else {
         let _ = writeln!(err, "{USAGE}");
         return 2;
@@ -114,7 +98,7 @@ fn prereg_make(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         let (sb, fb) = (read(&set, "set file")?, read(&fc, "forecast file")?);
         crate::set::parse(&sb)?;
         crate::forecast::parse(&fb)?;
-        let runner = match flag(args, "--runner") {
+        let runner = match given.one("--runner") {
             Some(r) => read(&r, "runner file")?,
             None => std::fs::read(
                 std::env::current_exe()
@@ -132,13 +116,13 @@ fn prereg_make(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
             &stage,
             &h,
             std::path::Path::new(&key),
-            &flags(args, "--not-key-id"),
+            &given.all("--not-key-id"),
         )?;
         if std::path::Path::new(&o).exists() {
             return Err(Refusal::new("the output file exists or cannot be created"));
         }
         // anchor FIRST: a failed anchor leaves no pre-registration file behind (an unanchored file would look like a complete one)
-        let anchored = match flag(args, "--anchor-ledger") {
+        let anchored = match given.one("--anchor-ledger") {
             Some(dir) => Some((
                 dir.clone(),
                 crate::anchor::record(std::path::Path::new(&dir), &record)?,
@@ -174,8 +158,8 @@ fn prereg_make(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
     }
 }
 
-fn prereg_verify(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let (Some(p), Some(pk)) = (flag(args, "--prereg"), flag(args, "--pubkey")) else {
+fn prereg_verify(given: &Opts, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let (Some(p), Some(pk)) = (given.one("--prereg"), given.one("--pubkey")) else {
         let _ = writeln!(err, "{USAGE}");
         return 2;
     };
@@ -200,13 +184,66 @@ fn prereg_verify(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i
     }
 }
 
+/// The options of each command that has any (`mutate` and `fuzz` take words, see `run`).
+const SEALED: Spec<'_> = Spec {
+    once: &[
+        "--file",
+        "--sha",
+        "--out",
+        "--target",
+        "--forecast",
+        "--prereg",
+        "--prereg-pubkey",
+        "--runner",
+        "--anchor-ledger",
+    ],
+    many: &["--arg"],
+    flags: &["--no-prereg"],
+};
+const PREREG_MAKE: Spec<'_> = Spec {
+    once: &[
+        "--stage",
+        "--file",
+        "--forecast",
+        "--target",
+        "--key",
+        "--out",
+        "--runner",
+        "--anchor-ledger",
+    ],
+    many: &["--not-key-id"],
+    flags: &[],
+};
+const PREREG_VERIFY: Spec<'_> = Spec {
+    once: &["--prereg", "--pubkey"],
+    many: &[],
+    flags: &[],
+};
+const BOUNDS: Spec<'_> = Spec {
+    once: &["--n", "--k"],
+    many: &[],
+    flags: &[],
+};
+
 /// Run the command line; returns the exit code (0 ran, 1 runner or tool error, 2 refused or usage).
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let words = |i: usize| args.get(i).map(String::as_str);
+    let (from, spec) = match (words(0), words(1)) {
+        (Some("sealed"), _) => (1, SEALED),
+        (Some("prereg"), Some("make")) => (2, PREREG_MAKE),
+        (Some("prereg"), Some("verify")) => (2, PREREG_VERIFY),
+        (Some("bounds"), _) => (1, BOUNDS),
+        _ => (args.len(), Spec::default()),
+    };
+    let Some(given) = opts::parse(args.get(from..).unwrap_or_default(), &spec) else {
+        let _ = writeln!(err, "{USAGE}");
+        return 2;
+    };
     match args.first().map(String::as_str) {
-        Some("sealed") => sealed(&args[1..], out, err),
+        Some("sealed") => sealed(&given, out, err),
         Some("prereg") => match args.get(1).map(String::as_str) {
-            Some("make") => prereg_make(&args[2..], out, err),
-            Some("verify") => prereg_verify(&args[2..], out, err),
+            Some("make") => prereg_make(&given, out, err),
+            Some("verify") => prereg_verify(&given, out, err),
             _ => {
                 let _ = writeln!(err, "{USAGE}");
                 2
@@ -214,8 +251,8 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         },
         Some("bounds") => {
             let (n, k) = (
-                flag(args, "--n").and_then(|x| x.parse::<usize>().ok()),
-                flag(args, "--k").and_then(|x| x.parse::<usize>().ok()),
+                given.one("--n").and_then(|x| x.parse::<usize>().ok()),
+                given.one("--k").and_then(|x| x.parse::<usize>().ok()),
             );
             match (n, k) {
                 (Some(n), Some(k)) => match stats::bounds(k, n) {
