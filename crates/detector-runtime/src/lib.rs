@@ -198,6 +198,10 @@ fn parse_score(b: &[u8]) -> Option<u16> {
 
 /// The child's resident memory in bytes, from /proc (Linux). None when it cannot be read.
 fn rss_bytes(pid: u32) -> Option<u64> {
+    #[cfg(all(test, target_os = "linux"))]
+    if tests::NO_MEMORY_FIGURE.with(std::cell::Cell::get) {
+        return None;
+    }
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let kb = s
         .lines()
@@ -560,5 +564,31 @@ mod props {
         fn p_a5_every_score_from_0_to_1000_round_trips(v in 0u16..=1000) {
             prop_assert_eq!(parse_score(v.to_string().as_bytes()), Some(v));
         }
+    }
+}
+
+// Linux only: the supervisor starts nowhere else
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    thread_local! {
+        pub(super) static NO_MEMORY_FIGURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_running_child_whose_memory_cannot_be_read_is_stopped_before_the_budget_ends() {
+        let s = Supervisor::new(Config {
+            program: "/bin/sleep".into(),
+            args: vec!["300".into()],
+            work_dir: std::env::temp_dir(),
+            limits: Limits::default(),
+        })
+        .unwrap();
+        NO_MEMORY_FIGURE.with(|n| n.set(true));
+        let t = Instant::now();
+        let o = s.score(Tier::T2, b"x", 1500);
+        assert_eq!(o, DetectorOutcome::Error("memory"));
+        assert!(t.elapsed() < Duration::from_millis(1000));
+        assert_eq!(s.worker_pid(), None);
     }
 }

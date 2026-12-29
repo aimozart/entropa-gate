@@ -2,7 +2,9 @@
 //! stdin and acts on the request text: `answer:N` replies N; `junk` replies a non-number; `double` replies twice; `hang` never replies;
 //! `slow:MS` sleeps MS then replies 1; `boom` aborts; `exit7` exits with code 7; `flood` writes an endless reply; `short` writes half a
 //! reply and exits; `stream:PATH` answers 1 and then writes unasked replies
-//! forever, adding a byte to PATH for every 1000; `mem:MB` touches MB megabytes and then hangs; `env` replies the number of environment variables it was given.
+//! forever, adding a byte to PATH for every 1000; `mem:MB` touches MB megabytes and then hangs; `env` replies the number of environment variables it was given;
+//! `twice` writes two replies at once; `stray` writes a reply and one more byte; `helper:PATH` starts a helper process that holds the
+//! pipes, writes its process id to PATH and hangs (`helper-exit` exits instead, `helper-answer` answers 5).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use std::io::{Read, Write};
 
@@ -39,6 +41,30 @@ fn main() {
                 reply(&mut out, b"2");
             }
             "hang" => hang(),
+            "twice" => {
+                // both frames in one write
+                out.write_all(b"\x00\x00\x00\x015\x00\x00\x00\x016")
+                    .unwrap();
+                out.flush().unwrap();
+            }
+            "stray" => {
+                // a whole reply and the first byte of another
+                out.write_all(b"\x00\x00\x00\x015\x00").unwrap();
+                out.flush().unwrap();
+            }
+            "helper" | "helper-exit" | "helper-answer" => {
+                // the helper holds this process's own pipes; its process id goes to the named file
+                let helper = std::process::Command::new("/bin/sleep")
+                    .arg("300")
+                    .spawn()
+                    .unwrap();
+                std::fs::write(arg, helper.id().to_string()).unwrap();
+                match cmd {
+                    "helper" => hang(),
+                    "helper-exit" => std::process::exit(0),
+                    _ => reply(&mut out, b"5"),
+                }
+            }
             "slow" => {
                 std::thread::sleep(std::time::Duration::from_millis(arg.parse().unwrap()));
                 reply(&mut out, b"1");
