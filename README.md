@@ -30,8 +30,66 @@ A Merkle transparency log, post-quantum (PQC) signed with ML-DSA-65 (NIST FIPS 2
 - Tokens and tiers: 2,090 attack scenarios in 13 classes; one real hole was found: a child token presented without its parent was accepted. It is fixed in commit 20b9298 (a token that names a parent is now refused without it, reason `parent_missing`) and tested against a development replica of the class (38 of 38 refused); the sealed re-run is pending.
 Each set is spent after one run and is never reused as a bar. The sealed sets themselves are not published.
 
+## Download, build and check
+**No signed release of Entropa Gate exists yet, so there is no Gate package to download.** You build it from source. The one download on GitHub is an early node build (0.2.0, 2026-11-18, checksums only, not signed with a release key); it is not the Gate. A package script and its guide (`scripts/pkg1-build.sh`, `packaging/pkg1/README.txt`) are in the repository for when a release is made.
+
+### Build from source (Linux x86_64)
+```
+git clone https://github.com/aimozart/entropa-gate.git
+cd entropa-gate
+cargo fetch --locked                      # once, with network
+cargo build --release --locked --offline -p entropa-gate -p entropa-release
+cargo build --release --locked --offline -p entropa-mockview
+```
+The programs are then in `target/release/`.
+
+### Which tool checks what
+| You have | Check it with | What it does not do |
+|---|---|---|
+| A Gate node directory of your own | `entropa-gate verify --dir DIR` (and `check`, with an anchor you kept elsewhere) | needs the node's private key file |
+| A copy of an evidence ledger (a directory holding `evidence-ledger/`) and its signer's public key | `entropa-mockview verify LEDGER_DIR PUBLIC_KEY_HEX` | does not read a Gate node's `ledger/` directory; does not see records cut from the end with their checkpoints |
+| An exported bundle (one JSON file) | `entropa-mockview verify-bundle FILE --log-key FINGERPRINT` | without `--log-key` the key is the one the bundle carries |
+| A release directory with its manifest (none published yet) | `entropa-release verify --dir DIR --manifest MANIFEST.json --pubkey HEX` | does not check the SBOM |
+| A public explorer in your browser | the Verify button | runs a script served by the same site; does not use pinned keys |
+
+More on the second and third rows: `docs/public/VERIFYING.md`.
+
+### The first record
+```
+./target/release/entropa-gate init --dir ~/entropa-node
+```
+Save this as `request.json` (made-up values):
+```
+{"label":"nl_query","decision":"allow","reason":"guard_passed",
+ "input":"How many orders shipped last week?",
+ "output":"SELECT COUNT(*) FROM orders",
+ "run_id":"run-1","provider":"vertex","model_id":"gemini-3.8-flash",
+ "input_tokens":120,"output_tokens":40,"cost_micro_usd":90}
+```
+```
+./target/release/entropa-gate record --dir ~/entropa-node < request.json
+./target/release/entropa-gate verify --dir ~/entropa-node
+./target/release/entropa-gate status --dir ~/entropa-node
+```
+The ledger keeps a hash of `input` and `output`, not the text. Note the `key_id` that `status` prints somewhere the node cannot write.
+
+### Back up and restore
+The node directory holds your private key and your ledger. **A backup archive holds the private key:** keep it as you keep the key, and encrypt it before it leaves the machine. Stop writing first.
+```
+./target/release/entropa-gate anchor export --dir ~/entropa-node --out node.anchor --signed
+GATE=./target/release/entropa-gate sh scripts/node-backup.sh backup ~/entropa-node node-backup.tar
+```
+The backup prints a sha256. Keep it, and the anchor, somewhere else: without them an older backup cannot be told from the newest.
+```
+GATE=./target/release/entropa-gate sh scripts/node-backup.sh restore node-backup.tar ~/entropa-node-restored --sha256 HEX --anchor node.anchor
+```
+Never run two copies of a restored node. Keys, rotation and what to do if a key may be exposed: `docs/RUNBOOK-KEYS.md`.
+
+### Remove a source build
+Everything the build made is inside the clone (in `target/`); removing the clone folder removes the programs. The node directory is separate and stays. It holds your key and ledger: once it is deleted they cannot be recovered.
+
 ## Building and testing
-`cargo build --release --offline` and `cargo test --release --offline` from a clean clone (the toolchain is pinned in `rust-toolchain.toml`; dependencies must be available offline or fetched once). Some tests start local servers on the loopback interface. The admin UI crate needs its UI built first (`scripts/build-admin-ui.sh`).
+`cargo build --release --offline` and `cargo test --release --offline` from a clean clone (the toolchain is pinned in `rust-toolchain.toml`; run `cargo fetch --locked` once first, with network, to fetch the dependencies). Some tests start local servers on the loopback interface. The admin UI crate needs its UI built first (`scripts/build-admin-ui.sh`).
 
 A committed Nix flake and lock give the pinned development toolchain on x86_64 Linux. With Nix installed and flakes enabled, run `nix develop` in the clone to get it.
 
