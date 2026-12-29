@@ -6,6 +6,8 @@
 
 #[cfg(feature = "aws")]
 pub mod s3;
+#[allow(dead_code)]
+mod timed_io;
 
 use axum::extract::{DefaultBodyLimit, State as AxState};
 use axum::http::StatusCode;
