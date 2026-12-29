@@ -6,5 +6,11 @@
   "platinum":  {"packages": ["entropa-platinum"],                  "paths": ["crates/platinum/"],  "release": "scripts/deploy-platinum.sh all"},
   "contact":   {"packages": ["entropa-contact"],                   "paths": ["crates/contact/"],   "release": "scripts/deploy-contact.sh all"},
   "council":   {"packages": ["entropa-council"],                   "paths": ["crates/council/"],   "release": null},
-  "governance":{"packages": ["entropa-approvals", "entropa-policy", "entropa-mcp"], "paths": ["crates/approvals/", "crates/policy/", "crates/mcp/"], "release": null}
+  "governance":{"packages": ["entropa-approvals", "entropa-policy", "entropa-mcp"], "paths": ["crates/approvals/", "crates/policy/", "crates/mcp/"], "release": null},
+  "gate":      {"packages": ["entropa-gate", "entropa-winsec"],    "paths": ["crates/gate/", "crates/winsec/"], "release": null},
+  "verifiers": {"packages": ["entropa-bundle-verify", "entropa-check", "entropa-mockview"], "paths": ["crates/bundle-verify/", "crates/check/", "crates/mockview/"], "release": null},
+  "detector":  {"packages": ["entropa-detector-runtime", "entropa-pack"], "paths": ["crates/detector-runtime/", "crates/pack/"], "release": null},
+  "explorer":  {"packages": ["entropa-explorer", "entropa-synthetic"], "paths": ["crates/explorer/", "crates/synthetic/"], "release": null},
+  "release":   {"packages": ["entropa-release"],                   "paths": ["crates/release/"],   "release": null},
+  "try-http":  {"packages": ["entropa-try-http"],                  "paths": ["crates/try-http/"],  "release": null}
 }
