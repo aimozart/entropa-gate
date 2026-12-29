@@ -1178,6 +1178,14 @@ fn export_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
 /// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key.
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
+    // before anything is written: a link where a directory goes would put the files somewhere else
+    for sub in [WORK, APPROVALS] {
+        if std::fs::symlink_metadata(out.join(sub)).is_ok_and(|m| !m.is_dir()) {
+            return Err(GateError::Io(format!(
+                "cannot write the export: {sub} in the output directory is a link or a file"
+            )));
+        }
+    }
     std::fs::create_dir_all(out).map_err(|_| fail())?;
     for f in ["node.pub", "work-trust.json", "approvals-directory.json"] {
         if dir.join(f).exists() {
@@ -1239,8 +1247,7 @@ fn directory_text(directory: &Directory) -> String {
 /// Set the approvals directory from a file in the format [`set_directory`] writes; the file is read and checked first.
 /// Returns the warnings to show, one line each: "stored" does not mean that every key named as revoked is, or stays, revoked.
 pub fn set_directory_file(dir: &Path, file: &Path) -> Res<Vec<String>> {
-    let text = std::fs::read_to_string(file)
-        .map_err(|_| GateError::Io("cannot read the directory file".into()))?;
+    let text = crate::input::text(file, "the directory file").map_err(GateError::Io)?;
     let new = parse_directory(&text)
         .map_err(|e| GateError::Invalid(format!("the directory file is not valid: {e}")))?;
     // read before it is replaced

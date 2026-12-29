@@ -2,7 +2,7 @@
 //! `status --dir D [--config C]`, and `work ...` (work records and approvals, see [`crate::work`]).
 use crate::config::Config;
 use crate::opts::{self, Spec};
-use crate::{keys, node, GateError};
+use crate::{input, keys, node, GateError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -87,8 +87,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         "status" => node::status(&dir).and_then(|s| {
             let org = match flag(args, "--config") {
                 Some(p) => {
-                    let t = std::fs::read_to_string(&p)
-                        .map_err(|_| GateError::Io("cannot read the config".into()))?;
+                    let t = input::text(Path::new(&p), "the config").map_err(GateError::Io)?;
                     format!("org: {}\n", Config::parse(&t)?.org_name)
                 }
                 None => String::new(),
@@ -153,8 +152,7 @@ fn explorer_cmd(args: &[String], dir: &std::path::Path) -> Result<String, GateEr
         .ok_or_else(|| GateError::Invalid("explorer needs --config FILE".into()))?;
     let out =
         flag(args, "--out").ok_or_else(|| GateError::Invalid("explorer needs --out DIR".into()))?;
-    let text = std::fs::read_to_string(&cfg_path)
-        .map_err(|_| GateError::Io("cannot read the config".into()))?;
+    let text = input::text(Path::new(&cfg_path), "the config").map_err(GateError::Io)?;
     let cfg = Config::parse(&text)?;
     let g = crate::explorer::generate(dir, &cfg, std::path::Path::new(&out))?;
     Ok(format!(
@@ -193,12 +191,15 @@ fn licence_cmd(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         return 2;
     };
     let (key, source) = match flag(args, "--pubkey-file") {
-        Some(p) => match std::fs::read_to_string(&p) {
+        Some(p) => match input::text(Path::new(&p), "the public key file") {
             Ok(t) => (
                 Some(t.trim().to_string()),
                 "file (not the key built into this binary)",
             ),
-            Err(_) => (None, "file"),
+            Err(e) => {
+                let _ = writeln!(err, "licence: {e}");
+                return 1;
+            }
         },
         None => (EMBEDDED_PUBKEY.map(str::to_string), "build"),
     };
@@ -209,9 +210,12 @@ fn licence_cmd(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32
         );
         return 1;
     };
-    let Ok(bytes) = std::fs::read(&file) else {
-        let _ = writeln!(err, "licence: cannot read the licence file");
-        return 1;
+    let bytes = match input::bytes(Path::new(&file), "the licence file") {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(err, "licence: {e}");
+            return 1;
+        }
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -342,8 +346,8 @@ fn work_cmd(
                     }
                 }
             }
-            std::fs::read_to_string(&issuer)
-                .map_err(|_| GateError::Io("cannot read the issuer key".into()))
+            input::text(Path::new(&issuer), "the issuer key")
+                .map_err(GateError::Io)
                 .and_then(|k| {
                     if o.flag("--replace") {
                         work::configure_replace(&dir, k.trim(), &audience, &subjects)
@@ -357,8 +361,8 @@ fn work_cmd(
             let Some(f) = need("--file") else {
                 return usage(err);
             };
-            std::fs::read(&f)
-                .map_err(|_| GateError::Io("cannot read the revocation list".into()))
+            input::bytes(Path::new(&f), "the revocation list")
+                .map_err(GateError::Io)
                 .and_then(|b| work::set_revocations(&dir, &b))
                 .map(|()| "stored".to_string())
         }
@@ -377,9 +381,12 @@ fn work_cmd(
             let Some(tok) = need("--token") else {
                 return usage(err);
             };
-            let Ok(token) = std::fs::read(&tok) else {
-                let _ = writeln!(err, "cannot read the token file");
-                return 1;
+            let token = match input::bytes(Path::new(&tok), "the token file") {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    return 1;
+                }
             };
             let Some(req) = read_stdin(stdin) else {
                 return work_err(WorkError::Refused("bad_event"), err);
