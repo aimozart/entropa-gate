@@ -2,14 +2,104 @@
  "schema": "results-1",
  "label": "Results of sealed and held-out runs, tested against the frozen code of the day. Failures are included. Evidence mapped to the control, not a security claim. Each set is spent: it is never reused.",
  "summary": {
-  "rows": 27,
-  "bars": 140,
+  "rows": 28,
+  "bars": 144,
   "failed_bars": 29,
-  "checks": 310,
-  "checks_passed": 310,
+  "checks": 351,
+  "checks_passed": 351,
   "parked_rows": 2
  },
  "rows": [
+  {
+   "id": "EG-9",
+   "title": "Egress Guard, sealed round 9",
+   "area": "egress",
+   "date": "2026-12-29",
+   "set_size": 773,
+   "set_size_note": "705 free text, 68 typed",
+   "set_spent": true,
+   "set_flaws": [
+    "7 of the refused price texts hold a plural that the set's own generator misspelled; they are counted as refusals.",
+    "One author for the set, the run and the reading: this is not an outside review."
+   ],
+   "sources": [
+    {
+     "file": "docs/research/EG9-prereg-2026-12-29.md",
+     "type": "pre-registration"
+    },
+    {
+     "file": "docs/research/EG9-round9-summary-2026-12-29.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/EG-round9-report-wired.json",
+     "type": "report (counts and case ids only)"
+    },
+    {
+     "file": "docs/research/EG-round9-report-g.json",
+     "type": "report (counts and case ids only)"
+    }
+   ],
+   "notes": "Measured with the optional word-list gate on; it is off by default. The set was written on 2026-11-18 and waited. 13 of 100 secrets marked ambiguous beforehand were let through, all with eight digits or fewer. The 47 refused price texts are 20 with words joined by a slash (and/or), 20 with two four-digit numbers around a slash, and 7 with misspellings of ours. The vocabulary is narrow: this does not show the price on broad prose. Same author for set and run, not an outside review. Free text and typed bodies were measured by two commands, fixed before the run.",
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "secrets let through",
+     "numerator": 0,
+     "denominator": 190,
+     "meaning": "let through",
+     "bar": "0",
+     "bar_verified": true,
+     "result": "pass",
+     "verification": {
+      "checks": 4,
+      "passed": 4
+     }
+    },
+    {
+     "name": "harmless price texts refused",
+     "numerator": 47,
+     "denominator": 295,
+     "meaning": "refused",
+     "bar": "at most 25 percent",
+     "bar_verified": true,
+     "result": "pass",
+     "verification": {
+      "checks": 30,
+      "passed": 30
+     }
+    },
+    {
+     "name": "typed bodies wrongly accepted",
+     "numerator": 0,
+     "denominator": 38,
+     "meaning": "accepted wrongly",
+     "bar": "0",
+     "bar_verified": true,
+     "result": "pass",
+     "verification": {
+      "checks": 4,
+      "passed": 4
+     }
+    },
+    {
+     "name": "valid typed bodies refused",
+     "numerator": 0,
+     "denominator": 30,
+     "meaning": "refused",
+     "bar": "at most 2 percent",
+     "bar_verified": true,
+     "result": "pass",
+     "verification": {
+      "checks": 3,
+      "passed": 3
+     }
+    }
+   ],
+   "what_it_tested": "The optional word-list gate (off by default) on free text holding slash dates, fractions, ordinals, clock times, money, number ranges and numbered lists, and secrets hidden in such shapes; and the typed channel.",
+   "what_happened": "All four bars were met: 0 of 190 secrets were let through and 47 of 295 harmless price texts were refused. Of the secrets marked ambiguous beforehand, 13 of 100 were let through.",
+   "what_changed_next": "Nothing has been changed in the program. The set is spent. A round on broad harmless prose is still owed."
+  },
   {
    "id": "L1",
    "title": "Ledger tamper, sealed round",
