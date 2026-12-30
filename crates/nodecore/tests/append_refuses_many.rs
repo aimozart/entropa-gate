@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_core::transparency_log::encode_record;
 use entropa_core::Probe;
-use entropa_ledger::{EventFields, FileStore, Kind};
+use entropa_ledger::{EventFields, FileStore, Kind, LedgerError};
 use entropa_nodecore::{
     append, append_record_v2, append_record_v2_to, append_v2, append_v2_to, decision_fields,
     verify_ledger, NodeError, Receipt,
@@ -62,6 +62,24 @@ const WAYS: [(&str, Append); 5] = [
         append_record_v2_to(&mut open(d), &probe(), &raw(), 1_800_000_099)
     }),
 ];
+/// The same ways, the two that are given a store with the error of its opening.
+const WAYS_THAT_OPEN: [(&str, Append); 5] = [
+    WAYS[0],
+    WAYS[1],
+    ("append_v2_to", |d| {
+        append_v2_to(&mut opened(d)?, &probe(), &fields(92))
+    }),
+    WAYS[3],
+    ("append_record_v2_to", |d| {
+        append_record_v2_to(&mut opened(d)?, &probe(), &raw(), 1_800_000_099)
+    }),
+];
+fn opened(d: &Path) -> Result<FileStore, NodeError> {
+    FileStore::open_to_append(&d.join("ledger")).map_err(|e| match e {
+        LedgerError::Verify(m) => NodeError::Verify(m),
+        e => panic!("{e:?}"),
+    })
+}
 /// Four records, each with its checkpoint.
 fn four(tag: &str) -> PathBuf {
     let d = dir(tag);
@@ -159,6 +177,90 @@ fn m3_a_writer_that_is_kept_open_goes_by_the_same_rule() {
     std::fs::write(d.join("ledger/checkpoints.log"), whole).unwrap();
     append(&d, "ledger", &probe(), &fields(5)).unwrap();
     assert_eq!(verify(&d).unwrap(), "OK records=5 checkpoints=5");
+}
+
+/// Cuts the last line of a ledger file in half.
+fn cut_last_line(d: &Path, file: &str) {
+    let p = d.join("ledger").join(file);
+    let b = std::fs::read(&p).unwrap();
+    let from = b[..b.len() - 1]
+        .iter()
+        .rposition(|x| *x == b'\n')
+        .map_or(0, |i| i + 1);
+    std::fs::write(&p, &b[..(from + b.len()) / 2]).unwrap();
+}
+
+#[test]
+fn m5_a_cut_record_line_counts_and_the_look_comes_before_anything_is_moved_aside() {
+    for (name, go) in WAYS_THAT_OPEN {
+        // two records nobody covers, the last of them cut short: one more than a stopped writer leaves
+        for covered in [2usize, 1, 0] {
+            let d = four("m5");
+            keep_lines(&d, "checkpoints.log", covered);
+            cut_last_line(&d, "records.log");
+            refused(
+                &d,
+                &format!("{name}, a cut record, {covered}"),
+                4,
+                covered,
+                go,
+            );
+        }
+        // the same when a checkpoint line is cut as well, or only that
+        for cut_record in [true, false] {
+            let d = four("m5");
+            keep_lines(&d, "checkpoints.log", 3);
+            cut_last_line(&d, "checkpoints.log");
+            if cut_record {
+                cut_last_line(&d, "records.log");
+            }
+            refused(&d, &format!("{name}, a cut checkpoint"), 4, 2, go);
+        }
+    }
+}
+
+#[test]
+fn m5b_a_store_whose_plain_opening_moved_a_cut_record_aside_drops_no_whole_one_as_well() {
+    for (name, go) in [WAYS[2], WAYS[4]] {
+        let d = four("m5b");
+        keep_lines(&d, "checkpoints.log", 2);
+        cut_last_line(&d, "records.log");
+        let whole = |d: &Path| {
+            let b = std::fs::read(d.join("ledger/records.log")).unwrap();
+            b.iter().filter(|x| **x == b'\n').count()
+        };
+        let e = match go(&d) {
+            Err(e) => e.to_string(),
+            Ok(r) => panic!("{name}: appended, {:?}", r.set_aside),
+        };
+        assert!(e.contains("RUNBOOK-FAILURES"), "{name}: {e}");
+        assert!(!e.contains(d.to_str().unwrap()), "{name}: a path in {e:?}");
+        assert_eq!(whole(&d), 3, "{name}: a whole record is gone");
+    }
+}
+
+#[test]
+fn m6_what_a_stopped_writer_leaves_is_still_repaired() {
+    for (name, go) in WAYS_THAT_OPEN {
+        // a cut record and nothing else; one whole record and a cut checkpoint over it
+        for file in ["records.log", "checkpoints.log"] {
+            for records in [4usize, 1] {
+                let d = four("m6");
+                keep_lines(&d, "records.log", records);
+                keep_lines(&d, "checkpoints.log", records);
+                if file == "records.log" {
+                    keep_lines(&d, "checkpoints.log", records - 1);
+                }
+                cut_last_line(&d, file);
+                let what = format!("{name}, {file}, {records}");
+                let r = go(&d).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(r.index as usize, records - 1, "{what}");
+                let aside = usize::from(file == "checkpoints.log");
+                assert_eq!(r.set_aside.len(), aside, "{what}: {:?}", r.set_aside);
+                assert_eq!(r.repairs.len(), 1, "{what}: {:?}", r.repairs);
+            }
+        }
+    }
 }
 
 // Unix only: file modes

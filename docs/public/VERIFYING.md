@@ -5,7 +5,7 @@ Three steps. They need no network and no account. The commands below were run on
 ## What you need
 
 - The ledger copy (`ledger.tar` from the explorer bundle) and the public key of its signer (printed on the explorer page and in its data file). [evidence: docs/evidence/ls2/]
-- The verify program, `entropa-mockview`, a single executable of about 3 MB for 64-bit Linux with glibc 2.34 or newer. [evidence: stage record, not published] Until a signed release exists, build it from source: in a clone of the repository run `cargo fetch --locked` once, then `cargo build --release --locked --offline -p entropa-mockview`; the program is then `target/release/entropa-mockview`.
+- The verify program, `entropa-mockview`, a single executable of about 3 MB for 64-bit Linux with glibc 2.34 or newer. [evidence: stage record, not published] Until a signed release exists, build it from source (you need git, rustup from https://rustup.rs and, on Ubuntu, the package `build-essential`): in a clone of the repository run `cargo fetch --locked` once, then `cargo build --release --locked --offline -p entropa-mockview`; the program is then `target/release/entropa-mockview`.
 
 ## The steps
 
@@ -16,7 +16,7 @@ Three steps. They need no network and no account. The commands below were run on
 ## What it checks, and what it does not
 
 - It checks that every record and checkpoint was signed by the key you gave it and that the checkpoints match the records. It refuses a changed record, value or signature, a wrong key and a path with no ledger. A checkpoint line written another way (extra spacing, another field order, escaped letters), or extra spacing or a missing final newline in an anchor file, is accepted, because the content read is the same. [evidence: docs/evidence/public/container-verify.txt]
-- It does not see records removed from the end together with the checkpoints that cover them: a ledger cut back to an earlier checkpoint verifies, with a smaller record count. Keep the record count and last checkpoint of a verdict you rely on, and compare a later copy against them. [evidence: crates/mockview/tests/cut_back.rs]
+- It does not see records removed from the end together with the checkpoints that cover them: a ledger cut back to an earlier checkpoint verifies, with a smaller record count. Until a known gap is closed (see the known limits), it also cannot by itself show records left out or put in another order before the node signed again: compare with a count and root kept elsewhere. Keep the record count and last checkpoint of a verdict you rely on, and compare a later copy against them. [evidence: crates/mockview/tests/cut_back.rs]
 - It works on read-only media and needs no write access to the folder. [evidence: docs/evidence/ro-verify/]
 - It does not tell you that the key belongs to who you think, that the program is honest unless you checked its signature, or that the traffic was real: the demo traffic is generated. [evidence: stage record, not published]
 

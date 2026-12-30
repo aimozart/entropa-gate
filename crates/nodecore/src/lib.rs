@@ -8,9 +8,9 @@ use entropa_core::transparency_log::{decode_record, encode_record, sign_checkpoi
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_ledger::{
     council_fields, decode_event, encode_event, evidence_fields, platinum_fields, sign_event,
-    verify_event, AgentMeta, ControlCode, CouncilStep, Decision, EventFields, EvidenceRecord,
-    FileStore, Handle, Kind, LabelCode, LedgerStore, PlatinumDecision, Provider, ReasonCode,
-    WarmWriter,
+    too_many_uncovered, verify_event, AgentMeta, ControlCode, CouncilStep, Decision, EventFields,
+    EvidenceRecord, FileStore, Handle, Kind, LabelCode, LedgerError, LedgerStore, PlatinumDecision,
+    Provider, ReasonCode, WarmWriter,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -113,9 +113,17 @@ pub fn covered_records(store: &FileStore) -> usize {
 fn set_aside_uncovered(store: &mut FileStore) -> Result<Vec<String>, NodeError> {
     let (records, covered) = (store.len(), covered_records(store));
     if records > covered + 1 {
+        return Err(NodeError::Verify(too_many_uncovered(
+            &store.name(),
+            records,
+            covered,
+        )));
+    }
+    if records > covered && store.cut_record_moved() {
         return Err(NodeError::Verify(format!(
-            "{}/records.log holds {records} records and the last checkpoint covers {covered}; a stopped writer leaves one more at \
-             most, so nothing was written: a person must look (docs/RUNBOOK-FAILURES.md, \"More than one record without a checkpoint\")",
+            "a cut last line of {}/records.log was moved aside when it was opened, and a whole record without a checkpoint stands \
+             before it; a stopped writer leaves one of the two at most, so that record was not dropped: a person must look \
+             (docs/RUNBOOK-FAILURES.md, \"More than one record without a checkpoint\")",
             store.name()
         )));
     }
@@ -344,8 +352,11 @@ fn writer_for(
             return Ok((c, Vec::new(), Vec::new()));
         }
     }
-    let mut store =
-        FileStore::open(key).map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    let mut store = FileStore::open_to_append(key).map_err(|e| match e {
+        // more than one record without a checkpoint, one of them cut: the same refusal as without the cut
+        LedgerError::Verify(m) => NodeError::Verify(m),
+        e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
+    })?;
     let set_aside = set_aside_uncovered(&mut store)?;
     let repairs = store.repairs().to_vec();
     let w = store
@@ -381,7 +392,7 @@ fn append_record(
             AnyCheckpoint::V1(c) => warm.w.put_checkpoint(c),
             AnyCheckpoint::V2(c) => warm.w.put_checkpoint_v2(c),
             // no writer of this version makes a v3 checkpoint
-            AnyCheckpoint::V3(_) => Err(entropa_ledger::LedgerError::Invalid(
+            AnyCheckpoint::V3(_) => Err(LedgerError::Invalid(
                 "a v3 checkpoint is not written by this version".into(),
             )),
         }
@@ -568,14 +579,26 @@ pub fn verify_ledger(
     accept: fn(Kind) -> bool,
     pubkey_hex: &str,
 ) -> Result<String, NodeError> {
+    open_verified(dir, sub, accept, pubkey_hex).map(|(line, _)| line)
+}
+
+/// [`verify_ledger`], and the store it read and checked (`None` only while there is no ledger yet). Whatever is said about the
+/// ledger beside that line (its root, its records) must come from this store: opened again, the ledger may hold records a writer
+/// has added since, which the line does not count and whose signatures nobody checked.
+pub fn open_verified(
+    dir: &Path,
+    sub: &str,
+    accept: fn(Kind) -> bool,
+    pubkey_hex: &str,
+) -> Result<(String, Option<FileStore>), NodeError> {
     // a verify is a full read, and the next append of this process checks the whole ledger again too
     warm_map().remove(&dir.join(sub));
     match FileStore::open_if_there(&dir.join(sub))
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
     {
-        Some(store) => verify_store(&store, accept, pubkey_hex),
+        Some(store) => Ok((verify_store(&store, accept, pubkey_hex)?, Some(store))),
         // a directory without the ledger yet answers as the empty ledger (nothing is created); one that is there but does not open is an error
-        None => Ok("OK records=0 checkpoints=0".to_string()),
+        None => Ok(("OK records=0 checkpoints=0".to_string(), None)),
     }
 }
 

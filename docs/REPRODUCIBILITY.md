@@ -41,7 +41,7 @@ Not shown: another distribution, another processor, a second commit, a real rele
 - **That the code is safe.** Reproducible bytes show that a binary corresponds to a source tree; they say nothing about the source's quality (no independent review yet).
 
 ## How a third party can check
-Needs Linux on x86_64 with rustup, `cc`, `minisign` and `systemd-run`, and 25 GB free. No release of the Gate has been made yet, so there is no release to compare with;
+Needs Linux on x86_64 with rustup, `cc`, `minisign` and `systemd-run`, and 25 GB free (on Ubuntu: `cc` is in the package `build-essential`, `minisign` in the package `minisign`, `systemd-run` comes with systemd; rustup is at https://rustup.rs; you also need git). No release of the Gate has been made yet, so there is no release to compare with;
 the commit and the two sums above are something to try it on.
 1. Check out the commit, then: `cargo fetch --locked` and `scripts/pkg1-build.sh --no-image DIR`. The second needs no network. It builds twice and signs with a test key it makes.
 2. Compare the lines `entropa-gate sha256` and `entropa-release sha256` of `DIR/report.txt` with those of the other machine.

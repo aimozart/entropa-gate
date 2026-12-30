@@ -2,6 +2,8 @@
 
 A reader who prefers not to install anything can run the verify program inside a container with no network and a read-only file system. The command and its output were recorded on a Debian 12 image (glibc 2.36). [evidence: docs/evidence/public/container-verify.txt]
 
+You need: Docker (on Ubuntu the package `docker.io`) and the verify program, `entropa-mockview` (how to build it: VERIFYING.md).
+
 ```
 docker run --rm --network none --read-only \
   -v /path/to/entropa-mockview:/usr/local/bin/entropa-mockview:ro \

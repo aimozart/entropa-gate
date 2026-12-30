@@ -153,20 +153,16 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
         }
     }
     // the offline verifier, at generation time: a tamper (Verify error) is shown, any other problem refuses
-    let (verified, line) = match node::verify(dir) {
-        Ok(l) => (true, l),
-        Err(GateError::Verify(m)) => (false, m),
+    // read only: the explorer answers while a writer holds the ledger, and never writes to it; the page shows the very records the
+    // verdict is about
+    let (verified, line, store) = match node::verified(dir) {
+        Ok((l, store)) => (true, l, store),
+        Err(GateError::Verify(m)) => (false, m, None),
         Err(e) => return Err(e),
     };
     let mut rows = String::new();
     let mut cps = String::new();
     let mut shown = 0u64;
-    // read only: the explorer answers while a writer holds the ledger, and never writes to it
-    let store = if verified {
-        node::read_ledger(dir)?
-    } else {
-        None
-    };
     if let Some(store) = store {
         for i in 0..store.len() {
             let rec = store

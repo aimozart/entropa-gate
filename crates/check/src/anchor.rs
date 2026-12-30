@@ -42,10 +42,7 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn holds(dir: &Path, subject_hash: &str) -> bool {
-    let Ok(store) = FileStore::open_read_only(&dir.join(SUB)) else {
-        return false;
-    };
+fn holds(store: &FileStore, subject_hash: &str) -> bool {
     (0..store.len()).any(|i| {
         store
             .record(i)
@@ -63,7 +60,8 @@ pub fn record(dir: &Path, prereg_text: &str) -> Result<u64, Refusal> {
     let probe = entropa_release::cli::load_key(&dir.join("platinum.key")).map_err(Refusal)?;
     let pk = probe.pubkey_hex();
     let f = fields_for(prereg_text, entropa_approvals::key_id(&pk), now())?;
-    if holds(dir, &f.subject_hash) {
+    let there = FileStore::open_read_only(&dir.join(SUB));
+    if there.is_ok_and(|store| holds(&store, &f.subject_hash)) {
         return Err(Refusal::new(
             "this pre-registration is already anchored in that ledger",
         ));
@@ -79,13 +77,13 @@ pub fn check(dir: &Path, prereg_text: &str) -> bool {
         return false;
     };
     let pk = probe.pubkey_hex();
-    if !dir.join(SUB).is_dir()
-        || entropa_nodecore::verify_ledger(dir, SUB, Kind::is_evidence, &pk).is_err()
-    {
+    // the record is looked for in the very records that were verified, not in a second reading of the ledger
+    let Ok((_, Some(store))) = entropa_nodecore::open_verified(dir, SUB, Kind::is_evidence, &pk)
+    else {
         return false;
-    }
+    };
     let Ok(f) = fields_for(prereg_text, entropa_approvals::key_id(&pk), 0) else {
         return false;
     };
-    holds(dir, &f.subject_hash)
+    holds(&store, &f.subject_hash)
 }
