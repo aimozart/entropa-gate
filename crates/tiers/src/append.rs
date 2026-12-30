@@ -47,6 +47,15 @@ pub struct IncrementalLedger {
     failpoint: Option<Failpoint>,
     lock_timeout: Duration,
     state: Mutex<Option<State>>,
+    checked: Mutex<Option<Checked>>,
+}
+
+/// The beginning of `checkpoints.log` whose every line was found good: its length and the hash of its bytes. Whether a line is good
+/// depends on its bytes alone, so the same bytes need no second look, whichever file they stand in.
+#[derive(Clone, Copy)]
+struct Checked {
+    len: usize,
+    hash: blake3::Hash,
 }
 
 fn io(what: &str, e: std::io::Error) -> String {
@@ -62,6 +71,7 @@ impl IncrementalLedger {
             failpoint: None,
             lock_timeout: Duration::from_secs(20),
             state: Mutex::new(None),
+            checked: Mutex::new(None),
         }
     }
     /// The same writer waiting at most `t` for the writer lock (default 20 s).
@@ -154,6 +164,7 @@ impl IncrementalLedger {
             }
         };
         let (rec_text, cp_text) = (read("records.log")?, read("checkpoints.log")?);
+        self.check_lines(&cp_text)?;
         let last: Option<Checkpoint> = match cp_text.lines().last() {
             Some(l) => Some(
                 serde_json::from_str(l)
@@ -224,6 +235,32 @@ impl IncrementalLedger {
             },
             repaired,
         ))
+    }
+
+    /// Every checkpoint line, not only the last one that is signed on over, must be one the readers take: any other would make the
+    /// ledger unreadable. Lines this writer has checked before are compared by their hash and not taken apart again; if one byte of
+    /// them is another, every line is checked.
+    fn check_lines(&self, text: &str) -> Result<(), String> {
+        // a poisoned lock holds what was set before: it is written in one step, after every line was found good
+        let mut checked = self.checked.lock().unwrap_or_else(|e| e.into_inner());
+        let known = checked
+            .filter(|c| {
+                let begins = text.as_bytes().get(..c.len);
+                begins.is_some_and(|b| blake3::hash(b) == c.hash)
+            })
+            .map_or(0, |c| c.len);
+        // what was checked ends with a line end, so the rest begins with a new line
+        for l in text.get(known..).unwrap_or(text).split_terminator('\n') {
+            entropa_ledger::check_checkpoint_line(l).map_err(|_| {
+                "a checkpoint line is not valid, or not in the form this program writes: a person must look at it"
+                    .to_string()
+            })?;
+        }
+        *checked = Some(Checked {
+            len: text.len(),
+            hash: blake3::hash(text.as_bytes()),
+        });
+        Ok(())
     }
 
     /// What stands after the `covered` records of the last checkpoint is signed over only when it is what a stop between a

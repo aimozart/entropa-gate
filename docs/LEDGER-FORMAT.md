@@ -97,8 +97,9 @@ it is the only rule on records that the commands add to those of the library und
 rule: the same request given twice with the same time makes the same record byte for byte, and both stand.
 
 ## Checkpoints
-Each line of `checkpoints.log` ends in one newline, has at most 32,768 bytes, and is a JSON object with exactly these keys, none twice; spacing and order are free.
-`counter` is there in version 2 only, and tells the two apart. `proposer_pubkey` is the public key in hex.
+Each line of `checkpoints.log` ends in one newline, has at most 32,768 bytes, and is a JSON object with exactly these keys, none twice, in the
+one text the program writes: no space or tab, no escape, no carriage return, and the keys in the order given here, `counter` and `prev` first in version 2.
+A line with the same values in another form is refused. `counter` is there in version 2 only, and tells the two apart. `proposer_pubkey` is the public key in hex.
 
 - Version 1: `root`, `size`, `timestamp`, `proposer_pubkey`, `signature`. Signed bytes: `root || u64 size || u64 timestamp`.
 - Version 2 adds `counter` and `prev`. Signed bytes:
