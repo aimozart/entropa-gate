@@ -68,7 +68,7 @@ covers. First stop the writers and copy the directory, as for every alarm. Then 
 
 The records after the covered number (`C`), one after the other, each a JSON event with its time `ts` and its hashes:
 ```
-tail -n +$((C + 1)) COPY/ledger/records.log | while read -r l; do printf '%s' "$l" | xxd -r -p | tr -d '\000'; echo; done
+tail -n +$((C + 1)) COPY/ledger/records.log | LC_ALL=C awk '{ s = ""; for (i = 1; i < length($0); i += 2) { n = 16 * index(h, substr($0, i, 1)) + index(h, substr($0, i + 1, 1)) - 17; if (n > 31 && n != 127) s = s sprintf("%c", n) } print s }' h=0123456789abcdef -
 ```
 
 `the check did not end within the time limit`: raise `--time-limit` if the ledger has grown, otherwise look at the disk.

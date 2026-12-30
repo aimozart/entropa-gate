@@ -41,7 +41,7 @@ case "$m" in *"holds 3 records"*"covers 0"*"$R"*"More than one record without a 
 grep -q '^### More than one record without a checkpoint$' "$R" && ok "the runbook has that place" || bad "the runbook has no such place"
 diff -r "$W/lost-before" "$d" >/dev/null && ok "nothing in the directory changed" || bad "the directory changed"
 "$GATE" init --dir "$W/new-node" >/dev/null && rec "$W/new-node" first && says "a new node in a new directory records" "$W/new-node" ok_unanchored || bad "a new node could not record"
-[ "$(C=1; tail -n +$((C + 1)) "$d/ledger/records.log" | while read -r l; do printf '%s' "$l" | xxd -r -p | tr -d '\000'; echo; done | grep -c '"ts":')" = 2 ] && ok "the records after a covered number can be read" || bad "the records could not be shown"
+[ "$(C=1; tail -n +$((C + 1)) "$d/ledger/records.log" | LC_ALL=C awk '{ s = ""; for (i = 1; i < length($0); i += 2) { n = 16 * index(h, substr($0, i, 1)) + index(h, substr($0, i + 1, 1)) - 17; if (n > 31 && n != 127) s = s sprintf("%c", n) } print s }' h=0123456789abcdef - | grep -c '"ts":')" = 2 ] && ok "the records after a covered number can be read" || bad "the records could not be shown"
 
 echo "== a change in the middle is not repaired by going on"
 d="$W/changed"; cp -pR "$N" "$d"; { sed -n 2p "$N/ledger/records.log"; sed -n 1p "$N/ledger/records.log"; sed -n 3p "$N/ledger/records.log"; } > "$W/r"; cat "$W/r" > "$d/ledger/records.log"
