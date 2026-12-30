@@ -15,19 +15,24 @@ fn oe1_an_export_beside_a_writer_holds_the_records_its_verdict_counts() {
     init(&d).unwrap();
     let pk = node_signer(&d).unwrap().pubkey_hex();
     log_with(&d, &*node_signer(&d).unwrap(), DEC).unwrap();
-    let (mut wrong, mut judged) = (Vec::new(), 0);
+    let mut wrong = Vec::new();
+    // the writer goes on until 5 exports were judged beside it, however slow the machine is
+    let judged = std::sync::atomic::AtomicU32::new(0);
+    let count = || judged.load(std::sync::atomic::Ordering::SeqCst);
     std::thread::scope(|s| {
         let writer = s.spawn(|| {
             let signer = node_signer(&d).unwrap();
-            for _ in 0..150 {
+            let (mut written, start) = (0, std::time::Instant::now());
+            while written < 150 || (count() < 5 && start.elapsed().as_secs() < 60) {
                 log_with(&d, &*signer, DEC).unwrap();
+                written += 1;
             }
         });
         while !writer.is_finished() {
             // a look between a record and its checkpoint is refused; only an export that is made is judged here
             for v in [export_decisions(&d), export_decisions_with(&d, &pk)] {
                 let Ok(v) = v else { continue };
-                judged += 1;
+                judged.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let n = |k: &str| v[k].as_array().unwrap().len();
                 let holds = format!(
                     "OK records={} checkpoints={}",
@@ -40,7 +45,8 @@ fn oe1_an_export_beside_a_writer_holds_the_records_its_verdict_counts() {
             }
         }
     });
-    assert!(judged >= 5, "only {judged} exports were made");
+    let judged = count();
+    assert!(judged >= 5, "only {judged} exports were made in 60 seconds");
     let n = wrong.len();
     assert!(wrong.is_empty(), "{n} of {judged}: {wrong:#?}");
 }

@@ -776,3 +776,68 @@ fn w20_no_writer_of_version_1_records_takes_a_lock_through_a_link() {
     }
     assert_eq!(all(&d), before);
 }
+
+/// Signs `good` times and then fails, as a key in a cloud does when a call is lost.
+struct FailsAfter {
+    k: Probe,
+    good: std::cell::Cell<usize>,
+}
+impl entropa_core::CheckpointSigner for FailsAfter {
+    fn algorithm(&self) -> &'static str {
+        "ML-DSA-65"
+    }
+    fn pubkey_hex(&self) -> String {
+        self.k.pubkey_hex()
+    }
+    fn try_sign_hex(&self, msg: &[u8]) -> Result<String, entropa_core::SignError> {
+        if self.good.get() == 0 {
+            return Err(entropa_core::SignError::Backend("no answer".into()));
+        }
+        self.good.set(self.good.get() - 1);
+        Ok(self.k.sign_hex(msg))
+    }
+}
+
+#[test]
+fn w21_a_signature_that_fails_changes_nothing_whichever_of_the_two_it_is() {
+    let k = key();
+    for left_behind in [false, true] {
+        for good in [0, 1] {
+            let d = dir("w21").join("l");
+            v2::put(&d, &k, &[v2::old_decision(&k, 1)]);
+            if left_behind {
+                // a stopped writer left a record without its checkpoint
+                v2::write(&d, &[v2::old_decision(&k, 2)], &[]);
+            }
+            let was = all(&d);
+            let bad = FailsAfter {
+                k: key(),
+                good: good.into(),
+            };
+            let e = to_switch(&d).append(&bad, v2::TS, acme()).unwrap_err();
+            assert!(e.to_string().contains("no answer"), "{e}");
+            assert_eq!(all(&d), was, "names, {good} good, {left_behind}");
+            // the same in a ledger that was changed already
+            to_switch(&d).append(&k, v2::TS, acme()).unwrap();
+            if left_behind {
+                v2::write(
+                    &d,
+                    &[v2::record(
+                        &k,
+                        &v2::decision(&k, 9, Some("acme"), false, "chat"),
+                    )],
+                    &[],
+                );
+            }
+            let was = all(&d);
+            let bad = FailsAfter {
+                k: key(),
+                good: good.into(),
+            };
+            assert!(open(&d).append(&bad, v2::TS, a_decision(|_| ())).is_err());
+            assert_eq!(all(&d), was, "a decision, {good} good, {left_behind}");
+            open(&d).append(&k, v2::TS, a_decision(|_| ())).unwrap();
+            verified(&d);
+        }
+    }
+}

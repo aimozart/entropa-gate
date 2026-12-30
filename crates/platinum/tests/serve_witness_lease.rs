@@ -141,19 +141,31 @@ fn witness() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
+/// The answer of the server, which must come within a minute. A request that hangs also holds the runtime of its test at its end, so the
+/// whole program is ended, with a message that the test harness does not keep back.
+async fn in_time<T>(answer: impl std::future::Future<Output = T>) -> T {
+    match tokio::time::timeout(std::time::Duration::from_secs(60), answer).await {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = std::io::stderr().write_all(b"a request was not answered within 60 seconds\n");
+            std::process::exit(101)
+        }
+    }
+}
+
 async fn call(app: &axum::Router, method: &str, path: &str, body: &str) -> (StatusCode, String) {
-    let r = app
-        .clone()
-        .oneshot(
+    let r = in_time(
+        app.clone().oneshot(
             Request::builder()
                 .method(method)
                 .uri(path)
                 .header("content-type", "application/json")
                 .body(Body::from(body.to_string()))
                 .unwrap(),
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await
+    .unwrap();
     let s = r.status();
     let b = axum::body::to_bytes(r.into_body(), usize::MAX)
         .await
@@ -212,4 +224,65 @@ async fn sw2_with_the_lease_an_export_keeps_witness_statements_in_the_live_ledge
     assert!(d.join("ledger/witness-statements.jsonl").exists(), "{b}");
     let v: Value = serde_json::from_str(&b).unwrap();
     assert_eq!(v["witnesses"].as_array().map(Vec::len), Some(1), "{b}");
+}
+
+/// Another program is in the middle of a write when an export is asked for: a link is in the way, or the checkpoints end early. It is
+/// done a little later, at another moment in every round, so the export may see all of it, a part or nothing. An export that was refused
+/// while that lasted is asked for once more when it is over. So every round gives an export, on a machine of any speed, and whichever
+/// copy it shows carries what the witness said about its own last checkpoint.
+// Unix only: makes a link
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sw3_an_export_that_copies_again_still_carries_what_the_witness_said() {
+    std::env::set_var("WITNESS_URLS", witness());
+    let d = node("sw3");
+    let store = Arc::new(FakeStore::default());
+    let clock = Arc::new(HandClock(AtomicU64::new(1_000)));
+    // never the writer: what the witness says is kept in the copy only
+    let mine = Arc::new(Lease::new(store, clock, NAME, "me", CFG));
+    let key = load_probe_for(&d, Ledger::Decisions).unwrap().0;
+    for _ in 0..2 {
+        entropa_platinum::log_with(&d, &key, DEC).unwrap();
+    }
+    let no = || Err("no key".to_string());
+    let app = router_with_lease(d.clone(), Ok(Arc::new(key)), no(), no(), Some(mine));
+    let (file, link) = (
+        d.join("ledger/checkpoints.log"),
+        d.join("ledger/in-the-way"),
+    );
+    let whole = std::fs::read(&file).unwrap();
+    let line = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
+    let (mut wrong, mut asked_twice) = (Vec::new(), 0);
+    for round in 0..24u64 {
+        let (in_the_way, keep) = [(true, line), (false, line), (false, 0), (false, line / 2)]
+            [usize::try_from(round % 4).unwrap()];
+        std::fs::write(&file, &whole[..keep]).unwrap();
+        if in_the_way {
+            std::os::unix::fs::symlink("nowhere", &link).unwrap();
+        }
+        let (f, l, w) = (file.clone(), link.clone(), whole.clone());
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(round * 2));
+            if in_the_way {
+                std::fs::remove_file(&l).unwrap();
+            }
+            std::fs::write(&f, &w).unwrap();
+        });
+        let (mut s, mut b) = call(&app, "GET", "/v1/export", "").await;
+        other.join().unwrap();
+        if s != StatusCode::OK {
+            // answered while the other program was still at it; now nothing is in the way
+            asked_twice += 1;
+            (s, b) = call(&app, "GET", "/v1/export", "").await;
+        }
+        assert_eq!(s, StatusCode::OK, "round {round}: {b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        let said = v["witnesses"].as_array().unwrap().iter();
+        let sizes: Vec<_> = said.map(|w| w["size"].as_u64()).collect();
+        if sizes.last() != Some(&Some(2)) {
+            wrong.push(format!("round {round}: {sizes:?}"));
+        }
+    }
+    println!("{asked_twice} of 24 were asked for twice");
+    assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
 }

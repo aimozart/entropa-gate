@@ -137,8 +137,7 @@ fn n1_without_the_last_word_the_command_shows_and_writes_nothing() {
         r#""tenant_text":"Acme Loans""#,
         r#""synthetic":false"#,
         "cannot be undone",
-        "28 December 2026",
-        "entropa-platinum",
+        "does not know the command `names`",
         "not checked",
     ] {
         assert!(out.contains(part), "{part}: {out}");
@@ -947,4 +946,46 @@ fn k8_a_work_ledger_is_named_only_on_a_node_that_is_set_up_for_work() {
     let (code, out, _) = run(&d, &["work", "verify"], &[], "");
     assert_eq!(code, 0);
     assert!(out.starts_with("OK records=2 checkpoints=2 root="), "{out}");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn n30_a_program_that_records_in_its_own_process_does_not_read_the_whole_ledger_each_time() {
+    let t = tempfile::tempdir().unwrap();
+    let d = a_node(t.path());
+    switch(&d);
+    let mut times = Vec::new();
+    for _ in 0..500 {
+        let start = std::time::Instant::now();
+        entropa_gate::node::record(&d, REQUEST).unwrap();
+        times.push(start.elapsed().as_secs_f64());
+    }
+    let (first, last): (f64, f64) = (times[1..=100].iter().sum(), times[400..].iter().sum());
+    assert!(
+        last <= 2.0 * first,
+        "the first 100 took {first:.3} s, the last 100 {last:.3} s"
+    );
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn n31_a_ledger_that_lost_its_header_is_called_that_by_every_command() {
+    let t = tempfile::tempdir().unwrap();
+    let d = a_node(t.path());
+    switch(&d);
+    std::fs::remove_file(d.join("ledger/ledger.id")).unwrap();
+    std::fs::rename(d.join("ledger/.lock"), d.join("lock.away")).unwrap();
+    let was = std::fs::read(d.join("ledger/records.log")).unwrap();
+    let own = REQUEST.replace("nl_query", "x-a");
+    let w = ["--list", "label", "--word", "x-a", "--forever"];
+    for (code, out, err) in [record(&d, REQUEST), record(&d, &own), word(&d, &w)] {
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            err.contains("its header (ledger.id)") && err.contains("is gone"),
+            "{err}"
+        );
+    }
+    assert!(std::fs::read(d.join("ledger/records.log")).unwrap() == was);
 }

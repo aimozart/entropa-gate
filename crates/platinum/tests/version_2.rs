@@ -137,7 +137,10 @@ fn p3_no_request_is_logged_after_version_2_and_no_other_ledger_takes_it() {
     let request = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"q","output":"a","run_id":"r","provider":"vertex","model_id":"m-1","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
     let before = std::fs::read(d.join("ledger/records.log")).unwrap();
     let e = log_with(&d, &k, request).unwrap_err();
-    assert!(e.contains("version 1 records only"), "{e}");
+    assert!(
+        e.contains("its header (ledger.id)") && e.contains("nothing was written"),
+        "{e}"
+    );
     assert_eq!(std::fs::read(d.join("ledger/records.log")).unwrap(), before);
     assert!(verify_with(&d, &k.pubkey_hex()).is_ok());
     let e = export_evidence_with(&d, &k.pubkey_hex()).unwrap_err();

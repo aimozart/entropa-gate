@@ -1,7 +1,8 @@
 //! Test-only fault points (the `faults` feature, never in a release build): once armed with `arm(point, n)`, the process aborts
 //! the n-th time the write path reaches `<point>`. The ledger stays inert: it never reads the environment; the caller arms it. Points: `after-record` and `after-checkpoint` (named by the caller), `torn-record`
 //! and `torn-checkpoint` (half the line is written and synced, then the process aborts), `short-record` and `short-checkpoint`
-//! (half the line is written and synced, then the write returns an error and the process goes on, like a disk that fills up).
+//! (half the line is written and synced, then the write returns an error and the process goes on, like a disk that fills up). The
+//! caller has two of its own, `sign-fails` and `sign-waits`.
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 

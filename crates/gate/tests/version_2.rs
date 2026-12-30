@@ -274,7 +274,10 @@ fn g4_no_decision_of_version_1_is_recorded_after_version_2() {
     let before = std::fs::read(d.join("ledger/records.log")).unwrap();
     for _ in 0..2 {
         let e = format!("{:?}", node::record(&d, REQUEST).unwrap_err());
-        assert!(e.contains("version 1 records only"), "{e}");
+        assert!(
+            e.contains("its header (ledger.id)") && e.contains("nothing was written"),
+            "{e}"
+        );
     }
     assert_eq!(std::fs::read(d.join("ledger/records.log")).unwrap(), before);
     assert_eq!(node::verify(&d).unwrap(), "OK records=2 checkpoints=2");

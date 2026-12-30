@@ -64,7 +64,8 @@ pub use raw::{
     MAX_RECORD_LINE,
 };
 pub use store::{
-    too_many_uncovered, FileStore, LedgerStore, MemoryStore, WarmWriter, HOLDS_VERSION_2,
+    header_is_lost, too_many_uncovered, FileStore, LedgerStore, MemoryStore, WarmWriter,
+    HOLDS_VERSION_2,
 };
 pub use vocab::{
     ControlCode, Decision, Handle, Kind, LabelCode, Provider, ReasonCode, RoleCode, Severity,

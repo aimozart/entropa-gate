@@ -92,13 +92,20 @@ pub fn sign_request_body(msg: &[u8]) -> String {
     )
 }
 
+/// The token a setting gives; one that is set and no text is an error, and no other token is asked for in its place.
+fn token_of(set: Option<&std::ffi::OsStr>) -> Result<Option<String>, KmsError> {
+    let text = entropa_core::env_text::env_text("GCP_ACCESS_TOKEN", set).map_err(KmsError)?;
+    Ok(text
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from))
+}
+
 /// An access token for Google Cloud APIs: from `GCP_ACCESS_TOKEN` when set (tests, a workstation), else from the
 /// metadata server (Cloud Run). The caller must send it only to Google's own fixed API hosts.
 pub fn access_token(timeout: Duration) -> Result<String, KmsError> {
-    if let Ok(t) = std::env::var("GCP_ACCESS_TOKEN") {
-        if !t.trim().is_empty() {
-            return Ok(t.trim().to_string());
-        }
+    if let Some(t) = token_of(std::env::var_os("GCP_ACCESS_TOKEN").as_deref())? {
+        return Ok(t);
     }
     let r = reqwest::blocking::Client::new()
         .get("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token")
@@ -271,5 +278,22 @@ mod tests {
         assert!(!e.contains("synthetic-detail"), "{e}");
         let e = c.public_key_raw().unwrap_err().to_string();
         assert!(e.contains("HTTP 500"), "{e}");
+    }
+
+    #[test]
+    fn a_token_that_is_not_text_is_an_error() {
+        use std::ffi::OsStr;
+        assert_eq!(token_of(None).unwrap(), None);
+        assert_eq!(token_of(Some(OsStr::new(" "))).unwrap(), None);
+        assert_eq!(
+            token_of(Some(OsStr::new(" t "))).unwrap().as_deref(),
+            Some("t")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let e = token_of(Some(OsStr::from_bytes(b"\xff"))).unwrap_err();
+            assert!(e.0.contains("GCP_ACCESS_TOKEN"), "{e}");
+        }
     }
 }

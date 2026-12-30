@@ -12,13 +12,13 @@ pub mod licence;
 #[cfg(feature = "issue")]
 pub mod licence_issue;
 pub mod node;
-pub mod opts;
 mod owner;
 pub mod pack_cmd;
 #[cfg(feature = "plant")]
 pub mod plant;
 mod svg_allow;
 pub mod work;
+pub use entropa_nodecore::opts;
 
 /// A short, input-free error.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -100,15 +100,19 @@ Only the last record is looked at here. The approvals ledger has a check of its 
 is not used at all (`record N is not an approval event`): nothing is recorded, and no approval in it counts, until this is put right.
 
 ### A ledger with version 2 records
-`this ledger holds version 2 records, or was being changed to them`: this program, `entropa-platinum` for one, reads such a ledger but writes version 1
-records only, and one of those after a version 2 record would make every later verify fail. Nothing was written, and nothing is damaged. The ledger
-says it in its last record, in `ledger.id` (`{"format":4,"records":2}`), or by a folder where the lock file `.lock` was. Record with `entropa-gate`.
+`this ledger holds version 2 records, or was being changed to them`: this call reads such a ledger but writes version 1 records
+only, and one of those after a version 2 record would make every later verify fail. Nothing was written, and nothing is damaged. The ledger
+says it in its last record, in `ledger.id` (`{"format":4,"records":2}`), or by a folder where the lock file `.lock` was. Record with
+`entropa-gate record`, or `entropa-platinum log` and `serve` of a program that knows the command `names`.
 Do not remove `ledger.id` or `.lock` to get past this: the last record still says it. A program built before 28 December 2026 says only
 `the ledger does not open`.
 
-`the header of this ledger says version 2, but it holds no version 2 record`: either `entropa-gate names` was stopped half way, or records were cut off the end of the
+`the header of this ledger says version 2, but it holds no version 2 record`: either `names` was stopped half way, or records were cut off the end of the
 ledger. First compare the number of records with your newest anchor, or with a witness. If none is missing, give the same `names` command again; it
 finishes the change. If records are missing, do as in **As below**.
+
+`PLATINUM_LEASE_BUCKET is set`, from `entropa-platinum names` or `word`: this node shares its storage with other machines, and its names cannot be
+written in this release. Nothing was changed.
 
 `this node is not set up for work records`, from `entropa-gate names --ledger work`: run `entropa-gate work configure` first. It writes the
 public key that `work verify` reads. If it answers `already configured`, one of its two files is missing: give it `--replace`.

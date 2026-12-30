@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 
 pub mod lease;
 pub mod lease_gcs;
+mod owner;
+pub use owner::run as owner_command;
 pub mod serve;
 mod witnesses;
 #[cfg(fuzzing)]
@@ -405,11 +407,11 @@ pub fn write_checked(
 ) -> Result<Value, WriteError> {
     let pk = signer.pubkey_hex();
     let (fields, sub, holds): (_, _, fn(Kind) -> bool) = match ledger {
-        Ledger::Decisions => (
-            entropa_nodecore::decision_fields(request, &pk),
-            "ledger",
-            is_decision,
-        ),
+        // the ledger says at every request which version its records are
+        Ledger::Decisions => {
+            let r = entropa_nodecore::append_decision(dir, "ledger", signer, request, is_decision);
+            return written("ledger", r);
+        }
         Ledger::Evidence => (
             entropa_nodecore::evidence_event(request, &pk),
             "evidence-ledger",
@@ -444,9 +446,18 @@ fn append_fields(
     fields: &EventFields,
     holds: fn(Kind) -> bool,
 ) -> Result<Value, WriteError> {
-    let r = entropa_nodecore::append_of(dir, sub, signer, fields, holds).map_err(|e| match e {
-        entropa_nodecore::NodeError::Invalid(m) => WriteError::Request(m),
-        other => WriteError::Node(other.to_string()),
+    let r = entropa_nodecore::append_of(dir, sub, signer, fields, holds);
+    written(sub, r)
+}
+
+/// The answer to a request whose record went into the ledger `sub`, or whose side it was that it did not.
+fn written(
+    sub: &str,
+    r: Result<entropa_nodecore::Receipt, entropa_nodecore::NodeError>,
+) -> Result<Value, WriteError> {
+    let r = r.map_err(|e| match e {
+        entropa_nodecore::NodeError::Invalid(m) => WriteError::Request(owner::in_our_words(&m)),
+        other => WriteError::Node(owner::in_our_words(&other.to_string())),
     })?;
     // a repair of a line a crash or a full disk cut off is said once, on stderr (the answer itself is unchanged)
     for line in &r.repairs {
@@ -478,6 +489,17 @@ pub fn verify(dir: &Path) -> Res<String> {
 /// Verify the AI-decision ledger under an explicit public key.
 pub fn verify_with(dir: &Path, pubkey_hex: &str) -> Res<String> {
     verify_in(dir, "ledger", is_decision, pubkey_hex)
+}
+
+/// [`verify_with`], and for a ledger of version 2 records the line that says its names and whose words they are.
+pub fn verify_with_names(dir: &Path, pubkey_hex: &str) -> Res<(String, Option<String>)> {
+    let (line, store) = entropa_nodecore::open_verified(dir, "ledger", is_decision, pubkey_hex)
+        .map_err(owner::error_text)?;
+    let names = match &store {
+        Some(s) => owner::names_of(s, pubkey_hex)?,
+        None => None,
+    };
+    Ok((line, names))
 }
 
 fn is_decision(k: Kind) -> bool {
@@ -560,7 +582,7 @@ fn export_under(dir: &Path, sub: &str, accept: fn(Kind) -> bool, pubkey_hex: &st
     }
     let statements = witnesses::read_all_statements(dir, sub);
     let (verified, store) =
-        entropa_nodecore::open_verified(dir, sub, accept, pubkey_hex).map_err(|e| e.to_string())?;
+        entropa_nodecore::open_verified(dir, sub, accept, pubkey_hex).map_err(owner::error_text)?;
     bundle(
         store.as_ref(),
         &dir.join(sub),
@@ -915,7 +937,7 @@ fn record_v2(i: usize, rec: &[u8], payload: String, ev: &EventV2, rules: &OwnerR
 }
 
 fn verify_in(dir: &Path, sub: &str, accept: fn(Kind) -> bool, pubkey: &str) -> Res<String> {
-    entropa_nodecore::verify_ledger(dir, sub, accept, pubkey).map_err(|e| e.to_string())
+    entropa_nodecore::verify_ledger(dir, sub, accept, pubkey).map_err(owner::error_text)
 }
 
 #[cfg(test)]

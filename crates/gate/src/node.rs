@@ -2,14 +2,11 @@
 //! `entropa-platinum log` (closed codes, text fields hashed and dropped), so a ledger written here verifies with that tool and the other way round.
 use crate::keys::load;
 use crate::{owner, GateError, Res};
-use entropa_core::Probe;
 use entropa_ledger::header::{says_records_2, HEADER_NOT_VALID};
-use entropa_ledger::{
-    FileStore, Kind, LedgerError, LedgerKind, LedgerStore, OwnerNames, HOLDS_VERSION_2,
-};
+use entropa_ledger::{FileStore, Kind, LedgerError, LedgerKind, LedgerStore, HOLDS_VERSION_2};
 use entropa_nodecore::{
-    append_v2_of, decision_fields, decision_v2, open_verified, LedgerV2, NodeError, StoreStage,
-    SWITCH_STOPPED,
+    append_decision, append_v2_of, decision_fields, header_is_there, open_verified, NodeError,
+    StoreStage, SWITCH_STOPPED,
 };
 use std::path::Path;
 
@@ -76,14 +73,20 @@ pub fn record(dir: &Path, request: &str) -> Res<Receipt> {
     let probe = load(dir)?;
     let ledger = dir.join("ledger");
     let version_2 = || says_records_2(&ledger).unwrap_or(false);
+    // under the names in force, with the ledger's own words beside the built-in ones
+    let record_v2 = || append_decision(dir, "ledger", &probe, request, is_decision).map_err(map);
     let r = if version_2() {
-        record_v2(&ledger, &probe, request)?
+        record_v2()?
     } else {
-        let fields = decision_fields(request, &probe.pubkey_hex()).map_err(map)?;
-        match append_v2_of(dir, "ledger", &probe, &fields, is_decision) {
+        let r = decision_fields(request, &probe.pubkey_hex())
+            .and_then(|f| append_v2_of(dir, "ledger", &probe, &f, is_decision));
+        match r {
             // switched by another program since it was looked at
-            Err(NodeError::Verify(m)) if m == HOLDS_VERSION_2 && version_2() => {
-                record_v2(&ledger, &probe, request)?
+            Err(NodeError::Verify(m)) if m == HOLDS_VERSION_2 && version_2() => record_v2()?,
+            // a damaged ledger is not the fault of a request
+            Err(e @ (NodeError::Invalid(_) | NodeError::Verify(_))) => {
+                header_is_there(&ledger).map_err(map)?;
+                return Err(map(e));
             }
             r => r.map_err(map)?,
         }
@@ -102,19 +105,6 @@ pub fn record(dir: &Path, request: &str) -> Res<Receipt> {
 
 fn is_decision(k: Kind) -> bool {
     k == Kind::PlatinumDecision
-}
-
-/// [`record`] on a ledger of version 2 records: under the names in force, with the ledger's own words beside the built-in ones.
-fn record_v2(ledger: &Path, signer: &Probe, request: &str) -> Res<entropa_nodecore::Receipt> {
-    let mut l = LedgerV2::open(ledger, is_decision, &signer.pubkey_hex()).map_err(|e| match e {
-        LedgerError::Verify(m) => GateError::Verify(m),
-        _ => GateError::Io("the ledger does not open".into()),
-    })?;
-    let Some(whose) = l.names().map(OwnerNames::whose) else {
-        return Err(GateError::Verify(SWITCH_STOPPED.into()));
-    };
-    let (body, ts) = decision_v2(request, &whose).map_err(map)?;
-    l.append(signer, ts, body).map_err(map)
 }
 
 /// Re-read every record and checkpoint and check every signature; returns an `OK records=N checkpoints=M` line.

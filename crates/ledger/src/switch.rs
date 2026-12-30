@@ -70,6 +70,8 @@ pub(crate) fn lock_becomes_folder(
     let (lock, beside) = (dir.join(LOCK), dir.join(BESIDE));
     sweep(dir)?;
     fs::create_dir(&beside).map_err(io)?;
+    #[cfg(feature = "faults")]
+    crate::faults::abort_at("lock-room");
     if !(one_step && exchange(&lock, &beside).map_err(io)?) {
         // nobody can hold the old file from here on; the header has closed the ledger to every program that knows it
         fs::remove_file(&lock).map_err(io)?;
@@ -83,6 +85,8 @@ pub(crate) fn lock_becomes_folder(
         }
         fs::rename(&beside, &lock).map_err(io)?;
     }
+    #[cfg(feature = "faults")]
+    crate::faults::abort_at("lock-changed");
     sweep(dir)?;
     crate::durable::sync_dir(dir)
         .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))

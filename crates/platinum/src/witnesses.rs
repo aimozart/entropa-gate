@@ -110,6 +110,13 @@ pub struct SyncPlan {
     state: BTreeMap<String, Kept>,
 }
 
+impl SyncPlan {
+    /// How many records the checkpoint covers that is sent.
+    pub(crate) fn size(&self) -> usize {
+        self.cp.size
+    }
+}
+
 /// A verified statement from one witness for the checkpoint sent, not yet kept.
 #[derive(Clone, Debug)]
 pub struct WitnessReply {
