@@ -93,7 +93,8 @@ The lists of version 2 never change.
 ## The rule over a whole work ledger of either version
 No work event stands there twice. It is the same event when the writer (`handle` in version 1, `actor` in version 2), `ts` and the whole `work` block are the same,
 also when one record is of version 1 and the other of version 2, or the names were changed between them. `entropa-gate work verify` asks this;
-it is the only rule on records that the commands add to those of the library under them (`verify_ledger` in `crates/nodecore`).
+it is the only rule on records that the commands add to those of the library under them (`verify_ledger` in `crates/nodecore`). A decision ledger has no such
+rule: the same request given twice with the same time makes the same record byte for byte, and both stand.
 
 ## Checkpoints
 Each line of `checkpoints.log` ends in one newline, has at most 32,768 bytes, and is a JSON object with exactly these keys, none twice; spacing and order are free.
@@ -103,6 +104,9 @@ Each line of `checkpoints.log` ends in one newline, has at most 32,768 bytes, an
 - Version 2 adds `counter` and `prev`. Signed bytes:
   `"entropa-checkpoint-v2" || 00 || u64 counter || prev || root || u64 size || u64 timestamp`. The first has counter 1 and a `prev` of 32 zero bytes. Each next one adds 1, and
   its `prev` is `H("entropa-checkpoint-chain-v2" || 00 || the signed bytes || the signature as hex text)` of the one before. No version 1 follows it.
+
+`timestamp` comes from the writer: the time of the last event it covers, and in version 2 not less than that of the checkpoint before. A reader does not
+refuse one that goes back; the order is that of `size` and `counter`.
 
 `root` is that of the first `size` records in the tree of RFC 6962 with BLAKE3: a leaf is `H(00 || record)`, a node `H(01 || left || right)`, and the left side holds the largest
 power of two smaller than the number of leaves. The root of no records is `H(00)`. Sizes never fall. All are signed by the key you were given, and the last one

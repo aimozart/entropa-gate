@@ -1,7 +1,8 @@
 #![no_main]
-use entropa_ledger::header::parse_header;
-use entropa_ledger::{LedgerStore, MemoryStore};
+use entropa_ledger::LedgerStore;
 use libfuzzer_sys::fuzz_target;
+
+include!("header_check.rs");
 
 // The kept witness statements (witnesses.log) of an empty ledger, and its header text, never panic the store that loads them. The
 // statements that load are taken one by one by a new store too, and written back they load as the same; so does the header.
@@ -23,14 +24,5 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(again.witnesses(), kept);
         assert_eq!(one_by_one.witnesses(), kept);
     }
-    let loads = MemoryStore::from_ledger_bytes(b"", b"", b"", Some(data)).is_ok();
-    let header = std::str::from_utf8(data).ok().and_then(|t| parse_header(t).ok());
-    if data.len() <= 1024 {
-        assert_eq!(loads, header.is_some());
-    }
-    if let Some(h) = header {
-        let id: String = h.log_id.iter().map(|b| format!("{b:02x}")).collect();
-        let text = format!(r#"{{"log_id":"{id}","role":"{}","format":3}}"#, h.role);
-        assert_eq!(parse_header(&text).expect("the written header reads"), h);
-    }
+    check_header_text(data);
 });

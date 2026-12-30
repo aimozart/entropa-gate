@@ -6,7 +6,7 @@
 use entropa_core::transparency_log::decode_record;
 use entropa_core::Probe;
 use entropa_ledger::{decode_event, FileStore, Kind, LedgerStore};
-use entropa_nodecore::{append, decision_fields, verify_ledger};
+use entropa_nodecore::{append, append_v2, decision_fields, verify_ledger};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -166,4 +166,58 @@ fn t6_a_time_that_is_given_but_is_not_a_whole_number_is_refused_not_replaced_by_
             "council: ts {bad} was taken"
         );
     }
+}
+
+#[test]
+fn t7_a_checkpoint_time_that_goes_back_is_not_refused_by_a_reader() {
+    use entropa_core::anchor::{sign_v2, AnyCheckpoint};
+    let (d, p) = (dir("t7"), probe());
+    let accept = |k| k == Kind::PlatinumDecision;
+    let fields = |n, ts| decision_fields(&req(n, ts), &p.pubkey_hex()).unwrap();
+    append_v2(&d, "ledger", &p, &fields(0, T)).unwrap();
+    append_v2(&d, "ledger", &p, &fields(1, T - 60)).unwrap();
+    let store = FileStore::open_read_only(&d.join("ledger")).unwrap();
+    let times = |s: &FileStore| -> Vec<u64> {
+        let of = |c: &AnyCheckpoint| match c {
+            AnyCheckpoint::V2(c) => c.timestamp,
+            _ => panic!("a version 2 checkpoint"),
+        };
+        s.any_checkpoints().iter().map(of).collect()
+    };
+    assert_eq!(times(&store), [T, T], "the writer keeps the later time");
+    // the same checkpoint again, signed for an earlier time
+    let Some(AnyCheckpoint::V2(last)) = store.any_checkpoints().pop() else {
+        panic!("a version 2 checkpoint")
+    };
+    let back = sign_v2(
+        &p,
+        last.counter + 1,
+        &last.chain_digest(),
+        &last.root,
+        2,
+        T - 9,
+    )
+    .unwrap();
+    drop(store);
+    let mut store = FileStore::open(&d.join("ledger")).unwrap();
+    store.put_checkpoint_v2(&back).unwrap();
+    drop(store);
+    let v = verify_ledger(&d, "ledger", accept, &p.pubkey_hex()).unwrap();
+    assert!(v.starts_with("OK records=2 checkpoints=3"), "{v}");
+    let store = FileStore::open_read_only(&d.join("ledger")).unwrap();
+    assert_eq!(times(&store), [T, T, T - 9]);
+}
+
+#[test]
+fn t8_the_same_decision_given_twice_with_one_time_stands_twice_byte_for_byte() {
+    let (d, p) = (dir("t8"), probe());
+    let fields = decision_fields(&req(0, T), &p.pubkey_hex()).unwrap();
+    append_v2(&d, "ledger", &p, &fields).unwrap();
+    append_v2(&d, "ledger", &p, &fields).unwrap();
+    let store = FileStore::open_read_only(&d.join("ledger")).unwrap();
+    assert_eq!(store.len(), 2);
+    assert_eq!(store.record(0), store.record(1));
+    let accept = |k| k == Kind::PlatinumDecision;
+    let v = verify_ledger(&d, "ledger", accept, &p.pubkey_hex()).unwrap();
+    assert!(v.starts_with("OK records=2 checkpoints=2"), "{v}");
 }

@@ -358,9 +358,7 @@ fn writer_for(
         if c.since_full + 1 < FULL_CHECK_EVERY
             && c.pubkey == pubkey_hex
             && (c.kind_seen || accept.is_none())
-            && c.w
-                .resume()
-                .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
+            && c.w.resume().map_err(not_opened)?
         {
             c.since_full += 1;
             // what this append writes was not asked for its kind, so the next one that asks opens in full
@@ -368,11 +366,7 @@ fn writer_for(
             return Ok((c, Vec::new(), Vec::new()));
         }
     }
-    let mut store = FileStore::open_to_append_as(key, pubkey_hex).map_err(|e| match e {
-        // more than one record without a checkpoint, or a last checkpoint of another key: a person has to look
-        LedgerError::Verify(m) => NodeError::Verify(m),
-        e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
-    })?;
+    let mut store = FileStore::open_to_append_as(key, pubkey_hex).map_err(not_opened)?;
     if let Some(accept) = accept {
         last_record_is_of(&store, accept)?;
     }
@@ -395,6 +389,15 @@ fn writer_for(
         repairs,
         set_aside,
     ))
+}
+
+/// Why a ledger did not open for a writer: with `Verify` a person has to look (more than one record without a checkpoint, a last
+/// checkpoint of another key, a ledger closed to version 1 records).
+fn not_opened(e: LedgerError) -> NodeError {
+    match e {
+        LedgerError::Verify(m) => NodeError::Verify(m),
+        e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
+    }
 }
 
 fn holds_version_2(store: &FileStore) -> Result<bool, NodeError> {
@@ -684,16 +687,17 @@ pub fn append_record_v2_to(
         })?;
     no_version_2(record)?;
     version_1_only(store)?;
-    append_checked(store, signer, record, ts)
+    append_checked(store, signer, record, ts, |s| s.append(record))
 }
 
-/// Writes `record`, which the caller has checked, under a v2 checkpoint of every record. What an earlier crash left without its
+/// Writes `record`, which the caller has checked, with `write`, under a v2 checkpoint of every record. What an earlier crash left without its
 /// checkpoint is set aside first.
 fn append_checked(
     store: &mut FileStore,
     signer: &dyn CheckpointSigner,
     record: &[u8],
     ts: u64,
+    write: impl FnOnce(&mut FileStore) -> Result<usize, LedgerError>,
 ) -> Result<Receipt, NodeError> {
     let set_aside = set_aside_uncovered(store)?;
     let mut leaves = Vec::with_capacity(store.len() + 1);
@@ -719,9 +723,7 @@ fn append_checked(
         ts.max(last_time),
     )
     .map_err(|e| NodeError::Io(e.to_string()))?;
-    let index = store
-        .append(record)
-        .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
+    let index = write(store).map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
     #[cfg(feature = "faults")]
     entropa_ledger::faults::abort_at("after-record");
     store

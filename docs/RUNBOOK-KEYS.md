@@ -29,6 +29,8 @@ A key cannot be changed in place: every record and checkpoint is checked under o
    (`entropa-gate anchor export --dir NEW --out NEW.anchor --signed`) and give the node monitor NEW and that file: with the old anchor it
    raises `alarm integrity ... an anchor file is for another log`.
 5. Keep OLD, with its key file, read-only and backed up: this program needs the private key file to verify the old ledger.
+   Without it, first compare the `key_id` of the `proposer_pubkey` in checkpoints.log with the one you noted (the key in that file is
+   the ledger's own word), then `tools/ledger_reader/read_ledger.py` reads the ledger with that public key alone.
    `entropa-gate check --dir OLD --anchor OLD.anchor`.
 
 Rotate when a person with access leaves, when the machine or a backup may have been read, and on the interval you choose.

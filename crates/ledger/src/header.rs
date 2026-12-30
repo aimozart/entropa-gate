@@ -40,6 +40,13 @@ pub fn says_records_2(dir: &Path) -> Result<bool, LedgerError> {
     Ok(read_text(dir)?.is_some_and(|t| t == RECORDS_2_HEADER))
 }
 
+/// [`says_records_2`] for a writer of version 1 records: a header that is none of the texts there can be is an error here.
+pub(crate) fn closes_version_1(dir: &Path) -> Result<bool, LedgerError> {
+    let text = read_text(dir)?;
+    text.as_deref().map(parse_any_header).transpose()?;
+    Ok(text.is_some_and(|t| t == RECORDS_2_HEADER))
+}
+
 /// The header of the ledger in `dir`: `None` when there is no header file, or only [`RECORDS_2_HEADER`]; refused when it is not exactly the strict shape.
 pub fn read_header(dir: &Path) -> Result<Option<LedgerId>, LedgerError> {
     match read_text(dir)? {
@@ -59,7 +66,14 @@ pub(crate) fn parse_any_header(text: &str) -> Result<Option<LedgerId>, LedgerErr
 fn read_text(dir: &Path) -> Result<Option<String>, LedgerError> {
     let f = match entropa_core::key_read::open_regular(&dir.join(HEADER_FILE)) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // nothing at all has that name: a link that leads nowhere is a header that cannot be read
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(dir.join(HEADER_FILE))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(None)
+        }
         Err(_) => return Err(LedgerError::Io("the ledger header cannot be read".into())),
     };
     let mut text = String::new();
