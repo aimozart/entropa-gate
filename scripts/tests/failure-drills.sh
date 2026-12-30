@@ -33,6 +33,16 @@ says "a record without its checkpoint" "$d" checkpoint_mismatch "${A[@]}"
 rec "$d" next && says "after the next record" "$d" ok_anchored "${A[@]}" || bad "the next record was refused"
 ls "$d/ledger/" | grep -q 'uncovered-' && ok "the record is kept aside" || bad "the record is not kept aside"
 
+echo "== more than one record without a checkpoint: nothing goes on by itself"
+d="$W/lost"; cp -pR "$N" "$d"; mv "$d/ledger/checkpoints.log" "$W/lost-checkpoints"; cp -pR "$d" "$W/lost-before"
+says "the checkpoints are gone" "$d" checkpoint_mismatch "${A[@]}"
+m=$(printf '{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"x","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}' | "$GATE" record --dir "$d" 2>&1) && bad "the next record was taken" || ok "the next record is refused"
+case "$m" in *"holds 3 records"*"covers 0"*"$R"*"More than one record without a checkpoint"*) ok "the message has both numbers and the place to read on" ;; *) bad "the message: $m" ;; esac
+grep -q '^### More than one record without a checkpoint$' "$R" && ok "the runbook has that place" || bad "the runbook has no such place"
+diff -r "$W/lost-before" "$d" >/dev/null && ok "nothing in the directory changed" || bad "the directory changed"
+"$GATE" init --dir "$W/new-node" >/dev/null && rec "$W/new-node" first && says "a new node in a new directory records" "$W/new-node" ok_unanchored || bad "a new node could not record"
+[ "$(C=1; tail -n +$((C + 1)) "$d/ledger/records.log" | while read -r l; do printf '%s' "$l" | xxd -r -p | tr -d '\000'; echo; done | grep -c '"ts":')" = 2 ] && ok "the records after a covered number can be read" || bad "the records could not be shown"
+
 echo "== a change in the middle is not repaired by going on"
 d="$W/changed"; cp -pR "$N" "$d"; { sed -n 2p "$N/ledger/records.log"; sed -n 1p "$N/ledger/records.log"; sed -n 3p "$N/ledger/records.log"; } > "$W/r"; cat "$W/r" > "$d/ledger/records.log"
 says "two records changed places" "$d" checkpoint_mismatch "${A[@]}"

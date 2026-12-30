@@ -550,6 +550,61 @@ fn c12_record_and_replay_say_in_one_line_that_a_record_was_set_aside() {
     assert_eq!(verify(&n.dir).0, 0);
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c12b_more_than_one_record_without_a_checkpoint_is_refused_and_the_message_says_where_to_read_on()
+{
+    let n = node();
+    let tok = n.token(2, "bob", &["red_commit"]);
+    let decision = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"r","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
+    for c in ["1", "2", "3"] {
+        assert_eq!(record(&n, &tok, &red(&c.repeat(40))).0, 0);
+        assert_eq!(gate(&["record", "--dir", &n.dir], decision).0, 0);
+    }
+    let l = Path::new(&n.dir);
+    for sub in ["work", "ledger"] {
+        let (from, to) = (
+            l.join(sub).join("checkpoints.log"),
+            n.root.join(format!("{sub}-away")),
+        );
+        std::fs::rename(from, to).unwrap();
+    }
+    let kept = |sub: &str| std::fs::read(l.join(sub).join("records.log")).unwrap();
+    let before = (kept("work"), kept("ledger"));
+    let says = |sub: &str, (code, out, err): (i32, String, String)| {
+        assert_eq!((code, out.as_str()), (1, ""), "{sub}: {err:?}");
+        for part in [
+            "records.log holds 3 records",
+            "covers 0",
+            "docs/RUNBOOK-FAILURES.md",
+        ] {
+            assert!(err.contains(part), "{sub}: no {part:?} in {err:?}");
+        }
+        assert!(err.contains(&format!("{sub}/records.log")), "{err:?}");
+        assert_eq!(err.lines().count(), 1, "{err:?}");
+        assert!(!l.join(sub).join("checkpoints.log").exists());
+    };
+    says("work", record(&n, &tok, &red(&"4".repeat(40))));
+    says("ledger", gate(&["record", "--dir", &n.dir], decision));
+    assert_eq!(
+        (kept("work"), kept("ledger")),
+        before,
+        "the records changed"
+    );
+    // the way back: the checkpoints as they were
+    for sub in ["work", "ledger"] {
+        let (to, from) = (
+            l.join(sub).join("checkpoints.log"),
+            n.root.join(format!("{sub}-away")),
+        );
+        std::fs::rename(from, to).unwrap();
+    }
+    assert_eq!(record(&n, &tok, &red(&"4".repeat(40))).0, 0);
+    assert_eq!(gate(&["record", "--dir", &n.dir], decision).0, 0);
+    assert_eq!(verify(&n.dir).0, 0);
+}
+
 /// Makes the node's queue one that cannot be looked into, in every way there is, and calls `look` each time.
 // Unix only: file modes and a link
 #[cfg(unix)]

@@ -94,8 +94,8 @@ fn after_v3() -> NodeError {
     )
 }
 
-/// How many records of the store its last checkpoint covers. Any after them were never acknowledged, and the next append sets them
-/// aside.
+/// How many records of the store its last checkpoint covers. A single one after them was never acknowledged, and the next append sets
+/// it aside; with more than one the append is refused.
 pub fn covered_records(store: &FileStore) -> usize {
     match store.any_checkpoints().last() {
         Some(AnyCheckpoint::V1(c)) => c.size,
@@ -107,9 +107,20 @@ pub fn covered_records(store: &FileStore) -> usize {
 
 /// Set aside the records no checkpoint covers (a writer died between a record line and its checkpoint), so the store again
 /// holds only acknowledged, checkpointed records before this append is written.
+///
+/// A writer puts a checkpoint after each record, so a stop leaves one such record at most. More of them mean that checkpoints were
+/// lost or that another program wrote here, and an acknowledged record could be among them: refused, and nothing is changed.
 fn set_aside_uncovered(store: &mut FileStore) -> Result<Vec<String>, NodeError> {
+    let (records, covered) = (store.len(), covered_records(store));
+    if records > covered + 1 {
+        return Err(NodeError::Verify(format!(
+            "{}/records.log holds {records} records and the last checkpoint covers {covered}; a stopped writer leaves one more at \
+             most, so nothing was written: a person must look (docs/RUNBOOK-FAILURES.md, \"More than one record without a checkpoint\")",
+            store.name()
+        )));
+    }
     store
-        .set_aside_records_after(covered_records(store))
+        .set_aside_records_after(covered)
         .map(|line| line.into_iter().collect())
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))
 }

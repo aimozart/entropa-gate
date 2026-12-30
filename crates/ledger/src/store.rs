@@ -723,6 +723,13 @@ impl FileStore {
         Ok(())
     }
 
+    /// The name of the ledger's own folder (never the path to it), for a message.
+    pub fn name(&self) -> String {
+        self.dir
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    }
+
     /// WRITER only: set aside the whole record lines after the first `keep`, which a crash between a record line and its
     /// checkpoint leaves behind (written, never acknowledged). Their bytes are saved first to `records.log.uncovered-<n>`
     /// (synced), then they are dropped. A record the last checkpoint covers is never set aside (refused), a checkpoint is never
