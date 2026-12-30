@@ -89,7 +89,7 @@ The wrapper sends a bearer token read from an environment variable that you name
 export MY_PROVIDER_KEY=...        # from your account; never put it in a file in this repository
 printf '...' | python3 examples/model-integration/entropa_wrap.py --dir demo-ledger --url https://YOUR-ENDPOINT --key-env MY_PROVIDER_KEY --provider vertex --model-id YOUR-MODEL
 ```
-`--provider` takes one of `fake`, `local`, `bedrock`, `vertex`, `azure` (the closed list of the ledger). Whether your provider's request and reply shapes match the two field names is yours to check in its documentation: this page says nothing about any provider.
+`--provider` takes one of `fake`, `local`, `bedrock`, `vertex`, `azure` (the wrapper's own list; the ledger takes more, see docs/LEDGER-FORMAT.md). Whether your provider's request and reply shapes match the two field names is yours to check in its documentation: this page says nothing about any provider.
 
 ## 4. The record
 Four exchanges were made; each wrote one record (one allowed, two refused by the check, one failure held). Verify the ledger offline:

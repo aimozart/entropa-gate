@@ -38,19 +38,28 @@ fn a_version_2_record_is_refused() {
     );
     let rec = entropa_core::transparency_log::encode_record(&text, Some("owner.names")).unwrap();
     // put there under a sound checkpoint, whatever it is
-    let mut store = FileStore::open(&d.join("evidence-ledger")).unwrap();
-    store.append(&rec).unwrap();
+    let ledger = d.join("evidence-ledger");
+    let add = |file: &str, line: String| {
+        let mut text = std::fs::read_to_string(ledger.join(file)).unwrap();
+        text.push_str(&format!("{line}\n"));
+        std::fs::write(ledger.join(file), text).unwrap();
+    };
+    let store = FileStore::open_read_only(&ledger).unwrap();
     let mut log = TransparencyLog::new();
     for i in 0..store.len() {
         log.append(&store.record(i).unwrap());
     }
+    log.append(&rec);
     let Some(AnyCheckpoint::V2(last)) = store.any_checkpoints().pop() else {
         panic!("a version 2 checkpoint")
     };
     let (root, prev) = (log.checkpoint(&k, 1).root, last.chain_digest());
     let cp = sign_v2(&k, last.counter + 1, &prev, &root, 2, 1_800_000_001).unwrap();
-    store.put_checkpoint_v2(&cp).unwrap();
-    drop(store);
+    add(
+        "records.log",
+        rec.iter().map(|b| format!("{b:02x}")).collect(),
+    );
+    add("checkpoints.log", serde_json::to_string(&cp).unwrap());
     let store = FileStore::open_read_only(&d.join("evidence-ledger")).unwrap();
     assert_eq!(store.len(), 2);
     let e = format!("{:?}", shown().unwrap_err());

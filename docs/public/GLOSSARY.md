@@ -2,7 +2,7 @@
 
 - **Append-only log**: a list of records that can only grow; changing an earlier record breaks the checkpoints signed before the change (compare with one kept elsewhere).
 - **Checkpoint**: the size of the log and the Merkle root at that size, signed by the log's key.
-- **Closed vocabulary**: a fixed list of allowed words for kinds, labels, decisions and reasons; anything else is refused.
+- **Closed vocabulary**: the fixed list of allowed words for kinds, labels, decisions and reasons; anything else is refused, except, in a version 2 ledger, words the owner has defined (they begin with `x-`) for labels, reasons, providers and writers.
 - **Consistency proof**: evidence that a later checkpoint extends an earlier one without changing it.
 - **Dev number**: a figure measured on a development set written by the same people who wrote the code; it shows that a mechanism works as designed, but it is not a price or a result (only a held-out round is).
 - **Engine setting (egress)**: a per-tier field of the signed egress policy: `detector` (the default, the heuristic scanner) or `allow_then_detector` (the word-list gate in front of the scanner).

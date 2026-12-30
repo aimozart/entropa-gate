@@ -2,15 +2,14 @@
 //! only then signs and writes; a refused record changes nothing. It also makes the switch: the first `owner.names` closes a ledger to
 //! every writer of version 1 records, for ever.
 use crate::{
-    append_checked, closed, covered_records, num, parse, set_aside_uncovered, short_token, text,
-    ts, NodeError, Receipt, StoreStage, DECISION_FIELDS,
+    append_checked, closed, num, parse, set_aside_uncovered, short_token, text, ts, NodeError,
+    Receipt, StoreStage, DECISION_FIELDS,
 };
-use entropa_core::transparency_log::{decode_record, encode_record};
+use entropa_core::transparency_log::encode_record;
 use entropa_core::CheckpointSigner;
 use entropa_ledger::{
-    decode_any, decode_event_v2, platinum_subject, AnyEvent, BodyV2, Decision, DecisionV2, EventV2,
-    FileStore, Kind, LedgerError, LedgerKind, LedgerStore, ModelV2, OwnerNames, OwnerRules, Whose,
-    WordList,
+    decode_event_v2, platinum_subject, AnyEvent, BodyV2, Decision, DecisionV2, EventV2, FileStore,
+    Kind, LedgerError, ModelV2, OwnerNames, OwnerRules, Whose, WordList,
 };
 use std::path::Path;
 
@@ -57,12 +56,12 @@ impl LedgerV2 {
         )
     }
     fn of(
-        store: FileStore,
+        mut store: FileStore,
         accept: fn(Kind) -> bool,
         pubkey_hex: &str,
     ) -> Result<LedgerV2, LedgerError> {
         Ok(LedgerV2 {
-            rules: owner_rules(&store, accept)?,
+            rules: store.count_owner_rules(accept)?,
             store,
             pubkey: pubkey_hex.to_string(),
         })
@@ -122,7 +121,9 @@ impl LedgerV2 {
             .map_err(|_| NodeError::Invalid("record too large".into()))?;
         let set_aside = set_aside_uncovered(&mut self.store)?;
         self.store.switch_to_version_2().map_err(open_error)?;
-        let mut r = append_checked(&mut self.store, signer, &record, ts)?;
+        let mut r = append_checked(&mut self.store, signer, &record, ts, |s| {
+            s.append_version_2(&record, &self.pubkey)
+        })?;
         self.rules = rules;
         r.set_aside = set_aside;
         if let BodyV2::Decision(d) = ev.body {
@@ -206,20 +207,7 @@ fn open_error(e: LedgerError) -> NodeError {
 /// The rules over the records of `store` that a checkpoint covers, for a ledger that holds the version 1 kinds `accept` takes; or
 /// which record breaks one. No signature is checked here.
 pub fn owner_rules(store: &FileStore, accept: fn(Kind) -> bool) -> Result<OwnerRules, LedgerError> {
-    let mut rules = OwnerRules::new(LedgerKind::of(accept));
-    for i in 0..covered_records(store) {
-        let broken = |why: &str| LedgerError::Verify(format!("record {i}: {why}"));
-        let ev = store
-            .record(i)
-            .and_then(|r| decode_record(&r).ok())
-            .and_then(|(payload, _)| decode_any(&payload).ok())
-            .ok_or_else(|| broken("the event does not decode"))?;
-        rules.next(&ev).map_err(broken)?;
-        if !ev.fits(accept) {
-            return Err(broken("not an accepted kind for this ledger"));
-        }
-    }
-    Ok(rules)
+    store.owner_rules(accept)
 }
 
 /// One AI-decision request, with the fields of [`crate::decision_fields`], as a version 2 record of `whose`, and its time. A request

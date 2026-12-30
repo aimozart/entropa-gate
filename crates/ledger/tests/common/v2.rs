@@ -10,6 +10,7 @@ use entropa_ledger::{
     WorkCode, WorkMeta,
 };
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::Path;
 
 pub const TS: u64 = 1_800_000_000;
@@ -89,21 +90,42 @@ pub fn meta(n: u64) -> WorkMeta {
         severity: Some(Severity::Low),
     }
 }
+/// Adds these lines to the files of the ledger in `dir`, whatever they are: no store takes a version 2 record without its rules.
+pub fn write(dir: &Path, records: &[Vec<u8>], checkpoints: &[String]) {
+    let add = |file: &str, lines: Vec<String>| {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join(file))
+            .unwrap();
+        for l in lines {
+            f.write_all(format!("{l}\n").as_bytes()).unwrap();
+        }
+    };
+    let hex = |r: &Vec<u8>| r.iter().map(|b| format!("{b:02x}")).collect();
+    add("records.log", records.iter().map(hex).collect());
+    add("checkpoints.log", checkpoints.to_vec());
+}
 /// A ledger in `dir` with `records` under one checkpoint of `k`, whatever they are: no rule is asked.
 pub fn put(dir: &Path, k: &Probe, records: &[Vec<u8>]) {
-    let mut s = FileStore::open(dir).unwrap();
+    drop(FileStore::open(dir).unwrap());
     let mut log = TransparencyLog::new();
     for r in records {
-        s.append(r).unwrap();
         log.append(r);
     }
-    s.put_checkpoint(&log.checkpoint(k, TS)).unwrap();
+    let cp = serde_json::to_string(&log.checkpoint(k, TS)).unwrap();
+    write(dir, records, &[cp]);
 }
 /// Adds `record` to the ledger in `dir` under a version 2 checkpoint of `k`, whatever it is: no rule is asked, and neither the header
 /// nor the lock of a switched ledger is made.
 pub fn add(dir: &Path, k: &Probe, record: &[u8]) {
-    let mut s = FileStore::open(dir).unwrap();
-    s.append(record).unwrap();
+    drop(FileStore::open(dir).unwrap());
+    write(dir, &[record.to_vec()], &[]);
+    cover(dir, k);
+}
+/// Puts a version 2 checkpoint of `k` over every record of the ledger in `dir`.
+pub fn cover(dir: &Path, k: &Probe) {
+    let s = FileStore::open_read_only(dir).unwrap();
     let mut log = TransparencyLog::new();
     for i in 0..s.len() {
         log.append(&s.record(i).unwrap());
@@ -114,7 +136,7 @@ pub fn add(dir: &Path, k: &Probe, record: &[u8]) {
     };
     let root = log.checkpoint(k, TS).root;
     let cp = sign_v2(k, counter, &prev, &root, s.len(), TS + s.len() as u64).unwrap();
-    s.put_checkpoint_v2(&cp).unwrap();
+    write(dir, &[], &[serde_json::to_string(&cp).unwrap()]);
 }
 /// A version 1 decision by `k`.
 pub fn old_decision(k: &Probe, n: u64) -> Vec<u8> {

@@ -1,10 +1,10 @@
 //! The append-only ledger store: a shared core with a file-backed and an in-memory front.
 
-use crate::LedgerError;
+use crate::{Kind, LedgerError, OwnerRules};
 use entropa_core::anchor::{AnyCheckpoint, CheckpointV2, CheckpointV3};
 use entropa_core::key_read::{open_lock, open_regular, HeldLock};
 use entropa_core::merkle::{leaf_hash, node_hash, Hash};
-use entropa_core::transparency_log::Checkpoint;
+use entropa_core::transparency_log::{decode_record, Checkpoint};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,8 @@ const MAX_WITNESS_BYTES: usize = 64 * 1024;
 /// An append-only ledger store: records, checkpoints and witness statements. There is no way to
 /// change or remove what was written.
 pub trait LedgerStore {
-    /// Append a record (the bytes of a log record); returns its index.
+    /// Append a record (the bytes of a log record); returns its index. A version 2 record is refused, and so is every record after one:
+    /// those go through [`FileStore::append_version_2`], which asks the owner's rules.
     fn append(&mut self, record: &[u8]) -> Result<usize, LedgerError>;
     /// Number of records.
     fn len(&self) -> usize;
@@ -263,6 +264,7 @@ pub struct MemoryStore {
 impl LedgerStore for MemoryStore {
     fn append(&mut self, record: &[u8]) -> Result<usize, LedgerError> {
         Core::check_record(record)?;
+        self.core.check_version_1(record, false)?;
         Ok(self.core.push(record))
     }
     fn len(&self) -> usize {
@@ -316,6 +318,12 @@ pub struct FileStore {
     read: [Option<u64>; 3],
     /// This opening moved a cut last record line aside: that was the one record a stopped writer leaves.
     cut_record: bool,
+    /// The ledger was closed to version 1 records: this store was opened as one that is, or closed it.
+    switched: bool,
+    /// The public key of the signer it was opened for; None when it was opened for nobody.
+    signer: Option<String>,
+    /// The owner's rules as somebody counted them: they serve only while they have seen as many records as there are.
+    rules: Option<OwnerRules>,
     /// Set when a write failed: the file may end with part of a line, so every later write is refused until the store is opened
     /// again (the open repairs the cut line). Reads go on.
     poisoned: bool,
@@ -393,11 +401,27 @@ pub(crate) const LOCK: &str = ".lock";
 
 /// Take the writer lock on `dir/.lock`: refused at once if another handle holds it.
 fn take_writer_lock(dir: &Path) -> Result<HeldLock, LedgerError> {
-    // a ledger with version 2 records has a folder there, so that no older program can take the lock
-    if crate::switch::lock_is_folder(dir) {
-        return Err(LedgerError::Verify(HOLDS_VERSION_2.into()));
-    }
-    locked(&dir.join(LOCK))
+    writer_lock(dir, || ())
+}
+
+/// `just_looked` is where a test lets another writer be quicker.
+fn writer_lock(dir: &Path, just_looked: impl FnOnce()) -> Result<HeldLock, LedgerError> {
+    // a ledger with version 2 records has a folder there, so that no older program can take the lock; its header says it first, and a
+    // switch may have stopped between the two
+    let closed = || {
+        let by_folder = crate::switch::lock_is_folder(dir);
+        // a header that is none ends the opening here, before a cut line is moved aside; it might have said version 2
+        if by_folder || crate::header::closes_version_1(dir)? {
+            return Err(LedgerError::Verify(HOLDS_VERSION_2.into()));
+        }
+        Ok(())
+    };
+    closed()?;
+    just_looked();
+    let lock = locked(&dir.join(LOCK))?;
+    // a writer that held it may have closed the ledger just before
+    closed()?;
+    Ok(lock)
 }
 
 /// The lock of a writer of version 2 records on a ledger whose header says 2: in the folder, or on the file where the switch stopped
@@ -512,7 +536,29 @@ fn text_lines(text: &str) -> Result<Vec<String>, LoadError> {
     Ok(text.split_terminator('\n').map(str::to_string).collect())
 }
 
+/// Refuses a version 2 record on every way that asks no rules of an owner.
+fn not_version_2(record: &[u8]) -> Result<(), LedgerError> {
+    if crate::is_version_2(record) {
+        return Err(LedgerError::Invalid(
+            "a version 2 record goes into a ledger only through the call that asks its ledger's rules; nothing was written".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Core {
+    /// Refuses a ledger that takes no version 1 record any more: it was `switched`, or its last record is of version 2.
+    fn check_old(&self, switched: bool) -> Result<(), LedgerError> {
+        if switched || self.records.last().is_some_and(|r| crate::is_version_2(r)) {
+            return Err(LedgerError::Verify(HOLDS_VERSION_2.into()));
+        }
+        Ok(())
+    }
+    /// What every append of version 1 asks: the record is not of version 2, and none of version 2 stands before it.
+    fn check_version_1(&self, record: &[u8], switched: bool) -> Result<(), LedgerError> {
+        not_version_2(record)?;
+        self.check_old(switched)
+    }
     /// Load the record lines (lower-case hex, each a valid record).
     fn load_records(&mut self, recs: Vec<String>) -> Result<(), LoadError> {
         let fixed = |m: &str| LoadError::Fixed(corrupt(m));
@@ -699,7 +745,10 @@ impl FileStore {
             };
             return Err(LedgerError::Verify(why.into()));
         }
-        FileStore::open_locked(dir, take_lock_2(dir, || ())?, true, Some(pubkey_hex))
+        let mut store =
+            FileStore::open_locked(dir, take_lock_2(dir, || ())?, true, Some(pubkey_hex))?;
+        store.switched = true;
+        Ok(store)
     }
 
     /// [`FileStore::open_to_append_2`], or a ledger of version 1 records that can be switched. Nothing is switched by opening it.
@@ -766,7 +815,87 @@ impl FileStore {
         crate::switch::sweep(&self.dir)?;
         #[cfg(feature = "faults")]
         crate::faults::abort_at("switch-lock");
+        self.switched = true;
         Ok(())
+    }
+
+    /// The owner's rules ([`crate::OwnerRules`]) over the records a checkpoint covers, for a ledger that holds the version 1 kinds
+    /// `accept` takes; or which record breaks one. No signature is checked here.
+    pub fn owner_rules(&self, accept: fn(Kind) -> bool) -> Result<OwnerRules, LedgerError> {
+        let mut rules = OwnerRules::new(crate::LedgerKind::of(accept));
+        for i in 0..self.core.checkpoints.last().map_or(0, covered_by) {
+            let broken = |why: &str| LedgerError::Verify(format!("record {i}: {why}"));
+            let ev = self
+                .record(i)
+                .and_then(|r| decode_record(&r).ok())
+                .and_then(|(payload, _)| crate::decode_any(&payload).ok())
+                .ok_or_else(|| broken("the event does not decode"))?;
+            rules.next(&ev).map_err(broken)?;
+            if !ev.fits(accept) {
+                return Err(broken("not an accepted kind for this ledger"));
+            }
+        }
+        Ok(rules)
+    }
+
+    /// Counts [`FileStore::owner_rules`] and keeps the count for [`FileStore::append_version_2`].
+    pub fn count_owner_rules(
+        &mut self,
+        accept: fn(Kind) -> bool,
+    ) -> Result<OwnerRules, LedgerError> {
+        let rules = self.owner_rules(accept)?;
+        self.rules = Some(rules.clone());
+        Ok(rules)
+    }
+
+    /// Append a version 2 record: the only way there is. The ledger must be closed to version 1 records
+    /// ([`FileStore::switch_to_version_2`]) and its rules counted over every record it holds ([`FileStore::count_owner_rules`]; after
+    /// that this keeps the count). The record must be signed with the key `pubkey_hex`, for which the store
+    /// was opened, stand under its own label and keep the rules.
+    /// A refused record changes nothing.
+    pub fn append_version_2(
+        &mut self,
+        record: &[u8],
+        pubkey_hex: &str,
+    ) -> Result<usize, LedgerError> {
+        let refused = |why: &str| {
+            LedgerError::Invalid(format!(
+                "this is no version 2 record for this ledger, and nothing was written: {why}"
+            ))
+        };
+        Core::check_record(record)?;
+        if !self.switched {
+            return Err(refused("the ledger is not closed to version 1 records yet"));
+        }
+        // hex in capitals is the same key
+        if !self
+            .signer
+            .as_ref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(pubkey_hex))
+        {
+            return Err(refused("the store was opened for another key, or for none"));
+        }
+        let mut rules = match &self.rules {
+            Some(r) if r.seen() == self.core.records.len() => r.clone(),
+            _ => {
+                return Err(refused(
+                    "the owner's rules were not counted over the records it holds",
+                ))
+            }
+        };
+        let (payload, label) = decode_record(record).map_err(|_| refused("it does not decode"))?;
+        let event = crate::verify_any(&payload, pubkey_hex)?;
+        let crate::AnyEvent::V2(ev) = &event else {
+            return Err(refused("it is of version 1"));
+        };
+        if label.as_deref() != Some(ev.kind()) {
+            return Err(refused("its label is not its kind"));
+        }
+        rules.next(&event).map_err(refused)?;
+        self.write_line("records.log", &hex::encode(record))?;
+        self.cut_record = false;
+        self.rules = Some(rules);
+        Ok(self.core.push(record))
     }
 
     fn open_writer(
@@ -794,6 +923,9 @@ impl FileStore {
             read_only: false,
             repairs: Vec::new(),
             cut_record: false,
+            switched: false,
+            signer: signer.map(str::to_string),
+            rules: None,
             read: [None; 3],
             poisoned: false,
         };
@@ -861,6 +993,9 @@ impl FileStore {
                 read_only: true,
                 repairs: Vec::new(),
                 cut_record: false,
+                switched: false,
+                signer: None,
+                rules: None,
                 read: [None; 3],
                 poisoned: false,
             };
@@ -1155,6 +1290,7 @@ fn write_line_at(dir: &Path, file: &str, line: &str) -> Result<(), LedgerError> 
 impl LedgerStore for FileStore {
     fn append(&mut self, record: &[u8]) -> Result<usize, LedgerError> {
         Core::check_record(record)?;
+        self.core.check_version_1(record, self.switched)?;
         self.write_line("records.log", &hex::encode(record))?;
         // what an earlier writer left is settled; a record without a checkpoint is this writer's own from here on
         self.cut_record = false;
@@ -1284,6 +1420,8 @@ impl FileStore {
         if self.poisoned {
             return Err(LedgerError::Io(POISONED.into()));
         }
+        // a warm writer writes version 1 records only
+        self.core.check_old(self.switched)?;
         let size = self.core.records.len();
         let last = self.core.checkpoints.last().cloned();
         let covered = match &last {
@@ -1330,6 +1468,10 @@ impl WarmWriter {
     /// and checkpoint files and the header are exactly as this writer left them. When they are not, the lock is given up again.
     pub fn resume(&mut self) -> Result<bool, LedgerError> {
         if self.lock.is_none() {
+            // a header that is none now is a change: the full open, which the caller makes next, refuses it by name
+            if crate::header::closes_version_1(&self.dir).is_err() {
+                return Ok(false);
+            }
             self.lock = Some(take_writer_lock(&self.dir)?);
         }
         let same = fingerprint(&self.dir.join("records.log"))? == self.records
@@ -1404,6 +1546,7 @@ impl WarmWriter {
     pub fn append(&mut self, record: &[u8]) -> Result<usize, LedgerError> {
         self.locked()?;
         Core::check_record(record)?;
+        not_version_2(record)?;
         if let Err(e) = write_line_at(&self.dir, "records.log", &hex::encode(record)) {
             self.poisoned = true;
             return Err(e);
@@ -1710,7 +1853,7 @@ mod prefix_tests {
 #[cfg(all(test, unix))]
 mod quicker_writer_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::{take_lock_2, FileStore, LOCK};
+    use super::{take_lock_2, take_writer_lock, writer_lock, FileStore, LOCK};
     use crate::header::{HEADER_FILE, RECORDS_2_HEADER};
     use crate::switch::tests::Folder;
     use std::fs;
@@ -1739,6 +1882,23 @@ mod quicker_writer_tests {
         let lock = take_lock_2(&d, || another_switches(&d)).unwrap();
         assert!(take_lock_2(&d, || ()).is_err(), "two writers at once");
         drop(lock);
+        take_lock_2(&d, || ()).unwrap();
+    }
+
+    #[test]
+    fn a_header_written_between_the_look_and_the_lock_keeps_a_version_1_writer_out() {
+        let d = Folder::new("quicker-3");
+        drop(writer_lock(&d, || ()).unwrap());
+        // the other writer stops before it puts the folder there
+        let header = || fs::write(d.join(HEADER_FILE), RECORDS_2_HEADER).unwrap();
+        let e = writer_lock(&d, header).unwrap_err();
+        assert!(
+            format!("{e:?}").contains("holds version 2 records"),
+            "{e:?}"
+        );
+        assert!(d.join(LOCK).is_file());
+        assert!(take_writer_lock(&d).is_err());
+        // it gave the lock up again: the writer that finishes the change gets it
         take_lock_2(&d, || ()).unwrap();
     }
 }

@@ -5,7 +5,7 @@ mod v2;
 use entropa_core::transparency_log::encode_record;
 use entropa_core::Probe;
 use entropa_ledger::header::RECORDS_2_HEADER;
-use entropa_ledger::{FileStore, Handle, Kind, HOLDS_VERSION_2};
+use entropa_ledger::{FileStore, Handle, Kind, LedgerError, HOLDS_VERSION_2};
 use entropa_nodecore::{
     append, append_v2, append_v2_to, decision_fields, verify_ledger, NodeError,
 };
@@ -159,9 +159,18 @@ fn v3_nothing_appends_version_1_after_version_2() {
                 refused(append_v2(d, "l", &k, &fields).unwrap_err()),
                 "{what} {turn}"
             );
-            let mut s = FileStore::open_to_append(&d.join("l")).unwrap();
-            let e = append_v2_to(&mut s, &k, &fields).unwrap_err();
-            assert!(refused(e), "{what} {turn}: an open store");
+            // a header of version 2 closes the opening itself, only a record of version 2 the append
+            match FileStore::open_to_append(&d.join("l")) {
+                Ok(mut s) => {
+                    let e = append_v2_to(&mut s, &k, &fields).unwrap_err();
+                    assert!(refused(e), "{what} {turn}: an open store");
+                }
+                Err(e) => assert_eq!(
+                    e,
+                    LedgerError::Verify(HOLDS_VERSION_2.into()),
+                    "{what} {turn}: the opening"
+                ),
+            }
         }
         assert_eq!(files(d), before, "{what}");
     };

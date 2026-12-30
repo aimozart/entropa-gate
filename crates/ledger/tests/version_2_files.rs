@@ -99,14 +99,23 @@ fn f4_a_bundle_never_takes_a_version_2_record() {
         encode_record(&agent, Some("agent.invocation")).unwrap(),
     ];
     for (i, r) in all.iter().enumerate() {
-        let (g, mut store, _, _) = common::run_mem(7, 3);
-        store.append(r).unwrap();
+        let (g, store, _, _) = common::run_mem(7, 3);
+        let mut records: Vec<_> = (0..store.len()).map(|n| store.record(n).unwrap()).collect();
+        records.push(r.clone());
         let mut log = entropa_core::transparency_log::TransparencyLog::new();
-        for n in 0..store.len() {
-            log.append(&store.record(n).unwrap());
+        for r in &records {
+            log.append(r);
         }
-        let ts = store.checkpoints().last().unwrap().timestamp + 1;
-        store.put_checkpoint(&log.checkpoint(&k, ts)).unwrap();
+        let mut cps = store.checkpoints();
+        cps.push(log.checkpoint(&k, cps.last().unwrap().timestamp + 1));
+        let cps: Vec<_> = cps
+            .iter()
+            .map(|c| serde_json::to_string(c).unwrap())
+            .collect();
+        let d = common::tmpdir(&format!("f4-{i}"));
+        std::fs::create_dir_all(&d).unwrap();
+        v2::write(&d, &records, &cps);
+        let store = FileStore::open_read_only(&d).unwrap();
         assert!(
             matches!(g.export_bundle(&store), Err(LedgerError::Invalid(_))),
             "{i}"
