@@ -605,6 +605,47 @@ fn c12b_more_than_one_record_without_a_checkpoint_is_refused_and_the_message_say
     assert_eq!(verify(&n.dir).0, 0);
 }
 
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c12c_a_cut_record_beside_a_whole_one_without_a_checkpoint_is_refused_and_nothing_is_moved() {
+    let n = node();
+    let tok = n.token(2, "bob", &["red_commit"]);
+    let decision = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"r","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
+    for c in ["1", "2", "3"] {
+        assert_eq!(record(&n, &tok, &red(&c.repeat(40))).0, 0);
+        assert_eq!(gate(&["record", "--dir", &n.dir], decision).0, 0);
+    }
+    let files = |sub: &str| {
+        let mut v: Vec<_> = std::fs::read_dir(Path::new(&n.dir).join(sub))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+            .collect();
+        v.sort();
+        v
+    };
+    for sub in ["work", "ledger"] {
+        let l = Path::new(&n.dir).join(sub);
+        let text = std::fs::read_to_string(l.join("checkpoints.log")).unwrap();
+        let first = text.split_inclusive('\n').next().unwrap();
+        std::fs::write(l.join("checkpoints.log"), first).unwrap();
+        let rec = std::fs::read(l.join("records.log")).unwrap();
+        std::fs::write(l.join("records.log"), &rec[..rec.len() - 9]).unwrap();
+        let before = files(sub);
+        let (code, out, err) = if sub == "work" {
+            record(&n, &tok, &red(&"4".repeat(40)))
+        } else {
+            gate(&["record", "--dir", &n.dir], decision)
+        };
+        assert_eq!((code, out.as_str()), (1, ""), "{sub}: {err:?}");
+        for part in ["records.log holds 3 records", "covers 1", "RUNBOOK"] {
+            assert!(err.contains(part), "{sub}: no {part:?} in {err:?}");
+        }
+        assert_eq!(files(sub), before, "{sub}: something was moved");
+    }
+}
+
 /// Makes the node's queue one that cannot be looked into, in every way there is, and calls `look` each time.
 // Unix only: file modes and a link
 #[cfg(unix)]

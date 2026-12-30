@@ -28,7 +28,7 @@ cargo run --release -p entropa-egress --bin eg1g-eval -- dev-eval --file YOUR_SE
 ```
 
 ## Fuzz targets
-The fuzz targets are in `crates/<name>/fuzz/fuzz_targets`. They need a nightly Rust toolchain and `cargo-fuzz`:
+The fuzz targets are in `crates/<name>/fuzz/fuzz_targets`. You need: git, rustup (https://rustup.rs) and a C and C++ compiler (on Ubuntu the package `build-essential`); the fuzz targets also need a nightly Rust toolchain and `cargo-fuzz`, installed with rustup and cargo:
 
 ```sh
 cd crates/tokens

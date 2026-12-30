@@ -4,10 +4,14 @@ What this is: the client-installed app that records signed, data-minimal decisio
 Nothing here phones home, auto-updates or sends telemetry. The program has no network code.
 
 Install (as an ordinary user, no root):
-  1. Get the release public key from a SECOND channel (the release page you reached separately).
+  1. No signed release exists yet, so no release public key is published anywhere. For a package you built yourself, use the public
+     test keys your build wrote (the pubkeys folder of the build output). For a later signed release, get its public key from a SECOND
+     channel, apart from the download.
   2. tar -xzf entropa-gate-VERSION-linux-x86_64.tar.gz && cd entropa-gate-VERSION
-  3. sh ./install.sh --minisign-pubkey RW...            (preferred; needs minisign)
+  3. sh ./install.sh --minisign-pubkey RW...            (preferred; needs minisign: on Ubuntu the package minisign)
      or  sh ./install.sh --pubkey <ML-DSA public key hex>   (weaker: see below)
+  minisign is not on a bare Ubuntu: install the package minisign first (as an administrator). Without it, use --pubkey; that is weaker,
+  because the program that checks the signature comes from the same tarball.
   The installer verifies every file BEFORE copying, installs to ~/.local/bin, tells you which verification mode it used and what it did not check,
   and never edits your shell files. If ~/.local/bin is not on your PATH it prints the one line to add.
   Hostile download? Check it yourself first: minisign -V -P RW... -m SHA256SUMS && sha256sum -c SHA256SUMS
@@ -19,6 +23,7 @@ Use:  entropa-gate init --dir ~/entropa-node     creates your signing key (plati
         {"label":"nl_query","decision":"allow","reason":"guard_passed","input":"How many orders shipped last week?",
          "output":"SELECT COUNT(*) FROM orders","run_id":"run-1","provider":"vertex","model_id":"example-model",
          "input_tokens":120,"output_tokens":40,"cost_micro_usd":90}
+      verify also prints 'Unpinned (no key given)': no key you noted was compared; to compare, add --log-key with the key_id you noted.
       The ledger keeps one hash of input, output and run_id, not the texts. label, reason and provider take only words of fixed lists.
       Note the key_id that status prints somewhere the node cannot write.
 Upgrade: unpack the newer package, then: sh ./upgrade.sh --minisign-pubkey RW...   (same options and checks as install.sh; an
@@ -26,7 +31,7 @@ Upgrade: unpack the newer package, then: sh ./upgrade.sh --minisign-pubkey RW...
 Back up: sh ~/.local/share/entropa-gate/node-backup.sh backup ~/entropa-node ARCHIVE   (stop writing first. The archive holds your private
          key: keep it as you keep the key. Keep the sha256 it prints somewhere else.)
 Restore: sh ~/.local/share/entropa-gate/node-backup.sh restore ARCHIVE NEW_DIR --sha256 HEX   (the node is then NEW_DIR/node)
-Version: entropa-gate --version
+Version: entropa-gate --version   (an older program may print its usage text instead)
 Go back:  sh ~/.local/share/entropa-gate/rollback.sh   (puts back the one version replaced by the last upgrade)
           Neither touches your keys or ledgers. An older version may not read what a newer one wrote: check with
           entropa-gate verify after going back.

@@ -79,6 +79,9 @@ for kept in "" "--work-seen 3:$H"; do
   o=$(GATE="$W/rooted" sh "$M" "$d" --anchor "$W/a.anchor" $kept $ANY 2>&1); back=$(sed -n 's/^ok  *work records=\([0-9]*\) root=\([0-9a-f]\{64\}\)[; ].*/\1:\2/p' <<<"$o")
   [ "$back" = "5:$H" ] && GATE="$W/rooted" sh "$M" "$d" --anchor "$W/a.anchor" --work-seen "$back" $ANY 2>&1 | grep -qE '^ok +work .*behind=0' && ok "39b the size and root to keep are in the line (${kept:-nothing kept})" || bad "39b (${kept:-nothing kept}): $(grep ' work ' <<<"$o")"
 done
+# the size and the root to keep are of ONE line, the first that begins with OK: a remark with a number of its own is not part of it
+sed 's/echo "OK records=5/echo "note: records=7 are no part of the answer" >\&2; echo "OK records=5/' "$W/rooted" > "$W/remark"; chmod 755 "$W/remark"
+o=$(GATE="$W/remark" sh "$M" "$d" --anchor "$W/a.anchor" $ANY 2>&1); grep -qE "^ok +work records=5 root=$H;" <<<"$o" && ok "39c the size and the root are of one line" || bad "39c $(grep ' work ' <<<"$o")"
 # a node that never decides, said by the operator: only then are 0 decisions ok
 "$GATE" init --dir "$W/none" >/dev/null || bad "setup"
 want "40 no decisions, as the operator said, is ok" 0 '^ok +integrity .*no decisions, as you said' "$W/none" --no-decisions $ANY

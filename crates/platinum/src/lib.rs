@@ -448,7 +448,15 @@ pub fn verify(dir: &Path) -> Res<String> {
 
 /// Verify the AI-decision ledger under an explicit public key.
 pub fn verify_with(dir: &Path, pubkey_hex: &str) -> Res<String> {
-    verify_in(dir, "ledger", |k| k == Kind::PlatinumDecision, pubkey_hex)
+    verify_in(dir, "ledger", is_decision, pubkey_hex)
+}
+
+fn is_decision(k: Kind) -> bool {
+    k == Kind::PlatinumDecision
+}
+
+fn is_council_step(k: Kind) -> bool {
+    k == Kind::CouncilStep
 }
 
 /// Validate one council step (JSON) and append it, signed, to the separate council ledger.
@@ -469,17 +477,12 @@ pub fn verify_council(dir: &Path) -> Res<String> {
 
 /// Verify the council ledger under an explicit public key.
 pub fn verify_council_with(dir: &Path, pubkey_hex: &str) -> Res<String> {
-    verify_in(
-        dir,
-        "council-ledger",
-        |k| k == Kind::CouncilStep,
-        pubkey_hex,
-    )
+    verify_in(dir, "council-ledger", is_council_step, pubkey_hex)
 }
 
 /// Export the council ledger as a public, data-minimal bundle (same shape as the other bundles).
 pub fn export_council(dir: &Path) -> Res<Value> {
-    export_in(dir, "council-ledger", Ledger::Council, verify_council(dir)?)
+    export_council_with(dir, &node_signer_for(dir, Ledger::Council)?.pubkey_hex())
 }
 
 /// Verify the evidence ledger (kinds: pipeline run, control check, access, change, policy).
@@ -495,52 +498,41 @@ pub fn verify_evidence_with(dir: &Path, pubkey_hex: &str) -> Res<String> {
 /// Export the evidence ledger as a public, data-minimal bundle: every record's codes, counts and hashes, the
 /// signed checkpoints and the public key. The ledger is verified first; a failed verification is an error.
 pub fn export_evidence(dir: &Path) -> Res<Value> {
-    export_in(
-        dir,
-        "evidence-ledger",
-        Ledger::Evidence,
-        verify_evidence(dir)?,
-    )
+    export_evidence_with(dir, &node_signer_for(dir, Ledger::Evidence)?.pubkey_hex())
 }
 
 /// Export the AI-decision ledger the same way (codes, model metadata, hashes, plain English; no text).
 pub fn export_decisions(dir: &Path) -> Res<Value> {
-    export_in(dir, "ledger", Ledger::Decisions, verify(dir)?)
-}
-
-fn export_in(dir: &Path, sub: &str, ledger: Ledger, verified: String) -> Res<Value> {
-    let pubkey = node_signer_for(dir, ledger)?.pubkey_hex();
-    export_under(dir, sub, verified, &pubkey)
+    export_decisions_with(dir, &node_signer_for(dir, Ledger::Decisions)?.pubkey_hex())
 }
 
 /// Export the AI-decision ledger under an explicit public key (verified under it first).
 pub fn export_decisions_with(dir: &Path, pubkey_hex: &str) -> Res<Value> {
-    export_under(dir, "ledger", verify_with(dir, pubkey_hex)?, pubkey_hex)
+    export_under(dir, "ledger", is_decision, pubkey_hex)
 }
 
 /// Export the evidence ledger under an explicit public key (verified under it first).
 pub fn export_evidence_with(dir: &Path, pubkey_hex: &str) -> Res<Value> {
-    export_under(
-        dir,
-        "evidence-ledger",
-        verify_evidence_with(dir, pubkey_hex)?,
-        pubkey_hex,
-    )
+    export_under(dir, "evidence-ledger", Kind::is_evidence, pubkey_hex)
 }
 
 /// Export the council ledger under an explicit public key (verified under it first).
 pub fn export_council_with(dir: &Path, pubkey_hex: &str) -> Res<Value> {
-    export_under(
-        dir,
-        "council-ledger",
-        verify_council_with(dir, pubkey_hex)?,
-        pubkey_hex,
-    )
+    export_under(dir, "council-ledger", is_council_step, pubkey_hex)
 }
 
-fn export_under(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
-    sync_witnesses_from_env(dir, sub)?;
-    export_built(dir, sub, verified, pubkey_hex)
+/// The bundle's verdict, its records and its checkpoints are of one opening, also while a writer appends. The kept witness
+/// statements are read before it, so none of them is about a longer ledger than the one shown.
+fn export_under(dir: &Path, sub: &str, accept: fn(Kind) -> bool, pubkey_hex: &str) -> Res<Value> {
+    // witnesses are asked about a ledger only after it has verified
+    if !witness_urls_from_env().is_ok_and(|urls| urls.is_empty()) {
+        verify_in(dir, sub, accept, pubkey_hex)?;
+        sync_witnesses_from_env(dir, sub)?;
+    }
+    let statements = read_statements(dir, sub);
+    let (verified, store) =
+        entropa_nodecore::open_verified(dir, sub, accept, pubkey_hex).map_err(|e| e.to_string())?;
+    bundle(store.as_ref(), verified, statements?, pubkey_hex)
 }
 
 /// Send the ledger's latest checkpoint to the witnesses named in WITNESS_URLS (best effort: a witness being down never
@@ -723,14 +715,24 @@ mod copy_entry_tests {
 /// The export bundle of the ledger `dir/sub` (already verified as `verified`), without the witness sync. It only reads:
 /// the ledger is opened read-only (no writer lock, so it works while a writer holds the store; a last line cut off by a
 /// crash is refused, not repaired) and the kept witness statements are read; nothing is written. A statements file that cannot be
-/// read is refused; the lines in it that are not statements are counted (`witnesses_skipped`).
+/// read is refused; the lines in it that are not statements are counted (`witnesses_skipped`). The ledger is opened again here, so
+/// `dir` must be one that nobody writes to since it was verified, such as a [`Snapshot`].
 pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
-    let pubkey = pubkey_hex.to_string();
     let statements = read_statements(dir, sub)?;
     let store = FileStore::open_if_there(&dir.join(sub)).map_err(|e| format!("{e:?}"))?;
+    bundle(store.as_ref(), verified, statements, pubkey_hex)
+}
+
+/// The bundle of an open store that was verified as `verified` (no store: a ledger not started yet).
+fn bundle(
+    store: Option<&FileStore>,
+    verified: String,
+    statements: witnesses::Statements,
+    pubkey_hex: &str,
+) -> Res<Value> {
     let mut records = Vec::new();
-    for i in 0..store.as_ref().map_or(0, LedgerStore::len) {
-        let store = store.as_ref().ok_or("missing record")?;
+    for i in 0..store.map_or(0, LedgerStore::len) {
+        let store = store.ok_or("missing record")?;
         let rec = store.record(i).ok_or("missing record")?;
         let (payload, _) = decode_record(&rec).map_err(|_| format!("record {i}: undecodable"))?;
         let ev = decode_event(&payload).map_err(|_| format!("record {i}: undecodable event"))?;
@@ -759,7 +761,6 @@ pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -
         records.push(r);
     }
     let checkpoints: Vec<Value> = store
-        .as_ref()
         .map(LedgerStore::checkpoints)
         .unwrap_or_default()
         .iter()
@@ -770,7 +771,7 @@ pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -
         .collect();
     Ok(json!({
         "v": 1, "generated_at": now(), "algorithm": "ML-DSA-65", "synthetic": true,
-        "pubkey": pubkey, "verified": verified,
+        "pubkey": pubkey_hex, "verified": verified,
         "records": records, "checkpoints": checkpoints, "witnesses": statements.shown,
         "witnesses_older": statements.older, "witnesses_skipped": statements.skipped,
         "witnesses_last_line_cut": statements.last_line_cut,

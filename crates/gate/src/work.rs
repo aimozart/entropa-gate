@@ -23,7 +23,7 @@ use entropa_ledger::{
     Severity, WorkCode, WorkMeta,
 };
 use entropa_nodecore::{
-    append_record_v2, append_v2_to, covered_records, verify_ledger, NodeError, Receipt, StoreStage,
+    append_record_v2, append_v2_to, covered_records, open_verified, NodeError, Receipt, StoreStage,
 };
 use entropa_tokens::{verify_a_seen, Policy, RevocationsSeen, Trust};
 use serde_json::{json, Map, Value};
@@ -1112,7 +1112,11 @@ struct OpenLedger {
 
 impl OpenLedger {
     fn open(dir: &Path) -> Result<OpenLedger, WorkError> {
-        let store = FileStore::open(&dir.join(WORK)).map_err(|_| WorkError::Queued)?;
+        let store = FileStore::open_to_append(&dir.join(WORK)).map_err(|e| match e {
+            // more than one record without a checkpoint: waiting does not help, a person has to look
+            LedgerError::Verify(m) => WorkError::Io(NodeError::Verify(m).to_string()),
+            _ => WorkError::Queued,
+        })?;
         let mut l = OpenLedger {
             store,
             events: HashMap::new(),
@@ -1539,16 +1543,22 @@ fn ledger_root(store: &FileStore, size: usize) -> Option<String> {
 /// Re-read the work ledger and check every record and checkpoint signature and every checkpoint against the records, and that no
 /// event is recorded twice: `OK records=N checkpoints=M root=R`.
 pub fn verify_work(dir: &Path) -> Res<String> {
+    open_verified_work(dir).map(|(line, _)| line)
+}
+
+/// [`verify_work`], and the store the line is about: everything else said about the ledger is read from it, never from a second
+/// opening, which may show records a writer has added since. `None` only while there is no work ledger yet.
+fn open_verified_work(dir: &Path) -> Res<(String, Option<FileStore>)> {
     let pubkey = node_pub(dir)?;
-    let line =
-        verify_ledger(dir, WORK, |k| k == Kind::WorkEvent, &pubkey).map_err(|e| match e {
+    let (line, store) =
+        open_verified(dir, WORK, |k| k == Kind::WorkEvent, &pubkey).map_err(|e| match e {
             NodeError::Store(StoreStage::Open, _) => GateError::Verify(
                 "the ledger does not match its checkpoints or is malformed".into(),
             ),
             NodeError::Verify(m) => GateError::Verify(m),
             other => GateError::Io(other.to_string()),
         })?;
-    let root = match open_work(dir)? {
+    let root = match &store {
         Some(s) => {
             let undecodable = || GateError::Verify("undecodable".into());
             let mut seen = std::collections::BTreeSet::new();
@@ -1563,25 +1573,18 @@ pub fn verify_work(dir: &Path) -> Res<String> {
                     )));
                 }
             }
-            ledger_root(&s, s.len()).unwrap_or_default()
+            ledger_root(s, s.len()).unwrap_or_default()
         }
         None => String::new(),
     };
-    Ok(format!("{line} root={root}"))
-}
-
-/// The work ledger for reading: `None` only while there is none yet.
-fn open_work(dir: &Path) -> Res<Option<FileStore>> {
-    FileStore::open_if_there(&dir.join(WORK))
-        .map_err(|_| GateError::Verify("the ledger does not open".into()))
+    Ok((format!("{line} root={root}"), store))
 }
 
 /// Verify the work ledger and check that its first `size` records still have the Merkle root `root_hex` (the ledger extends the one
 /// verified before).
 pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
-    let line = verify_work(dir)?;
-    let store = FileStore::open_read_only(&dir.join(WORK))
-        .map_err(|_| GateError::Verify("the ledger does not open".into()))?;
+    let (line, store) = open_verified_work(dir)?;
+    let store = store.ok_or_else(|| GateError::Verify("the ledger does not open".into()))?;
     let size = usize::try_from(size).map_err(|_| GateError::Verify("size".into()))?;
     if size == 0 || size > store.len() {
         return Err(GateError::Verify(
@@ -1598,8 +1601,8 @@ pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
 
 /// The work records, in ledger order, after a full verification.
 pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
-    verify_work(dir)?;
-    let Some(store) = open_work(dir)? else {
+    let (_, store) = open_verified_work(dir)?;
+    let Some(store) = store else {
         return Ok(vec![]);
     };
     let undecodable = || GateError::Verify("undecodable".into());

@@ -36,6 +36,8 @@ Each set is spent after one run and is never reused as a bar. The sealed sets th
 **No signed release of Entropa Gate exists yet, so there is no Gate package to download.** You build it from source. The one download on GitHub is an early node build (0.2.0, 2026-11-18, checksums only, not signed with a release key); it is not the Gate. A package script and its guide (`scripts/pkg1-build.sh`, `packaging/pkg1/README.txt`) are in the repository for when a release is made.
 
 ### Build from source (Linux x86_64)
+You need: git, Rust through rustup (https://rustup.rs; the version is pinned in `rust-toolchain.toml`) and a C linker (on Ubuntu the package `build-essential`; git is the package `git`).
+
 ```
 git clone https://github.com/aimozart/entropa-gate.git
 cd entropa-gate

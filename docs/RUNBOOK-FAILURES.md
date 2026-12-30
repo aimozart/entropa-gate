@@ -16,8 +16,8 @@ GATE=/path/to/entropa-gate sh scripts/node-monitor.sh NODE_DIR --anchor ANCHOR -
 - `ANCHOR` is the file of `entropa-gate anchor export --dir NODE_DIR --out ANCHOR --signed`. Export one regularly, under a new name each
   time, and keep it on another machine; give the monitor the newest. Without one, a ledger that the key holder rewrote looks sound.
 - An anchor covers the decision ledger only. For a work ledger, note `records=` and `root=` of the monitor's `work` line on the other
-  machine, and give them as `--work-seen RECORDS:ROOT`. Note them only when two runs, one after the other, give the same pair: while
-  an event is being recorded the two can belong to different sizes, and comparing with such a pair raises a false alarm.
+  machine, and give them as `--work-seen RECORDS:ROOT`. A pair noted with
+  an older build while an event was being recorded can belong to two sizes, and raises a false alarm: note a new one.
 - It verifies the decision ledger and the work ledger. `evidence-ledger`, `council-ledger` and `approvals` it does **not** verify: it only names files
   set aside in them, and holds the first two against what a witness signed. Verify those with the program that writes them.
 - The limits (`--disk-warn 70`, `--disk-alarm 85`, `--max-behind`, `--max-quiet`, `--max-unwitnessed 0`) are starting points: set them from your own node.
@@ -50,7 +50,8 @@ directory (`docs/RUNBOOK-KEYS.md`) (**drill**). Records made after that backup a
 ### More than one record without a checkpoint
 The program writes a checkpoint after each record, so a stop leaves one record without a checkpoint at most. When there are more, every append
 is refused and the ledger stays as it is (**drill**). The message gives two numbers: the records there are, and how many the last checkpoint
-covers. First stop the writers and copy the directory, as for every alarm. Then find out which of the three it is:
+covers. A last line that is cut short counts as a record. First stop the writers and copy the directory, as for every alarm. Then
+find out which of the three it is:
 
 1. **The checkpoints were lost.** So it is when an anchor, a backup, a root you noted, or an answer a caller got names a `size` above the
    covered number: records that were acknowledged have no checkpoint now. Restore the newest backup that checks against your newest anchor,

@@ -310,12 +310,23 @@ pub struct FileStore {
     core: Core,
     read_only: bool,
     repairs: Vec<String>,
+    /// This opening moved a cut last record line aside: that was the one record a stopped writer leaves.
+    cut_record: bool,
     /// Set when a write failed: the file may end with part of a line, so every later write is refused until the store is opened
     /// again (the open repairs the cut line). Reads go on.
     poisoned: bool,
 }
 
 const POISONED: &str = "a write failed on this handle; open the store again";
+
+/// Why nothing is appended to the ledger folder `name` when more than one of its `records` has no checkpoint (the last one covers
+/// `covered`): a stopped writer leaves one at most, so a person has to find out what happened. The path is never named.
+pub fn too_many_uncovered(name: &str, records: usize, covered: usize) -> String {
+    format!(
+        "{name}/records.log holds {records} records and the last checkpoint covers {covered}; a stopped writer leaves one more at \
+         most, so nothing was written: a person must look (docs/RUNBOOK-FAILURES.md, \"More than one record without a checkpoint\")"
+    )
+}
 
 /// The bytes after the last newline of `bytes`, when the file does not end with one: (length kept, the cut tail).
 fn cut_tail(bytes: &[u8]) -> Option<(usize, &[u8])> {
@@ -562,8 +573,22 @@ fn unchanged_since(dir: &Path, read: &[Option<u64>; 3]) -> bool {
 impl FileStore {
     /// Open or create the store in `dir`. Fails if another writer holds the lock, or if the records no longer match
     /// the stored checkpoints. A last line cut off without its newline is first saved aside and dropped (see `repairs`),
-    /// unless a stored checkpoint counts it, which fails.
+    /// unless a stored checkpoint counts it, which fails. To append, use [`FileStore::open_to_append`]: this opening drops the cut line
+    /// also when whole records without a checkpoint stand before it. The appends of the node core then refuse this store (see
+    /// [`FileStore::cut_record_moved`]), but one opened again no longer knows of the cut line.
     pub fn open(dir: &Path) -> Result<FileStore, LedgerError> {
+        FileStore::open_writer(dir, false)
+    }
+
+    /// [`FileStore::open`] for a caller that is about to append. A stopped writer leaves one record without a checkpoint at most,
+    /// whole or cut short. When a last line is cut and there are more, the cut record among them, this fails with
+    /// `LedgerError::Verify` ([`too_many_uncovered`]) before anything is moved. With no line cut a ledger with more still opens:
+    /// the append itself refuses it.
+    pub fn open_to_append(dir: &Path) -> Result<FileStore, LedgerError> {
+        FileStore::open_writer(dir, true)
+    }
+
+    fn open_writer(dir: &Path, to_append: bool) -> Result<FileStore, LedgerError> {
         crate::durable::create_dir_durably(dir).map_err(io)?;
         let lock = take_writer_lock(dir)?;
         #[cfg(any(test, feature = "sync-seam"))]
@@ -574,9 +599,10 @@ impl FileStore {
             core: Core::default(),
             read_only: false,
             repairs: Vec::new(),
+            cut_record: false,
             poisoned: false,
         };
-        store.repair_cut_tails()?;
+        store.repair_cut_tails(to_append)?;
         store.load()?;
         Ok(store)
     }
@@ -635,6 +661,7 @@ impl FileStore {
                 core: Core::default(),
                 read_only: true,
                 repairs: Vec::new(),
+                cut_record: false,
                 poisoned: false,
             };
             let mut read = [None; 3];
@@ -658,10 +685,16 @@ impl FileStore {
         &self.repairs
     }
 
+    /// Whether this opening moved a cut last line of `records.log` aside. With whole records without a checkpoint before it, more was
+    /// left than one stopped writer leaves.
+    pub fn cut_record_moved(&self) -> bool {
+        self.cut_record
+    }
+
     /// WRITER open only: a last line that a crash or a full disk cut off (no newline at the end) of `records.log` or
     /// `checkpoints.log` is saved to `<file>.partial-<n>` (synced) and then dropped. A cut record line that a stored checkpoint
-    /// counts (an acknowledged record was damaged) is refused, and nothing is changed.
-    fn repair_cut_tails(&mut self) -> Result<(), LedgerError> {
+    /// counts (an acknowledged record was damaged) is refused, and nothing is changed. `to_append`: see [`FileStore::open_to_append`].
+    fn repair_cut_tails(&mut self, to_append: bool) -> Result<(), LedgerError> {
         let read = |f: &str| match fs::read(self.dir.join(f)) {
             Ok(b) => Ok(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -672,20 +705,29 @@ impl FileStore {
         if rec_cut.is_none() && cp_cut.is_none() {
             return Ok(());
         }
-        if let Some((keep, _)) = rec_cut {
-            let whole = records[..keep].iter().filter(|b| **b == b'\n').count();
+        if rec_cut.is_some() || to_append {
+            let whole = records.iter().filter(|b| **b == b'\n').count();
+            let mut covered = 0;
             let cp_keep = cp_cut.map_or(checkpoints.len(), |(k, _)| k);
             let text = std::str::from_utf8(&checkpoints[..cp_keep])
                 .map_err(|_| corrupt("a checkpoint line is not text"))?;
             for line in text.lines() {
-                let size = match crate::raw::parse_checkpoint_text(line)? {
+                covered = match crate::raw::parse_checkpoint_text(line)? {
                     AnyCheckpoint::V1(c) => c.size,
                     AnyCheckpoint::V2(c) => c.size,
                     AnyCheckpoint::V3(c) => c.size,
                 };
-                if size > whole {
+                if rec_cut.is_some() && covered > whole {
                     return Err(corrupt("a cut record line is counted by a checkpoint"));
                 }
+            }
+            let there = whole + usize::from(rec_cut.is_some());
+            if to_append && there > covered.saturating_add(1) {
+                return Err(LedgerError::Verify(too_many_uncovered(
+                    &self.name(),
+                    there,
+                    covered,
+                )));
             }
         }
         for (file, cut) in [("records.log", rec_cut), ("checkpoints.log", cp_cut)] {
@@ -715,6 +757,7 @@ impl FileStore {
                 .map_err(io)?;
             w.set_len(keep as u64).map_err(io)?;
             w.sync_all().map_err(io)?;
+            self.cut_record |= file == "records.log";
             self.repairs.push(format!(
                 "dropped a partial last line of {file} ({} bytes, cut off by a crash or a full disk), saved to {side}",
                 tail.len()
@@ -894,6 +937,8 @@ impl LedgerStore for FileStore {
     fn append(&mut self, record: &[u8]) -> Result<usize, LedgerError> {
         Core::check_record(record)?;
         self.write_line("records.log", &hex::encode(record))?;
+        // what an earlier writer left is settled; a record without a checkpoint is this writer's own from here on
+        self.cut_record = false;
         Ok(self.core.push(record))
     }
     fn len(&self) -> usize {

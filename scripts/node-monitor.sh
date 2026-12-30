@@ -79,9 +79,11 @@ if [ "$aside" = 0 ]; then say ok set-aside "0 files"; else say warn set-aside "$
 # the work ledger and the events that wait for it
 if [ -e "$dir/work" ]; then
   set --; [ -z "$work_seen" ] || set -- --size "${work_seen%%:*}" --root "${work_seen#*:}"
-  out=$(timeout "$limit" "$GATE" work verify --dir "$dir" "$@" 2>&1 < /dev/null); rc=$?; n=$(field records "$out")
+  out=$(timeout "$limit" "$GATE" work verify --dir "$dir" "$@" 2>&1 < /dev/null); rc=$?
+  # what is said of the ledger is of one line, the first that begins with OK
+  line=$(printf '%s\n' "$out" | grep '^OK ' | head -1); n=$(field records "$line")
   # the size and root to note on another machine for --work-seen
-  now="records=$n$(printf '%s\n' "$out" | sed -n 's/^OK .* root=\([0-9a-f]\{64\}\)\( .*\)\{0,1\}$/ root=\1/p' | head -1)"
+  now="records=$n$(printf '%s\n' "$line" | sed -n 's/^OK .* root=\([0-9a-f]\{64\}\)\( .*\)\{0,1\}$/ root=\1/p')"
   if [ $rc = 124 ]; then say alarm work "the check did not end within the time limit of $limit s"
   elif [ $rc != 0 ] || [ -z "$n" ]; then say alarm work "exit $rc: $(printf '%s\n' "$out" | tail -1)"
   elif [ -z "$work_seen" ]; then say ok work "$now; compared with nothing kept elsewhere"

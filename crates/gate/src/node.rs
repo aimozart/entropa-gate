@@ -3,7 +3,7 @@
 use crate::keys::load;
 use crate::{GateError, Res};
 use entropa_ledger::{FileStore, Kind, LedgerError, LedgerStore};
-use entropa_nodecore::{append_v2, decision_fields, verify_ledger, NodeError, StoreStage};
+use entropa_nodecore::{append_v2, decision_fields, open_verified, NodeError, StoreStage};
 use std::path::Path;
 
 /// The largest request `record` reads (bytes).
@@ -80,8 +80,13 @@ pub fn record(dir: &Path, request: &str) -> Res<Receipt> {
 
 /// Re-read every record and checkpoint and check every signature; returns an `OK records=N checkpoints=M` line.
 pub fn verify(dir: &Path) -> Res<String> {
+    verified(dir).map(|(line, _)| line)
+}
+
+/// [`verify`], and the store the line is about (`None` only while there is no ledger yet).
+pub(crate) fn verified(dir: &Path) -> Res<(String, Option<FileStore>)> {
     let pubkey = load(dir)?.pubkey_hex();
-    verify_ledger(dir, "ledger", |k| k == Kind::PlatinumDecision, &pubkey).map_err(|e| match e {
+    open_verified(dir, "ledger", |k| k == Kind::PlatinumDecision, &pubkey).map_err(|e| match e {
         NodeError::Store(StoreStage::Open, _) => {
             GateError::Verify("the ledger does not match its checkpoints or is malformed".into())
         }

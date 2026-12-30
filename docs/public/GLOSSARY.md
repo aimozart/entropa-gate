@@ -1,6 +1,6 @@
 # Glossary
 
-- **Append-only log**: a list of records that can only grow; changing an earlier record breaks the later checkpoints.
+- **Append-only log**: a list of records that can only grow; changing an earlier record breaks the checkpoints signed before the change (compare with one kept elsewhere).
 - **Checkpoint**: the size of the log and the Merkle root at that size, signed by the log's key.
 - **Closed vocabulary**: a fixed list of allowed words for kinds, labels, decisions and reasons; anything else is refused.
 - **Consistency proof**: evidence that a later checkpoint extends an earlier one without changing it.
