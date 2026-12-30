@@ -65,9 +65,36 @@ fn framed(h: &mut blake3::Hasher, part: &[u8]) {
     h.update(part);
 }
 
-/// Build the event fields for a platinum decision. The subject hash is
+/// The subject hash of a decision, the same in both versions of the event:
 /// `BLAKE3("entropa-platinum-subject-v1" 0x00 || frame(input) || frame(output) || frame(run_id))`
-/// with each part framed by an 8-byte big-endian length.
+/// with each part framed by an 8-byte big-endian length. The three texts are checked first and dropped here.
+pub fn platinum_subject(input: &str, output: &str, run_id: &str) -> Result<String, LedgerError> {
+    let run_ok = !run_id.is_empty()
+        && run_id.len() <= 64
+        && run_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'));
+    if !run_ok {
+        return Err(invalid("run_id", "must be 1 to 64 token characters"));
+    }
+    if input.len() > MAX_TEXT || output.len() > MAX_TEXT {
+        return Err(invalid("text", "too large"));
+    }
+    if has_valid_range_ssn_shape(input) || has_valid_range_ssn_shape(output) {
+        return Err(invalid(
+            "text",
+            "holds an identifier shape in a valid range",
+        ));
+    }
+    let mut h = blake3::Hasher::new();
+    h.update(b"entropa-platinum-subject-v1\0");
+    framed(&mut h, input.as_bytes());
+    framed(&mut h, output.as_bytes());
+    framed(&mut h, run_id.as_bytes());
+    Ok(h.finalize().to_hex().to_string())
+}
+
+/// Build the event fields for a platinum decision; its subject hash is [`platinum_subject`].
 pub fn platinum_fields(d: &PlatinumDecision<'_>) -> Result<EventFields, LedgerError> {
     if !matches!(
         d.label,
@@ -75,14 +102,7 @@ pub fn platinum_fields(d: &PlatinumDecision<'_>) -> Result<EventFields, LedgerEr
     ) {
         return Err(invalid("label", "not a platinum label"));
     }
-    let run_ok = !d.run_id.is_empty()
-        && d.run_id.len() <= 64
-        && d.run_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'));
-    if !run_ok {
-        return Err(invalid("run_id", "must be 1 to 64 token characters"));
-    }
+    let subject_hash = platinum_subject(d.input, d.output, d.run_id)?;
     if d.key_id.len() != 16
         || !d
             .key_id
@@ -91,27 +111,13 @@ pub fn platinum_fields(d: &PlatinumDecision<'_>) -> Result<EventFields, LedgerEr
     {
         return Err(invalid("key_id", "must be 16 lowercase hex"));
     }
-    if d.input.len() > MAX_TEXT || d.output.len() > MAX_TEXT {
-        return Err(invalid("text", "too large"));
-    }
-    if has_valid_range_ssn_shape(d.input) || has_valid_range_ssn_shape(d.output) {
-        return Err(invalid(
-            "text",
-            "holds an identifier shape in a valid range",
-        ));
-    }
-    let mut h = blake3::Hasher::new();
-    h.update(b"entropa-platinum-subject-v1\0");
-    framed(&mut h, d.input.as_bytes());
-    framed(&mut h, d.output.as_bytes());
-    framed(&mut h, d.run_id.as_bytes());
     Ok(EventFields {
         kind: Kind::PlatinumDecision,
         tenant: Tenant::Hippagrchealthcare,
         key_id: d.key_id.clone(),
         handle: Handle::AgentHippagrchealthcare,
         ts: d.ts,
-        subject_hash: hex::encode(h.finalize().as_bytes()),
+        subject_hash,
         label: d.label,
         decision: d.decision,
         reason: d.reason,

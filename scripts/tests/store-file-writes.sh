@@ -38,7 +38,11 @@ crates/gate/src/work.rs rename_to_free rename_with 1           # pending: the on
 crates/gate/src/work.rs move_into hard_link 1                      # pending: moves to stuck/ and done/ are not synced
 crates/gate/src/work.rs move_into rename 1                         # pending: the same, for a directory
 # no ledger state
-crates/ledger/src/store.rs take_writer_lock create_new 1           # lock file: no data, made again when missing
+crates/ledger/src/store.rs locked create_new 1                     # lock file: no data, made again when missing
+crates/ledger/src/switch.rs take_folder_lock create_dir 1          # lock folder: no data, made again when missing
+crates/ledger/src/switch.rs lock_becomes_folder create_dir 1       # the same folder, before it takes the lock file's place
+crates/ledger/src/switch.rs lock_becomes_folder rename 1           # into that place; the ledger directory is synced after
+crates/ledger/src/switch.rs exchange rename_with 1                 # into that place in one step; synced after by its caller
 crates/tiers/src/append.rs lock create_new 2                       # lock files: no data, made again when missing
 crates/gate/src/work.rs revocations_lock create_new 1              # lock file: no data, made again when missing
 crates/platinum/src/lib.rs new_private_dir dir_builder 1           # a snapshot's private copy for reading: scratch

@@ -1,6 +1,10 @@
 //! NODECORE (a stage record (not published)): the ONE network-free implementation of "validate a request, sign it, append it with a signed checkpoint" and "re-read a ledger and check
 //! every signature". The request parser is strict: a duplicated key is refused in every schema (decision D1, the reviewer 2026-11-16). No network, no KMS, no clock except the default `ts`.
 pub mod node_files;
+mod version_2;
+pub use version_2::{
+    checked, decision_v2, knows, names_in_force, owner_rules, LedgerV2, NAMES_FIRST, SWITCH_STOPPED,
+};
 
 use entropa_core::anchor::{sign_v2, AnyCheckpoint};
 use entropa_core::merkle::{leaf_hash, root as merkle_root, Hash};
@@ -29,8 +33,6 @@ struct Warm {
     pubkey: String,
     /// Whether the full open before it, and every append since, was given the kinds this ledger holds.
     kind_seen: bool,
-    /// Whether the ledger holds version 2 records, or its header says so.
-    version_2: bool,
     since_full: u32,
 }
 
@@ -350,7 +352,6 @@ fn writer_for(
     cached: Option<Warm>,
     pubkey_hex: &str,
     accept: Option<fn(Kind) -> bool>,
-    record: &[u8],
 ) -> Result<(Warm, Vec<String>, Vec<String>), NodeError> {
     if let Some(mut c) = cached {
         // the last checkpoint is not looked at again: its line is compared with what this writer left, and that one is of its key
@@ -361,10 +362,6 @@ fn writer_for(
                 .resume()
                 .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
         {
-            if let Err(e) = refuse_version_1_after_2(c.version_2, record) {
-                c.w.release();
-                return Err(e);
-            }
             c.since_full += 1;
             // what this append writes was not asked for its kind, so the next one that asks opens in full
             c.kind_seen &= accept.is_some();
@@ -379,8 +376,8 @@ fn writer_for(
     if let Some(accept) = accept {
         last_record_is_of(&store, accept)?;
     }
-    let version_2 = holds_version_2(&store)?;
-    refuse_version_1_after_2(version_2, record)?;
+    // a warm writer kept from here on is for a ledger of version 1: a later switch changes the header, and its files are read again
+    version_1_only(&store)?;
     let set_aside = set_aside_uncovered(&mut store)?;
     let repairs = store.repairs().to_vec();
     let w = store
@@ -393,7 +390,6 @@ fn writer_for(
             w,
             pubkey,
             kind_seen: accept.is_some(),
-            version_2,
             since_full,
         },
         repairs,
@@ -408,10 +404,20 @@ fn holds_version_2(store: &FileStore) -> Result<bool, NodeError> {
 }
 
 /// A ledger goes from version 1 to version 2 and never back: a version 1 record after a version 2 record would make every later
-/// verification fail. The one place for every append.
-fn refuse_version_1_after_2(version_2: bool, record: &[u8]) -> Result<(), NodeError> {
-    if version_2 && !is_version_2(record) {
+/// verification fail. Every append of a version 1 record asks this.
+fn version_1_only(store: &FileStore) -> Result<(), NodeError> {
+    if holds_version_2(store)? {
         return Err(NodeError::Verify(HOLDS_VERSION_2.into()));
+    }
+    Ok(())
+}
+
+/// A version 2 record is written by [`LedgerV2::append`] and in no other way: only that asks the rules over the whole ledger.
+fn no_version_2(record: &[u8]) -> Result<(), NodeError> {
+    if is_version_2(record) {
+        return Err(NodeError::Invalid(
+            "a version 2 record is appended only by the writer that asks its ledger's rules".into(),
+        ));
     }
     Ok(())
 }
@@ -449,7 +455,8 @@ fn append_record(
 ) -> Result<Receipt, NodeError> {
     let mut map = warm_map();
     let cached = map.remove(key);
-    let (mut warm, repairs, set_aside) = writer_for(key, cached, pubkey_hex, accept, record)?;
+    no_version_2(record)?;
+    let (mut warm, repairs, set_aside) = writer_for(key, cached, pubkey_hex, accept)?;
     let result = (|| {
         let root = warm.w.root_with(record);
         let size = warm.w.len() + 1;
@@ -491,7 +498,6 @@ fn append_record(
     })();
     warm.w.release();
     if result.is_ok() {
-        warm.version_2 |= is_version_2(record);
         map.insert(key.to_path_buf(), warm);
     }
     result
@@ -676,7 +682,19 @@ pub fn append_record_v2_to(
             LedgerError::Verify(m) => NodeError::Verify(m),
             e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
         })?;
-    refuse_version_1_after_2(holds_version_2(store)?, record)?;
+    no_version_2(record)?;
+    version_1_only(store)?;
+    append_checked(store, signer, record, ts)
+}
+
+/// Writes `record`, which the caller has checked, under a v2 checkpoint of every record. What an earlier crash left without its
+/// checkpoint is set aside first.
+fn append_checked(
+    store: &mut FileStore,
+    signer: &dyn CheckpointSigner,
+    record: &[u8],
+    ts: u64,
+) -> Result<Receipt, NodeError> {
     let set_aside = set_aside_uncovered(store)?;
     let mut leaves = Vec::with_capacity(store.len() + 1);
     for i in 0..store.len() {
@@ -704,9 +722,13 @@ pub fn append_record_v2_to(
     let index = store
         .append(record)
         .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
+    #[cfg(feature = "faults")]
+    entropa_ledger::faults::abort_at("after-record");
     store
         .put_checkpoint_v2(&cp)
         .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
+    #[cfg(feature = "faults")]
+    entropa_ledger::faults::abort_at("after-checkpoint");
     Ok(Receipt {
         index: index as u64,
         subject_hash: String::new(),
@@ -783,9 +805,39 @@ pub fn verify_store<S: LedgerStore>(
     accept: fn(Kind) -> bool,
     pubkey_hex: &str,
 ) -> Result<String, NodeError> {
+    verify_first(store, store.len(), accept, pubkey_hex)?;
+    let cps = store.checkpoints();
+    if cps.last().map_or(0, |c| c.size) != store.len() {
+        return Err(NodeError::Verify(
+            "the last checkpoint does not cover every record".into(),
+        ));
+    }
+    Ok(format!(
+        "OK records={} checkpoints={}",
+        store.len(),
+        cps.len()
+    ))
+}
+
+/// The checks of [`verify_store`] on the records a checkpoint covers: the one more that a stopped writer may have left, and that the
+/// next append sets aside, is not looked at. For a writer, before it goes on.
+pub fn verify_covered(
+    store: &FileStore,
+    accept: fn(Kind) -> bool,
+    pubkey_hex: &str,
+) -> Result<(), NodeError> {
+    verify_first(store, covered_records(store), accept, pubkey_hex)
+}
+
+fn verify_first<S: LedgerStore>(
+    store: &S,
+    records: usize,
+    accept: fn(Kind) -> bool,
+    pubkey_hex: &str,
+) -> Result<(), NodeError> {
     let v = |m: String| Err(NodeError::Verify(m));
     let mut rules = OwnerRules::new(LedgerKind::of(accept));
-    for i in 0..store.len() {
+    for i in 0..records {
         let Some(rec) = store.record(i) else {
             return v(format!("record {i} is missing"));
         };
@@ -811,7 +863,6 @@ pub fn verify_store<S: LedgerStore>(
             return v(format!("record {i}: not an accepted kind for this ledger"));
         }
     }
-    let cps = store.checkpoints();
     for (n, cp) in store.any_checkpoints().iter().enumerate() {
         let ok = match cp {
             AnyCheckpoint::V1(c) => c.verify_signature(pubkey_hex),
@@ -822,12 +873,5 @@ pub fn verify_store<S: LedgerStore>(
             return v(format!("checkpoint {n}: signature does not verify"));
         }
     }
-    if cps.last().map_or(0, |c| c.size) != store.len() {
-        return v("the last checkpoint does not cover every record".into());
-    }
-    Ok(format!(
-        "OK records={} checkpoints={}",
-        store.len(),
-        cps.len()
-    ))
+    Ok(())
 }

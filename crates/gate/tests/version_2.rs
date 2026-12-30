@@ -270,7 +270,7 @@ fn g4_no_decision_of_version_1_is_recorded_after_version_2() {
     let (d, k) = a_node(t.path());
     node::record(&d, REQUEST).unwrap();
     let names = v2::record(&k, &v2::names(&k, "decisions", A, false));
-    entropa_nodecore::append_record_v2(&d, "ledger", &k, &names, v2::TS).unwrap();
+    v2::add(&d.join("ledger"), &k, &names);
     let before = std::fs::read(d.join("ledger/records.log")).unwrap();
     for _ in 0..2 {
         let e = format!("{:?}", node::record(&d, REQUEST).unwrap_err());
@@ -357,7 +357,7 @@ fn g6_a_work_event_of_version_1_is_refused_and_not_kept_waiting() {
     let event = |i| format!(r#"{{"event":"finding","finding_id":"f-{i}","severity":"low"}}"#);
     record_work(&d, &token, &event(0), now + 1).unwrap();
     let names = v2::record(&k, &v2::names(&k, "work", A, false));
-    entropa_nodecore::append_record_v2(&d, "work", &k, &names, v2::TS).unwrap();
+    v2::add(&d.join("work"), &k, &names);
     let e = format!(
         "{:?}",
         record_work(&d, &token, &event(1), now + 2).unwrap_err()

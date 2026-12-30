@@ -307,6 +307,8 @@ pub struct FileStore {
     dir: PathBuf,
     /// The writer's lock on `.lock`, given up when the store is dropped; None for a reader.
     _lock: Option<HeldLock>,
+    /// The lock on the file that stood there before the switch to version 2, for as long as the store that switched is open.
+    _before: Option<HeldLock>,
     core: Core,
     read_only: bool,
     repairs: Vec<String>,
@@ -374,20 +376,50 @@ fn covered_by(cp: &AnyCheckpoint) -> usize {
 pub const HOLDS_VERSION_2: &str = "this ledger holds version 2 records, or was being changed to them, and this program writes version 1 records only, so nothing \
      was written (docs/RUNBOOK-FAILURES.md, \"A ledger with version 2 records\")";
 
+/// What a writer of version 2 records says where the header is missing.
+const NO_HEADER_2: &str = "this ledger holds version 2 records, and its header (ledger.id), which keeps older programs out, is gone or says something \
+     else: nothing was written (docs/RUNBOOK-FAILURES.md, \"A ledger with version 2 records\")";
+/// What it says of a ledger nobody has switched.
+const NOT_SWITCHED: &str = "this ledger holds version 1 records only";
+/// Why a ledger whose header names its log is not switched.
+const HAS_LOG_ID: &str = "this ledger has a header that names its log, as version 3 checkpoints need it, and the header of version 2 records names none; \
+     such a ledger cannot be changed to version 2 records yet, and nothing was changed";
+
+/// The lock's name in the ledger folder.
+pub(crate) const LOCK: &str = ".lock";
+
 /// Take the writer lock on `dir/.lock`: refused at once if another handle holds it.
 fn take_writer_lock(dir: &Path) -> Result<HeldLock, LedgerError> {
     // a ledger with version 2 records has a folder there, so that no older program can take the lock
-    if fs::metadata(dir.join(".lock")).is_ok_and(|m| m.is_dir()) {
+    if crate::switch::lock_is_folder(dir) {
         return Err(LedgerError::Verify(HOLDS_VERSION_2.into()));
     }
+    locked(&dir.join(LOCK))
+}
+
+/// The lock of a writer of version 2 records on a ledger whose header says 2: in the folder, or on the file where the switch stopped
+/// before it, or an older program made one since.
+fn take_lock_2(dir: &Path, just_taken: impl FnOnce()) -> Result<HeldLock, LedgerError> {
+    if fs::metadata(dir.join(LOCK)).is_ok_and(|m| m.is_file()) {
+        let lock = locked(&dir.join(LOCK))?;
+        just_taken();
+        // a file that another writer put a folder in the place of, just before this lock was taken, keeps nobody out
+        if !crate::switch::lock_is_folder(dir) {
+            return Ok(lock);
+        }
+    }
+    crate::switch::take_folder_lock(dir)
+}
+
+/// Open the lock file `at`, or make it, and take its lock.
+pub(crate) fn locked(at: &Path) -> Result<HeldLock, LedgerError> {
     // read and write access: Windows can lock only a handle opened for reading or writing; the file holds no data
-    let at = dir.join(".lock");
-    let f = open_lock(&at, || {
+    let f = open_lock(at, || {
         OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
-            .open(&at)
+            .open(at)
     })
     .map_err(io)?;
     match f.try_lock() {
@@ -407,7 +439,7 @@ fn take_writer_lock(dir: &Path) -> Result<HeldLock, LedgerError> {
     }
 }
 
-fn io(e: std::io::Error) -> LedgerError {
+pub(crate) fn io(e: std::io::Error) -> LedgerError {
     LedgerError::Io(format!("{:?}", e.kind()))
 }
 
@@ -651,18 +683,108 @@ impl FileStore {
         }
     }
 
+    /// Open for writing, by the holder of `pubkey_hex`, a ledger whose header says that it holds version 2 records, or is about to.
+    pub fn open_to_append_2(dir: &Path, pubkey_hex: &str) -> Result<FileStore, LedgerError> {
+        if !crate::header::says_records_2(dir)? {
+            let holds =
+                FileStore::open_if_there(dir)?.map_or(Ok(false), |s| s.holds_version_2())?;
+            let why = if holds || crate::switch::lock_is_folder(dir) {
+                NO_HEADER_2
+            } else {
+                NOT_SWITCHED
+            };
+            return Err(LedgerError::Verify(why.into()));
+        }
+        FileStore::open_locked(dir, take_lock_2(dir, || ())?, true, Some(pubkey_hex))
+    }
+
+    /// [`FileStore::open_to_append_2`], or a ledger of version 1 records that can be switched. Nothing is switched by opening it.
+    pub fn open_to_switch(dir: &Path, pubkey_hex: &str) -> Result<FileStore, LedgerError> {
+        FileStore::to_switch(dir, pubkey_hex, || ())
+    }
+
+    /// `just_opened` is where a test lets another writer be quicker.
+    fn to_switch(
+        dir: &Path,
+        pubkey_hex: &str,
+        just_opened: impl FnOnce(),
+    ) -> Result<FileStore, LedgerError> {
+        if crate::header::says_records_2(dir)? || crate::switch::lock_is_folder(dir) {
+            return FileStore::open_to_append_2(dir, pubkey_hex);
+        }
+        if crate::header::read_header(dir)?.is_some() {
+            return Err(LedgerError::Verify(HAS_LOG_ID.into()));
+        }
+        // a ledger that lost its header and its lock: refused before a lock file is made
+        if FileStore::open_if_there(dir)
+            .is_ok_and(|s| s.is_some_and(|s| s.holds_version_2() == Ok(true)))
+        {
+            return Err(LedgerError::Verify(NO_HEADER_2.into()));
+        }
+        let opened = FileStore::open_to_append_as(dir, pubkey_hex);
+        just_opened();
+        if crate::header::says_records_2(dir)? || crate::switch::lock_is_folder(dir) {
+            // another writer switched it meanwhile: a lock on the file it replaced keeps nobody out
+            drop(opened);
+            return FileStore::open_to_append_2(dir, pubkey_hex);
+        }
+        let store = opened?;
+        if store.holds_version_2()? {
+            return Err(LedgerError::Verify(NO_HEADER_2.into()));
+        }
+        Ok(store)
+    }
+
+    /// Close this ledger to every writer of version 1 records, for ever: first by its header, then by a folder in the place of the
+    /// lock file. Whatever of it an earlier try did is not done again; a closed ledger stays as it is. The old lock is held until this
+    /// store is dropped.
+    pub fn switch_to_version_2(&mut self) -> Result<(), LedgerError> {
+        if self.read_only {
+            return Err(LedgerError::Io("the store is open read-only".into()));
+        }
+        if !crate::header::says_records_2(&self.dir)? {
+            if crate::header::read_header(&self.dir)?.is_some() {
+                return Err(LedgerError::Verify(HAS_LOG_ID.into()));
+            }
+            let text = crate::header::RECORDS_2_HEADER.as_bytes();
+            crate::durable::create_new_durably(&self.dir, crate::header::HEADER_FILE, text, 0o644)
+                .map_err(io)?;
+        }
+        #[cfg(feature = "faults")]
+        crate::faults::abort_at("switch-header");
+        if !crate::switch::lock_is_folder(&self.dir) {
+            crate::switch::lock_becomes_folder(&self.dir, true, || ())?;
+            self._before = self
+                ._lock
+                .replace(crate::switch::take_folder_lock(&self.dir)?);
+        }
+        crate::switch::sweep(&self.dir)?;
+        #[cfg(feature = "faults")]
+        crate::faults::abort_at("switch-lock");
+        Ok(())
+    }
+
     fn open_writer(
         dir: &Path,
         to_append: bool,
         signer: Option<&str>,
     ) -> Result<FileStore, LedgerError> {
         crate::durable::create_dir_durably(dir).map_err(io)?;
-        let lock = take_writer_lock(dir)?;
+        FileStore::open_locked(dir, take_writer_lock(dir)?, to_append, signer)
+    }
+
+    fn open_locked(
+        dir: &Path,
+        lock: HeldLock,
+        to_append: bool,
+        signer: Option<&str>,
+    ) -> Result<FileStore, LedgerError> {
         #[cfg(any(test, feature = "sync-seam"))]
         crate::durable::seam::note_writer_open();
         let mut store = FileStore {
             dir: dir.to_path_buf(),
             _lock: Some(lock),
+            _before: None,
             core: Core::default(),
             read_only: false,
             repairs: Vec::new(),
@@ -728,6 +850,7 @@ impl FileStore {
         loop {
             let mut store = FileStore {
                 dir: dir.to_path_buf(),
+                _before: None,
                 _lock: None, // a read-only store never creates, locks or removes the lock file (test ro3 pins that)
                 core: Core::default(),
                 read_only: true,
@@ -1563,5 +1686,49 @@ mod prefix_tests {
                 assert_eq!(c.prefix_root(m), merkle_root(&c.leaves[..m]), "size {m}");
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod quicker_writer_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::{take_lock_2, FileStore, LOCK};
+    use crate::header::{HEADER_FILE, RECORDS_2_HEADER};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ledger-unit-tmp")
+            .join(format!("quicker-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+    /// What another writer's whole switch does to the folder: the lock just taken is then of a file that has no name any more.
+    fn another_switches(d: &Path) {
+        fs::write(d.join(HEADER_FILE), RECORDS_2_HEADER).unwrap();
+        fs::remove_file(d.join(LOCK)).unwrap();
+        fs::create_dir(d.join(LOCK)).unwrap();
+    }
+
+    #[test]
+    fn who_is_overtaken_by_a_switch_while_opening_still_keeps_every_other_writer_out() {
+        let d = dir("open");
+        let store = FileStore::to_switch(&d, "00", || another_switches(&d)).unwrap();
+        assert!(take_lock_2(&d, || ()).is_err(), "two writers at once");
+        drop(store);
+        take_lock_2(&d, || ()).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_lock_on_a_file_that_was_just_replaced_is_not_taken_for_the_ledgers() {
+        let d = dir("lock");
+        fs::write(d.join(LOCK), "").unwrap();
+        let lock = take_lock_2(&d, || another_switches(&d)).unwrap();
+        assert!(take_lock_2(&d, || ()).is_err(), "two writers at once");
+        drop(lock);
+        take_lock_2(&d, || ()).unwrap();
+        fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -1,10 +1,17 @@
 //! The command line: `init --dir D`, `record --dir D` (one JSON request on stdin), `verify --dir D [--log-key FINGERPRINT]`,
-//! `status --dir D [--config C]`, and `work ...` (work records and approvals, see [`crate::work`]).
+//! `status --dir D [--config C]`, `names` and `word` (see `owner.rs`), and `work ...` (work records and approvals, see [`crate::work`]).
 use crate::config::Config;
 use crate::opts::{self, Spec};
-use crate::{input, keys, node, GateError};
+use crate::{input, keys, node, owner, GateError};
+use entropa_ledger::{BodyV2, LedgerKind};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -16,7 +23,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// Run the command line; returns the exit code (0 ok, 1 refused or failed, 2 usage). Errors are short and never echo input.
 pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let usage = |err: &mut dyn Write| {
-        let _ = writeln!(err, "usage: entropa-gate --version   |   entropa-gate init|record|verify|status|explorer --dir DIR [--config FILE] [--out DIR] [--log-key FINGERPRINT]   (record reads one JSON request on stdin)");
+        let _ = writeln!(err, "usage: entropa-gate --version   |   entropa-gate init|record|verify|status|explorer --dir DIR [--config FILE] [--out DIR] [--log-key FINGERPRINT]   (record reads one JSON request on stdin)   |   entropa-gate names|word --dir DIR ...");
         2
     };
     if args.len() == 1 && args[0] == "--version" {
@@ -35,8 +42,17 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
     if matches!(args.first().map(String::as_str), Some("check" | "anchor")) {
         return crate::check::run(args, out, err);
     }
+    if matches!(args.first().map(String::as_str), Some("names" | "word")) {
+        return owner::run(args, now(), out, err);
+    }
+    let init_once = [&["--dir"][..], &owner::NAME_OPTIONS].concat();
     let spec = match args.first().map(String::as_str) {
-        Some("init" | "record") => Some(Spec {
+        Some("init") => Some(Spec {
+            once: &init_once,
+            many: &[],
+            flags: &owner::NO_NAME,
+        }),
+        Some("record") => Some(Spec {
             once: &["--dir"],
             many: &[],
             flags: &[],
@@ -59,9 +75,9 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         _ => None,
     };
     // an unknown option, an extra word or a repeated option is a usage error, never ignored
-    if !spec.is_some_and(|sp| opts::parse(&args[1..], &sp).is_some()) {
+    let Some(given) = spec.and_then(|sp| opts::parse(&args[1..], &sp)) else {
         return usage(err);
-    }
+    };
     let (Some(cmd), Some(dir)) = (args.first(), flag(args, "--dir")) else {
         return usage(err);
     };
@@ -71,14 +87,37 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
     if pin.as_deref().is_some_and(|p| !is_fingerprint(p)) {
         return usage(err);
     }
+    // what the decision ledger is before this command; none of these changes it
+    let version_1 = (!owner::is_switched(&dir.join("ledger"))).then_some(owner::VERSION_1);
     let mut code = 0;
     let result: Result<String, GateError> = match cmd.as_str() {
         "init" => {
+            // the names of a new ledger: all of them, or none
+            let named = (owner::NAME_OPTIONS.iter().any(|o| given.one(o).is_some()))
+                || owner::NO_NAME.iter().any(|o| given.flag(o));
+            let names = owner::names_of(&given, LedgerKind::Decisions);
+            if named && names.is_none() {
+                return usage(err);
+            }
+            // looked at before a key is made
+            if let Some(Err(e)) = names.as_ref().map(owner::names_have_form) {
+                let _ = writeln!(err, "{e}");
+                return 1;
+            }
             // what a stopped init left beside the key, one line for each name
             for l in entropa_nodecore::node_files::sweep_key_copies(&dir) {
                 let _ = writeln!(out, "{l}");
             }
-            keys::init(&dir).map(|()| "initialised".to_string())
+            keys::init(&dir).and_then(|()| match names {
+                None => Ok("initialised".to_string()),
+                Some(n) => owner::write(&dir, LedgerKind::Decisions, BodyV2::Names(n), now())
+                    .map(|_| "initialised\nnames set: record 0".to_string())
+                    .map_err(|e| {
+                        GateError::Io(format!(
+                            "initialised, but the names were not set ({e}); set them with `entropa-gate names`"
+                        ))
+                    }),
+            })
         }
         "record" => {
             let mut buf = Vec::new();
@@ -91,7 +130,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
             }
         }
         "verify" => pinned(&dir, pin.as_deref())
-            .and_then(|verdict| node::verify(&dir).map(|ok| format!("{ok}\n{verdict}"))),
+            .and_then(|verdict| node::verify_and_names(&dir).map(|ok| format!("{ok}\n{verdict}"))),
         "explorer" => pinned(&dir, pin.as_deref()).and_then(|verdict| {
             let (verified, lines) = explorer_cmd(args, &dir)?;
             if !verified {
@@ -108,17 +147,29 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
                 }
                 None => String::new(),
             };
-            let _ = writeln!(err, "counted only, not verified, run `entropa-gate verify`");
-            Ok(format!(
+            // one line, as ever
+            let version = version_1.map_or(String::new(), |v| format!("; {v}"));
+            let _ = writeln!(
+                err,
+                "counted only, not verified, run `entropa-gate verify`{version}"
+            );
+            let mut lines = format!(
                 "{org}records: {}\ncheckpoints: {}\nkey_id: {}\npubkey: {}",
                 s.records, s.checkpoints, s.key_id, s.pubkey
-            ))
+            );
+            for l in node::status_names(&dir)? {
+                lines.push_str(&format!("\n{l}"));
+            }
+            Ok(lines)
         }),
         _ => return usage(err),
     };
     match result {
         Ok(s) => {
             let _ = writeln!(out, "{s}");
+            if let (Some(v), "record" | "verify") = (version_1, cmd.as_str()) {
+                let _ = writeln!(err, "{v}");
+            }
             code
         }
         Err(e) => {
@@ -360,25 +411,20 @@ fn work_cmd(
             };
             let mut subjects = Vec::new();
             for s in o.all("--subject") {
-                let Some((name, h)) = s.split_once('=') else {
+                let Some((name, writer)) = s.split_once('=') else {
                     return usage(err);
                 };
-                match entropa_ledger::Handle::parse(h) {
-                    Some(h) => subjects.push((name, h)),
-                    None => {
-                        let _ = writeln!(err, "subject: unknown handle");
-                        return 1;
-                    }
+                if let Err(why) = work::writer_known(&dir, writer) {
+                    let _ = writeln!(err, "subject: {why}");
+                    return 1;
                 }
+                subjects.push((name, writer));
             }
             input::text(Path::new(&issuer), "the issuer key")
                 .map_err(GateError::Io)
                 .and_then(|k| {
-                    if o.flag("--replace") {
-                        work::configure_replace(&dir, k.trim(), &audience, &subjects)
-                    } else {
-                        work::configure(&dir, k.trim(), &audience, &subjects)
-                    }
+                    let replace = o.flag("--replace");
+                    work::configure_writers(&dir, k.trim(), &audience, &subjects, replace)
                 })
                 .map(|()| "configured".to_string())
         }
@@ -491,8 +537,8 @@ fn work_cmd(
             // the pin is checked before anything is verified; the verdict line on the key comes last
             work_pinned(&dir, pin.as_deref()).and_then(|verdict| {
                 match &checked {
-                    None => work::verify_work(&dir),
-                    Some((s, r)) => work::verify_extends(&dir, *s, r),
+                    None => work::verify_and_names(&dir, None),
+                    Some((s, r)) => work::verify_and_names(&dir, Some((*s, r))),
                 }
                 .map(|ok| format!("{ok}\n{verdict}"))
             })

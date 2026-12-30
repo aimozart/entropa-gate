@@ -172,7 +172,8 @@ impl WordList {
             WordList::Actor => "actor",
         }
     }
-    fn parse(s: &str) -> Option<WordList> {
+    /// The list of that wire string.
+    pub fn parse(s: &str) -> Option<WordList> {
         use WordList::*;
         [Label, Reason, Provider, Actor]
             .into_iter()
@@ -238,6 +239,17 @@ pub struct OwnerNames {
     pub tenant_text: Option<String>,
     /// The owner's description of `handle`.
     pub handle_text: Option<String>,
+}
+
+impl OwnerNames {
+    /// What a record made under these names repeats of them.
+    pub fn whose(&self) -> Whose {
+        Whose {
+            tenant: self.tenant.clone(),
+            handle: self.handle.clone(),
+            synthetic: self.synthetic,
+        }
+    }
 }
 
 /// One definition of an own word.
@@ -658,10 +670,15 @@ fn says_version_2(payload: &str) -> bool {
             .is_ok_and(|v: Value| v.get("v").and_then(Value::as_u64) == Some(2))
 }
 
-/// Whether the payload of a stored record says of itself that it is of version 2 (it may still be refused as one).
+/// Whether the payload of a stored record says of itself that it is a ledger event of version 2 (it may still be refused as one).
+/// Its type is looked at too: an approval event has a version 2 of its own, and its ledger is not one of these.
 pub fn is_version_2(record: &[u8]) -> bool {
-    entropa_core::transparency_log::decode_record(record)
-        .is_ok_and(|(payload, _)| says_version_2(&payload))
+    entropa_core::transparency_log::decode_record(record).is_ok_and(|(payload, _)| {
+        entropa_witness::strict_json::from_str(&payload).is_ok_and(|v: Value| {
+            v.get("v").and_then(Value::as_u64) == Some(2)
+                && v.get("type").and_then(Value::as_str) == Some(EVENT_TYPE_V2)
+        })
+    })
 }
 
 /// Why a version 2 event is refused that is signed with one key and names another.
@@ -783,8 +800,7 @@ impl OwnerRules {
             return Err("an owner's word for a list this ledger does not have");
         }
         let key = (w.list, w.word.clone());
-        let here = self.words.keys().filter(|(l, _)| *l == w.list).count();
-        if !self.words.contains_key(&key) && here >= MAX_OWN_WORDS {
+        if !self.words.contains_key(&key) && self.own_words(w.list) >= MAX_OWN_WORDS {
             return Err("too many owner's words in one list");
         }
         let all = self.words.entry(key).or_default();
@@ -852,6 +868,20 @@ impl OwnerRules {
             }
         }
         out
+    }
+    /// How many own words the list holds.
+    pub fn own_words(&self, list: WordList) -> usize {
+        self.words.keys().filter(|(l, _)| *l == list).count()
+    }
+    /// How many times this word was defined.
+    pub fn definitions(&self, list: WordList, word: &str) -> usize {
+        self.words
+            .get(&(list, word.to_string()))
+            .map_or(0, Vec::len)
+    }
+    /// How many times the names were set.
+    pub fn names_set(&self) -> usize {
+        self.names.len()
     }
     /// The number of events taken so far.
     pub fn seen(&self) -> usize {

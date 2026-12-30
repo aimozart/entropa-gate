@@ -7,7 +7,7 @@ use entropa_core::Probe;
 use entropa_ledger::header::RECORDS_2_HEADER;
 use entropa_ledger::{FileStore, Handle, Kind, HOLDS_VERSION_2};
 use entropa_nodecore::{
-    append, append_record_v2, append_v2, append_v2_to, decision_fields, verify_ledger, NodeError,
+    append, append_v2, append_v2_to, decision_fields, verify_ledger, NodeError,
 };
 use std::path::{Path, PathBuf};
 
@@ -169,17 +169,17 @@ fn v3_nothing_appends_version_1_after_version_2() {
     let d = dir("v3-disk");
     v2::put(&d.join("l"), &k, &mixed(&k));
     all_ways(&d, "on disk");
-    // written by this process a moment ago, through the writer it keeps open
+    // written a moment ago, beside the writer this process keeps open
     let d = dir("v3-warm");
     append_v2(&d, "l", &k, &fields).unwrap();
     let names = v2::record(&k, &v2::names(&k, "decisions", A, false));
     let next = v2::record(&k, &v2::decision(&k, 1, A, false, "chat"));
-    append_record_v2(&d, "l", &k, &names, v2::TS).unwrap();
+    v2::add(&d.join("l"), &k, &names);
     assert!(
         refused(append_v2(&d, "l", &k, &fields).unwrap_err()),
         "warm"
     );
-    append_record_v2(&d, "l", &k, &next, v2::TS).unwrap();
+    v2::add(&d.join("l"), &k, &next);
     all_ways(&d, "after its own append");
     let line = verify_ledger(&d, "l", decisions, &k.pubkey_hex()).unwrap();
     assert_eq!(line, "OK records=3 checkpoints=3");

@@ -26,6 +26,7 @@ Use:  entropa-gate init --dir ~/entropa-node     creates your signing key (plati
          "input_tokens":120,"output_tokens":40,"cost_micro_usd":90}
       verify also prints 'Unpinned (no key given)': no key you noted was compared; to compare, add --log-key with the key_id you noted.
       The ledger keeps one hash of input, output and run_id, not the texts. label, reason and provider take only words of fixed lists.
+      Your own names and words: entropa-gate names ... and entropa-gate word ... show first, write only with their last option, and cannot be undone.
       Note the key_id that status prints somewhere the node cannot write.
 Upgrade: unpack the newer package, then: sh ./upgrade.sh --minisign-pubkey RW...   (same options and checks as install.sh; an
          older package is refused unless you add --allow-downgrade)

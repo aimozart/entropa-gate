@@ -101,8 +101,9 @@ entropa-gate status --dir demo-ledger | grep -E '^(records|checkpoints):'
 ```text
 OK records=4 checkpoints=4
 Unpinned (no key given)
+this ledger takes version 1 records: tenant, handle and synthetic are fixed text in them and say nothing about you; `entropa-gate names` changes it to version 2
 ```
-The second line says which log key the verdict rests on. Without `--log-key` it is `Unpinned (no key given)`: the ledger was checked against the key in the node directory, whatever that key is. With `--log-key FINGERPRINT` (16 hex digits, obtained from a second place) it is `Verified against log key FINGERPRINT`, and a ledger signed by another key is refused.
+The second line says which log key the verdict rests on. Without `--log-key` it is `Unpinned (no key given)`: the ledger was checked against the key in the node directory, whatever that key is. With `--log-key FINGERPRINT` (16 hex digits, obtained from a second place) it is `Verified against log key FINGERPRINT`, and a ledger signed by another key is refused. The third line stands there as long as nobody has named the ledger: README.md, "Your own names and words", says how. It cannot be undone, so try it on a test ledger first.
 <!-- run:status.txt -->
 ```text
 records: 4
@@ -111,7 +112,7 @@ checkpoints: 4
 Each record has the decision (`allow`, `deny` or `hold`), a reason code (`guard_passed`, `guard_refused`, `check_failed`), the provider and model names you gave, token counts (words, counted by the wrapper), and the hash of the prompt. The test behind this page checks that the ledger files contain neither the prompt nor the answer text.
 
 ## Limits, in plain words
-- **The check is a heuristic with known misses.** In every one of the six held-out tests run so far, the secret detector missed some secret shapes; the latest round also missed some personal identifiers and destinations, and it blocked some clean text. All numbers, failures included, are on https://results.entropa.space. Treat it as a first filter in front of a model, never as a complete secret filter.
+- **The check is a heuristic with known misses.** Thirteen held-out rounds of the egress guard have been run, each with its result on https://results.entropa.space, failures included: the secret detector has missed secret shapes, and there are rounds that also missed personal identifiers and destinations or blocked clean text. Treat it as a first filter in front of a model, never as a complete secret filter.
 - It checks text only (one prompt, one answer). No streaming, no files, no tool calls in this wrapper.
 - The built-in policy is a demonstration: one destination name, four tiers. Text it would redact is blocked instead.
 - The stand-in is not a model and proves nothing about any real model.

@@ -99,10 +99,25 @@ the writers, copy the directory, and put each ledger back into its own folder. I
 Only the last record is looked at here. The approvals ledger has its own check and is not part of this one.
 
 ### A ledger with version 2 records
-`this ledger holds version 2 records, or was being changed to them`: this program reads such a ledger but writes version 1 records only, and
-one of those after a version 2 record would make every later verify fail. Nothing was written, and nothing is damaged. The ledger says it in
-its last record, in `ledger.id` (`{"format":4,"records":2}`), or by a folder where the lock file `.lock` was. Record with the program that wrote the
-version 2 records. Do not remove `ledger.id` or `.lock` to get past this: the last record still says it.
+`this ledger holds version 2 records, or was being changed to them`: this program, `entropa-platinum` for one, reads such a ledger but writes version 1
+records only, and one of those after a version 2 record would make every later verify fail. Nothing was written, and nothing is damaged. The ledger
+says it in its last record, in `ledger.id` (`{"format":4,"records":2}`), or by a folder where the lock file `.lock` was. Record with `entropa-gate`.
+Do not remove `ledger.id` or `.lock` to get past this: the last record still says it. A program built before 28 December 2026 says only
+`the ledger does not open`.
+
+`the header of this ledger says version 2, but it holds no version 2 record`: either `entropa-gate names` was stopped half way, or records were cut off the end of the
+ledger. First compare the number of records with your newest anchor, or with a witness. If none is missing, give the same `names` command again; it
+finishes the change. If records are missing, do as in **As below**.
+
+`N event(s) wait in the outbox`, from `entropa-gate names --ledger work`: they were made for version 1 records and go in first. Run
+`entropa-gate work replay --dir NODE_DIR`. If it refuses the same event every time, nothing else can record it either, and it keeps every later
+event and the change waiting. The replay says why; put that right if it can be. If not, move the file with the lowest number out of
+`NODE_DIR/outbox` into `NODE_DIR/outbox/stuck` (`mkdir -m 700` it if it is not there), and replay again. Nothing is lost, but that event is
+not in the ledger: `work status` goes on naming it, and what it says has to be recorded again. After the change, `names` and `word` no longer
+wait for the outbox, and an event that waited gets the names in force when it is recorded.
+
+`its header (ledger.id) ... is gone or says something else`: somebody took the header away, or a copy left it out. Look for the reason first. The header of every
+such ledger is the same one text, `{"format":4,"records":2}`, without a line end; put that file back and record again. Reading needs no header.
 
 Copy such a ledger folder whole (`cp -a`, or `scripts/node-backup.sh`): `cp ledger/*` leaves out `.lock`, which keeps programs built before
 28 December 2026 out. If one of them has written to such a copy, verify says `a version 1 record after a version 2 record`. Do not take lines out by

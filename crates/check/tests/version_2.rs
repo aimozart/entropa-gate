@@ -30,7 +30,7 @@ fn an_evidence_ledger_with_version_2_records_anchors_nothing() {
     record(&d, &prereg).unwrap();
     assert!(check(&d, &prereg), "control");
     let names = v2::record(&k, &v2::names(&k, "decisions", None, false));
-    entropa_nodecore::append_record_v2(&d, "evidence-ledger", &k, &names, v2::TS).unwrap();
+    v2::add(&d.join("evidence-ledger"), &k, &names);
     assert!(!check(&d, &prereg));
     assert!(record(&d, &make("S2", &h, &key, &[]).unwrap()).is_err());
 }
