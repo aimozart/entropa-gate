@@ -111,6 +111,8 @@ jobs:
           "${n:+$n/bin/}node" -e 'if (typeof WebSocket !== "function") { console.error("node " + process.version + " has no built-in WebSocket: the headless Chrome check needs node 22 or later"); process.exit(1); }'
       - name: the runner's node and Chrome
         run: node --version && google-chrome --version
+      - name: the check of our web sites against their signed releases (its tests; nothing is fetched)
+        run: node --test tools/site-check/check-site.test.mjs
       - name: build the browser verifier and run the corpus (native, node, headless Chrome)
         shell: bash # -eo pipefail: a failing build or a differing verdict fails the step through the tee
         run: scripts/bv1-build.sh "$RUNNER_TEMP/bv1" 2>&1 | tee "$RUNNER_TEMP/bv1.log"
