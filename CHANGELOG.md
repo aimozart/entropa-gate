@@ -11,6 +11,8 @@
 - `encode_record` and `decode_record` return `Result<_, RecordError>`; `decode_record_or_marker` is a display-only helper; new `MAX_FIELD_BYTES` (1 MiB per field) and `RECORD_FORMAT_VERSION`.
 - v1 (NUL-separated) bytes are rejected; nothing live depended on them.
 - **Removed (breaking, found by cargo-semver-checks against 0.1.3):** the retired blockchain-era API: modules `chain`, `block`, `beacon` and their items (`Chain`, `ChainError`, `Block`, `Transaction`, `BIG_BANG`, `block_digest`, `rollback_detected`, `beacon::sample`, `beacon::sample_live`). entropa-core is now the transparency-log library only. See docs/evidence/s0e-semver-checks-forced.txt.
+  Compared by reading with 0.1.5, the last 0.1 version, as well: also gone, with its module, is `Chain::recover_longest_valid_prefix_from`, which 0.1.4 added. `Probe::from_signing_key_hex` and `Probe::signing_key_hex`, also added in 0.1.4, are still here.
+- **For users of 0.1.x:** the module `pqc` keeps every public function; `Probe::spawn` now needs the feature `signing`, which is on by default. All other modules (`transparency_log`, `merkle`, `anchor`, `signer`, `key_read`, `keyfile_acl`, `env_text`) are new: no 0.1 version had them.
 - `verify_receipt` now binds `receipt.index` and `checkpoint.size` to the inclusion proof (RFC 6962/9162 rules) via the new `merkle::verify_inclusion_at`; a receipt claiming a position its proof was not built for no longer verifies (ADR 0016). `verify_inclusion` is unchanged and does not bind position.
 - Dependencies: removed unused `reqwest` and `sha3`; `serde_json` is dev-only. entropa-kms is publishable (`aws` feature optional).
 - Checkpoint digest uses a fixed-width u64 size (identical bytes on 64-bit).

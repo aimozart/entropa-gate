@@ -37,7 +37,7 @@ for g in check-site-links windows-names gitattributes-lf cfg-unix no-urandom-key
          keys-unix-tests no-faults-in-release no-faults-in-release-cases store-file-writes store-file-writes-cases \
          container-limits container-caps mutants-speed mutants-output-dir fuzz-locks-agree build-admin-ui-retry \
          gitignore-baseline governance-checks public-gitignore vendor-optional ci-case-caps ci-quality ci-triggers \
-         ci-deps-opt ci-knobs ci-split ci-disk detector-pinned-only ci-check-split verify-only-build; do
+         ci-deps-opt ci-knobs ci-split ci-disk detector-pinned-only ci-check-split verify-only-build release-needs-reviewer; do
   grep -qE "scripts/(tests/)?$g\.sh" <<< "$live" && ok "check.sh runs the guard $g" || bad "check.sh does not run the guard $g"
 done
 grep -q 'scripts/preflight-if-vendored.sh' <<< "$live" && ok "check.sh runs the vendored preflight" || bad "check.sh does not run the vendored preflight"
