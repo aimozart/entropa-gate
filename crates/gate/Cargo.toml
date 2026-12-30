@@ -24,6 +24,9 @@ hex = { workspace = true }
 serde_json = { workspace = true }
 toml = "1"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [[example]]
 name = "issue_test_licence"
 required-features = ["issue"]

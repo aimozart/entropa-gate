@@ -36,6 +36,8 @@ proptest = "1"
 # library lints (docs, unwrap/expect/panic) are tracked in docs/AUDIT-STANDARDS.md.
 [lints.rust]
 unsafe_code = "forbid"
+# set by `cargo fuzz`: the hooks the fuzz targets call exist in that build only
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [lints.clippy]
 dbg_macro = "deny"

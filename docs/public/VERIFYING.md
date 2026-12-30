@@ -5,7 +5,7 @@ Three steps. They need no network and no account. The commands below were run on
 ## What you need
 
 - The ledger copy (`ledger.tar` from the explorer bundle) and the public key of its signer (printed on the explorer page and in its data file). [evidence: docs/evidence/ls2/]
-- The verify program, `entropa-mockview`, a single executable of about 2.4 MB for 64-bit Linux with glibc 2.34 or newer. [evidence: stage record, not published]
+- The verify program, `entropa-mockview`, a single executable of about 3 MB for 64-bit Linux with glibc 2.34 or newer. [evidence: stage record, not published] Until a signed release exists, build it from source: in a clone of the repository run `cargo fetch --locked` once, then `cargo build --release --locked --offline -p entropa-mockview`; the program is then `target/release/entropa-mockview`.
 
 ## The steps
 

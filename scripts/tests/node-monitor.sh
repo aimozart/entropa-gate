@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # scripts/node-monitor.sh on throwaway nodes: every fault it is there for is made on a copy, and must be named with the right
-# exit code; it must never write to the node, and never say ok about something it could not look at. Needs a built entropa-gate
-# (MON_GATE, default target/release/entropa-gate). This script removes nothing.
+# exit code; it must never write to the node, and never say ok about something it could not look at. Builds entropa-gate, or
+# takes the one MON_GATE names. This script removes nothing.
 set -u
 cd "$(dirname "$0")/../.."
-GATE="${MON_GATE:-${CARGO_TARGET_DIR:-target}/release/entropa-gate}"; case "$GATE" in /*) ;; *) GATE="$PWD/$GATE" ;; esac
+. scripts/tests/lib-gate.sh; gate_under_test "${MON_GATE:-}"
 W=$(mktemp -d "${TMPDIR:-/tmp}/node-monitor.XXXXXX")
 M="$PWD/scripts/node-monitor.sh"
 fail=0; ok() { echo "ok   $*"; }; bad() { echo "FAIL $*"; fail=1; }
-[ -x "$GATE" ] || { bad "build first: cargo build --release -p entropa-gate"; exit 1; }
 rec() { printf '{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"%s","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}' "$2" | "$GATE" record --dir "$1" >/dev/null 2>&1; }
 mon() { GATE="$GATE" sh "$M" "$@" 2>&1; }
 tree() { (cd "$1" && find . -exec stat -c '%n %a %s %Y %i' {} + | LC_ALL=C sort; find . -type f -exec sha256sum {} + | LC_ALL=C sort); }
@@ -136,6 +135,10 @@ d=$(node q-unfinished); mkdir -m 700 "$d/outbox"; echo '{}' > "$d/outbox/.writin
 want "67 an entry still being written is no news" 0 '^ok +queue ' "$d" --anchor "$W/a.anchor" $ANY
 touch -d '2 hours ago' "$d/outbox/.writing-1-0-1"
 want "68 an entry a stopped command left unfinished is a warning" 1 '^warn +queue .*unfinished=1' "$d" --anchor "$W/a.anchor" $ANY
+for k in decisions evidence council; do
+  d=$(node "own-$k"); mv "$d/platinum.key" "$d/$k.key"
+  want "69 a node with $k.key and no platinum.key is an alarm that says whose it is" 2 '^alarm +integrity .*entropa-platinum.*does not read' "$d" --anchor "$W/a.anchor" $ANY
+done
 # a program that hangs, and one that is missing
 printf '#!/bin/sh\nsleep 60\n' > "$W/hangs"; chmod 755 "$W/hangs"
 o=$(GATE="$W/hangs" sh "$M" "$N" --anchor "$W/a.anchor" --time-limit 1 --disk-warn 100 --disk-alarm 100 2>&1); r=$?

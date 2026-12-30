@@ -10,6 +10,8 @@
 # an earlier time, noted on another machine. --no-decisions says that this node never records a decision, so 0 of them is ok. It needs to run as the user of the node, because the check reads the node's key file.
 # VERIFIED here are the decision ledger (ledger) and the work ledger (work) only. evidence-ledger, council-ledger and approvals are NOT:
 # of these it sees files that were set aside, and in the first two whether what a witness signed fits the checkpoints as they stand there.
+# For nodes of entropa-gate, and of entropa-platinum with the one shared key (platinum.key). One with a key for each ledger
+# (decisions.key and others) it cannot check: entropa-gate does not read those keys, and the integrity line is an alarm that says so.
 # GATE names the entropa-gate program (default: entropa-gate on PATH).
 set -u
 GATE=${GATE:-entropa-gate}

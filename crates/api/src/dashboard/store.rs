@@ -817,3 +817,13 @@ mod strict_counter_tests {
         }
     }
 }
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_reply(v: &serde_json::Value) {
+    let _ = parse_login_code_fields(v);
+    if let Some(f) = v.get("fields") {
+        let _ = parse_fail_times(f);
+    }
+}

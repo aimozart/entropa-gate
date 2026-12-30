@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # The steps of docs/RUNBOOK-FAILURES.md marked "drill", carried out on throwaway nodes, and a check that the runbook has a place for
-# every verdict the program can give and every line the monitor can print. Needs a built entropa-gate (DRILL_GATE, default
-# target/release/entropa-gate). This script removes nothing.
+# every verdict the program can give and every line the monitor can print. Builds entropa-gate, or takes the one DRILL_GATE
+# names. This script removes nothing.
 set -u
 cd "$(dirname "$0")/../.."
-GATE="${DRILL_GATE:-${CARGO_TARGET_DIR:-target}/release/entropa-gate}"; case "$GATE" in /*) ;; *) GATE="$PWD/$GATE" ;; esac
+. scripts/tests/lib-gate.sh; gate_under_test "${DRILL_GATE:-}"
 export GATE
 W=$(mktemp -d "${TMPDIR:-/tmp}/failure-drills.XXXXXX"); R=docs/RUNBOOK-FAILURES.md
 fail=0; ok() { echo "ok   $*"; }; bad() { echo "FAIL $*"; fail=1; }
-[ -x "$GATE" ] || { bad "build first: cargo build --release -p entropa-gate"; exit 1; }
 rec() { printf '{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"%s","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}' "$2" | "$GATE" record --dir "$1" >/dev/null 2>&1; }
 says() { # $1 what, $2 node, $3 wanted verdict (its first word), rest: more arguments
   local what=$1 d=$2 v=$3 o; shift 3; o=$("$GATE" check --dir "$d" "$@" 2>/dev/null | sed -n 's/^verdict: \([a-z_]*\).*/\1/p')

@@ -41,6 +41,10 @@ d=$(copy extra-rename); edit "$d/crates/gate/src/work.rs" 'fn plain_dir(p: &Path
     let _ = std::fs::rename(p, p);'; commit "$d"
 if run "$d"; then bad "a rename added to a function with no listed rename is accepted"; else ok "a rename added to an existing function is refused"; fi
 
+d=$(copy rename-with); edit "$d/crates/gate/src/work.rs" 'fn plain_dir(p: &Path) -> bool {' 'fn plain_dir(p: &Path) -> bool {
+    let _ = rustix::fs::renameat_with(CWD, p, CWD, p, RenameFlags::empty());'; commit "$d"
+if run "$d"; then bad "a rename with flags in a function not listed for it is accepted"; else ok "a rename with flags in a function not listed for it is refused"; fi
+
 d=$(copy removed); edit "$d/crates/gate/src/plant.rs" 'std::fs::rename(' 'std::fs::copy('; commit "$d"
 if run "$d"; then bad "a listed call taken out (or changed in kind) is accepted"; else ok "a listed call taken out or changed in kind is refused"; fi
 

@@ -17,7 +17,7 @@ fn xml_char(c: char) -> bool {
 }
 
 /// What the second reader objects to, if anything.
-fn objection(doc: &str) -> Option<String> {
+pub(super) fn objection(doc: &str) -> Option<String> {
     let doc = doc.strip_prefix('\u{feff}').unwrap_or(doc);
     if !doc.chars().all(xml_char) {
         return Some("a character XML does not allow".into());
@@ -25,6 +25,8 @@ fn objection(doc: &str) -> Option<String> {
     let mut open: Vec<String> = Vec::new();
     let mut pending: Option<String> = None;
     let mut roots = 0;
+    // the attributes of the element being read; the tokenizer lets one be given twice
+    let mut given: Vec<(String, String)> = Vec::new();
     for token in Tokenizer::from(doc) {
         let token = match token {
             Ok(t) => t,
@@ -43,6 +45,7 @@ fn objection(doc: &str) -> Option<String> {
                     }
                 }
                 pending = Some(local.as_str().to_string());
+                given.clear();
             }
             Token::Attribute {
                 prefix,
@@ -51,6 +54,11 @@ fn objection(doc: &str) -> Option<String> {
                 ..
             } => {
                 let (p, n, v) = (prefix.as_str(), local.as_str(), value.as_str());
+                let name = (p.to_string(), n.to_string());
+                if given.contains(&name) || (n == "href" && given.iter().any(|g| g.1 == "href")) {
+                    return Some(format!("attribute twice: {p}:{n}"));
+                }
+                given.push(name);
                 let ok = match (p, n) {
                     ("", "xmlns") => v == "http://www.w3.org/2000/svg",
                     ("xmlns", "xlink") => v == "http://www.w3.org/1999/xlink",
@@ -251,4 +259,17 @@ fn a_second_xml_reader_agrees_with_everything_the_allow_list_accepts() {
         "only {accepted} generated files were accepted"
     );
     assert!(disputed.is_empty(), "{disputed:#?}");
+}
+
+/// The seeds of the fuzz target `svg_logo` are accepted, so a seed that goes stale fails here.
+#[test]
+fn every_seed_of_the_fuzz_target_is_accepted() {
+    let seeds = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/seeds/svg_logo");
+    let mut n = 0;
+    for e in std::fs::read_dir(seeds).unwrap() {
+        let p = e.unwrap().path();
+        assert_eq!(super::check(&std::fs::read(&p).unwrap()), Ok(()), "{p:?}");
+        n += 1;
+    }
+    assert!(n >= 3, "only {n} seeds");
 }

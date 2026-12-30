@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Operator drills on throwaway nodes under DRILL_WORK, with keys made at run time: backup and restore, clock jumps, key
-# rotation. Needs a built entropa-gate (DRILL_GATE, default target/release/entropa-gate).
+# rotation. Builds entropa-gate, or takes the one DRILL_GATE names.
 # DRILL_BACKUP is for testing this drill only (to run it against another copy of the backup script); no shipped path uses it.
 set -u
 cd "$(dirname "$0")/../.."
-GATE="${DRILL_GATE:-${CARGO_TARGET_DIR:-target}/release/entropa-gate}"
+. scripts/tests/lib-gate.sh; gate_under_test "${DRILL_GATE:-}"
 W="${DRILL_WORK:-$(mktemp -d)}"
 B="${DRILL_BACKUP:-scripts/node-backup.sh}"
 fail=0
 ok()  { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
-[ -x "$GATE" ] || { bad "build first: cargo build --release -p entropa-gate"; exit 1; }
 export TMPDIR="$W/tmp"; mkdir -p "$TMPDIR"
 rec() { # $1 node, $2 time, $3 run id
   printf '{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"%s","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1,"ts":%s}' "$3" "$2" | "$GATE" record --dir "$1" >/dev/null 2>&1; }

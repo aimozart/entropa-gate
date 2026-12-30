@@ -519,3 +519,11 @@ mod header_injection_tests {
         );
     }
 }
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_reply(v: &serde_json::Value) {
+    let _ = parse_message_list(v);
+    let _ = parse_message_summary(v);
+}

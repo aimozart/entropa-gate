@@ -19,3 +19,9 @@ name = "try_request"
 path = "fuzz_targets/try_request.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "sealed_exec"
+path = "fuzz_targets/sealed_exec.rs"
+test = false
+doc = false

@@ -1,7 +1,7 @@
 # The tests of the static Linux package: a reproducible double build, install in every mode, and the installer's mutation
 # check; and the operator drills. Weekly or by hand only, never on a pull request or a push, and not a required check. It needs more from the runner
 # than the other jobs (a user systemd scope, minisign, a container engine and 25 GB free). The job package-static
-# first passed on a runner on 2026-12-29; node-drills is UNPROVEN until its first run on a runner has passed.
+# and node-drills both first passed on a runner on 2026-12-29.
 # Not here: scripts/tests/doc-install1.sh. It checks an install guide that is not part of this repository.
 name: package-static
 on:
@@ -43,6 +43,13 @@ jobs:
       # builds the package twice, installs it in both verification modes, all in throwaway directories
       - name: package install tests
         run: PKG1_OUT="$HOME/pkg1-out" scripts/tests/pkg1-install.sh
+      # the sha256 of the two programs, to compare with a build of the same commit on another machine. A static program holds the C
+      # library of the machine that links it, so the versions of the linker's packages belong to the answer. The package itself is
+      # signed with a key made in this run and is never the same twice.
+      - name: what was built, and with what
+        run: |
+          cat "$HOME/pkg1-out/report.txt"
+          dpkg-query -W libc6-dev gcc-13 libgcc-13-dev binutils
       # each named loosening of the installer must make the install test fail; the script itself exits 0 either way
       - name: the installer mutation check
         shell: bash

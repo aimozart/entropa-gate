@@ -62,7 +62,7 @@ fn decode_push_body(body: &[u8]) -> Result<(String, Vec<u8>), &'static str> {
 }
 
 /// The partner, the record and the submission id (`q:` and the Pub/Sub message id, when the envelope has one).
-fn decode_push_body_with_id(
+pub(super) fn decode_push_body_with_id(
     body: &[u8],
 ) -> Result<(String, Vec<u8>, Option<String>), &'static str> {
     let envelope: PushEnvelope = serde_json::from_slice(body).map_err(|_| "envelope")?;

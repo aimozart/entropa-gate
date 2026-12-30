@@ -34,7 +34,9 @@ crates/gate/src/check.rs write_new create_new 1                    # pending: th
 crates/gate/src/check.rs write_new_whole hard_link 1              # pending: the anchor's name is linked to the synced file, not synced
 crates/gate/src/work.rs queue dir_builder 1                        # pending: outbox/ and done/ parents are not synced
 crates/gate/src/work.rs replay_outbox dir_builder 1                # pending: stuck/'s parent is not synced
-crates/gate/src/work.rs replay_outbox rename 2                     # pending: moves to stuck/ and done/ are not synced
+crates/gate/src/work.rs rename_to_free rename_with 1           # pending: the one step out of the queue, not synced either
+crates/gate/src/work.rs move_into hard_link 1                      # pending: moves to stuck/ and done/ are not synced
+crates/gate/src/work.rs move_into rename 1                         # pending: the same, for a directory
 # no ledger state
 crates/ledger/src/store.rs take_writer_lock create_new 1           # lock file: no data, made again when missing
 crates/tiers/src/append.rs lock create_new 2                       # lock files: no data, made again when missing
@@ -53,6 +55,7 @@ import re, sys
 KINDS = [
     ("create", r"\.create\(\s*true\s*\)"), ("create_new", r"\.create_new\(\s*true\s*\)"), ("truncate", r"\.truncate\(\s*true\s*\)"),
     ("fs_write", r"\bfs::write\s*\("), ("fs_copy", r"\bfs::copy\s*\("), ("rename", r"\bfs::rename\s*\("),
+    ("rename_with", r"\brename(at_with|_with|at2?|atx_np)\s*\("),
     ("hard_link", r"\bhard_link\s*\("), ("file_create", r"\bFile::create\s*\("), ("dir_builder", r"\bDirBuilder::new\s*\("),
     ("create_dir", r"\bcreate_dir(_all)?\s*\("), ("set_len", r"\.set_len\s*\("),
 ]

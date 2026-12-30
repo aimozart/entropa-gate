@@ -608,12 +608,7 @@ pub fn record_work(
     let mut ledger = WorkLedger::default();
     if ledger.replay_outbox(dir).is_err() {
         drop(ledger);
-        queue(dir, &pending).map_err(|e| match e {
-            WorkError::Io(why) => WorkError::Io(format!(
-                "the event was not recorded: older events may wait in the outbox, and it takes no more: {why} ('work status' says more)"
-            )),
-            e => e,
-        })?;
+        queue(dir, &pending).map_err(not_recorded)?;
         return Err(WorkError::Queued);
     }
     // the receipt is the one the append made under the writer lock, never a later re-read
@@ -627,10 +622,20 @@ pub fn record_work(
         }),
         Ok(None) => Err(WorkError::Refused("duplicate_event")),
         Err(WorkError::Queued) => {
-            queue(dir, &pending)?;
+            queue(dir, &pending).map_err(not_recorded)?;
             Err(WorkError::Queued)
         }
         Err(e) => Err(e),
+    }
+}
+
+/// What to say of an event that could be neither recorded nor put into the outbox.
+fn not_recorded(e: WorkError) -> WorkError {
+    match e {
+        WorkError::Io(why) => WorkError::Io(format!(
+            "the event was not recorded, nor put into the outbox, where older events may wait: {why} ('work status' says more)"
+        )),
+        e => e,
     }
 }
 
@@ -702,13 +707,15 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
             return Err(fail());
         }
     }
-    // the entry in `d` with the highest number
-    let highest = |d: &Path| -> Option<String> {
-        let names = std::fs::read_dir(d).ok()?.filter_map(Result::ok);
-        names
-            .filter_map(|e| e.file_name().into_string().ok())
+    // the entry in `d` with the highest number; an error where it cannot be told, or a used number could be given again
+    let highest = |d: &Path| -> std::io::Result<Option<String>> {
+        let names = std::fs::read_dir(d)?.map(|e| Ok(e?.file_name().into_string()));
+        let names = names.collect::<std::io::Result<Vec<_>>>()?;
+        Ok(names
+            .into_iter()
+            .flatten()
             .filter(|n| number(n).is_some())
-            .max_by(|a, b| number(a).cmp(&number(b)))
+            .max_by(|a, b| number(a).cmp(&number(b))))
     };
     // the entry is written whole under a name no replay lists, then linked under its final name: a replay never sees it
     // half written (an entry being written read as malformed would be set aside and the event lost)
@@ -737,7 +744,13 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
         return Err(fail());
     }
     // a number after every one there is, so that no event waits ahead of an older one; past the last number there is none
-    let last = [highest(&out), highest(&out.join("done"))]
+    let (Ok(waiting), Ok(done)) = (highest(&out), highest(&out.join("done"))) else {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(WorkError::Io(
+            "the entries of the outbox or of its done folder cannot be listed".into(),
+        ));
+    };
+    let last = [waiting, done]
         .into_iter()
         .flatten()
         .max_by(|a, b| number(a).cmp(&number(b)));
@@ -1013,6 +1026,27 @@ pub(crate) mod outbox_hook {
 
     thread_local! {
         static AFTER_CREATE: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
+        static TWO_NAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static TWO_STEPS_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Called where an entry on its way out of the queue has both its names.
+    pub(crate) fn two_names() {
+        TWO_NAMES.with(|c| c.set(c.get() + 1));
+    }
+
+    /// How often that was so in this thread since the last call.
+    pub(crate) fn take_two_names() -> u32 {
+        TWO_NAMES.with(|c| c.replace(0))
+    }
+
+    /// Act as on a file system that does not know a rename that replaces nothing.
+    pub(crate) fn set_two_steps_only(on: bool) {
+        TWO_STEPS_ONLY.with(|c| c.set(on));
+    }
+
+    pub(crate) fn two_steps_only() -> bool {
+        TWO_STEPS_ONLY.with(std::cell::Cell::get)
     }
 
     pub(crate) fn set(f: Option<Box<dyn FnMut()>>) {
@@ -1032,7 +1066,10 @@ fn pending_files(dir: &Path) -> Vec<PathBuf> {
         .map(|it| {
             it.filter_map(Result::ok)
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .filter(|p| {
+                    p.file_name()
+                        .is_some_and(|n| number(&n.to_string_lossy()).is_some())
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -1211,7 +1248,7 @@ pub fn outbox_status(dir: &Path) -> OutboxStatus {
 
 /// The outbox's waiting events and the entries set aside, or why they cannot be told: the outbox or `stuck/` cannot be opened or is
 /// not a plain directory, or the outbox holds something of its own that no replay looks into (a directory, or a file that is not
-/// named `<name>.json`). No outbox at all is an empty one.
+/// named by a number). No outbox at all is an empty one.
 pub fn look_into_outbox(dir: &Path) -> Result<OutboxStatus, WorkError> {
     if !dir.is_dir() {
         return Err(WorkError::Io("cannot read the node directory".into()));
@@ -1220,7 +1257,7 @@ pub fn look_into_outbox(dir: &Path) -> Result<OutboxStatus, WorkError> {
     for e in entries(&dir.join("outbox"))? {
         let name = e.file_name();
         let file = e.file_type().is_ok_and(|t| t.is_file());
-        if Path::new(&name).extension().is_some_and(|x| x == "json") {
+        if number(&name.to_string_lossy()).is_some() {
             pending += 1;
         } else if file && name.to_string_lossy().starts_with(".writing-") {
             unfinished += usize::from(is_old(&e));
@@ -1291,6 +1328,83 @@ pub fn outbox_pending(dir: &Path) -> usize {
     pending_files(dir).len()
 }
 
+/// Renames `p` to `to` in one step if nothing has that name; `None` where the system or the file system has no such step.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_to_free(p: &Path, to: &Path) -> Option<std::io::Result<()>> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::io::Errno;
+    #[cfg(test)]
+    if outbox_hook::two_steps_only() {
+        return None;
+    }
+    match renameat_with(CWD, p, CWD, to, RenameFlags::NOREPLACE) {
+        Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP].contains(&e) => None,
+        done => Some(done.map_err(Into::into)),
+    }
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn rename_to_free(_p: &Path, _to: &Path) -> Option<std::io::Result<()>> {
+    None
+}
+
+/// Moves the outbox entry `p` into `folder` under its own name, or, where that name is taken by something else, under that name with a
+/// number after it: nothing there is ever replaced. It has one name at every moment where the system knows a rename that replaces
+/// nothing; elsewhere a file has both names between two steps, and a move that was stopped there is finished by the next one.
+fn move_into(p: &Path, folder: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let what = std::fs::symlink_metadata(p)?;
+    let name = p.file_name().unwrap_or_default();
+    for n in 0..1000 {
+        let mut to = name.to_os_string();
+        if n > 0 {
+            to.push(format!(".{n}"));
+        }
+        let to = folder.join(to);
+        match rename_to_free(p, &to) {
+            None => {}
+            Some(Ok(())) => return Ok(()),
+            // stopped between the two steps below, by this program or an older one
+            Some(Err(e)) if e.kind() == ErrorKind::AlreadyExists && same_file(p, &to) => {
+                return std::fs::remove_file(p);
+            }
+            Some(Err(e)) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Some(Err(e)) => return Err(e),
+        }
+        if what.is_dir() {
+            // a directory cannot be linked; renaming one replaces no file and no directory that holds anything
+            match std::fs::symlink_metadata(&to) {
+                Err(e) if e.kind() == ErrorKind::NotFound => return std::fs::rename(p, to),
+                _ => continue,
+            }
+        }
+        match std::fs::hard_link(p, &to) {
+            Ok(()) => {}
+            // a move that was stopped between its two steps, or one that another writer is making
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && same_file(p, &to) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        #[cfg(test)]
+        outbox_hook::two_names();
+        return std::fs::remove_file(p);
+    }
+    Err(Error::from(ErrorKind::AlreadyExists))
+}
+
+/// Unix: whether both names are of one file.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| p.symlink_metadata().map(|m| (m.dev(), m.ino())).ok();
+    id(a).is_some() && id(a) == id(b)
+}
+
+/// Other platforms: not told, so a second name is made; no outbox is trusted there (see `owner_only_writable`).
+#[cfg(not(unix))]
+fn same_file(_a: &Path, _b: &Path) -> bool {
+    false
+}
+
 /// The number an outbox entry is named by, `<digits>.json`, in a form that sorts as numbers do, however many digits it has.
 fn number(name: &str) -> Option<(usize, &str)> {
     let digits = name.strip_suffix(".json")?;
@@ -1328,13 +1442,15 @@ impl WorkLedger {
         }
         let mut n = 0;
         let mut waiting: Vec<PathBuf> = entries(&out)?.iter().map(|e| e.path()).collect();
-        waiting.retain(|p| p.extension().is_some_and(|x| x == "json"));
-        // by number, then by name; a name without a number goes after all that have one
+        waiting.retain(|p| {
+            p.file_name()
+                .is_some_and(|n| number(&n.to_string_lossy()).is_some())
+        });
+        // by number, then by name
         waiting.sort_by(|a, b| {
             let name = |p: &'_ Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
             let (x, y) = (name(a).unwrap_or_default(), name(b).unwrap_or_default());
-            let (n, m) = (number(&x), number(&y));
-            (n.is_none(), n).cmp(&(m.is_none(), m)).then(x.cmp(&y))
+            number(&x).cmp(&number(&y)).then(x.cmp(&y))
         });
         for p in waiting {
             // an entry anyone but the node user could have written is not replayed (it stays where it is)
@@ -1370,9 +1486,7 @@ impl WorkLedger {
                     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
                     b.recursive(true)
                         .create(&aside)
-                        .and_then(|()| {
-                            std::fs::rename(&p, aside.join(p.file_name().unwrap_or_default()))
-                        })
+                        .and_then(|()| move_into(&p, &aside))
                         .map_err(|_| {
                             WorkError::Io("cannot set a malformed outbox entry aside".into())
                         })?;
@@ -1380,10 +1494,7 @@ impl WorkLedger {
                 }
             };
             let appended = append_pending(dir, self, &v, Holds::Covered)?.is_some();
-            let to = dir
-                .join("outbox/done")
-                .join(p.file_name().unwrap_or_default());
-            match std::fs::rename(&p, &to) {
+            match move_into(&p, &dir.join("outbox/done")) {
                 Ok(()) => {}
                 // another writer moved it after it was appended once (the check above is under the writer lock)
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -2195,6 +2306,55 @@ mod outbox_atomic_tests {
             vec![pending.to_string()],
             "the queued entry is not in the outbox whole"
         );
+    }
+}
+
+/// An entry leaves the queue in one step: at no moment has it two names, and nothing that is there is replaced.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[allow(clippy::unwrap_used)]
+mod outbox_move_tests {
+    use super::*;
+
+    /// Moves a file and a directory, each to a free name and then to a taken one, and gives how often an entry had two names.
+    fn moved() -> u32 {
+        let t = tempfile::tempdir().unwrap();
+        let to = t.path().join("done");
+        std::fs::create_dir(&to).unwrap();
+        outbox_hook::take_two_names();
+        for n in ["first", "second", "third"] {
+            let (file, folder) = (t.path().join("1.json"), t.path().join("2.json"));
+            std::fs::write(&file, n).unwrap();
+            // an empty directory is what a plain rename of a directory would replace
+            std::fs::create_dir(&folder).unwrap();
+            move_into(&file, &to).unwrap();
+            move_into(&folder, &to).unwrap();
+            assert!(!file.exists() && !folder.exists(), "{n}");
+        }
+        for (name, text) in [
+            ("1.json", "first"),
+            ("1.json.1", "second"),
+            ("1.json.2", "third"),
+        ] {
+            assert_eq!(std::fs::read_to_string(to.join(name)).unwrap(), text);
+        }
+        for name in ["2.json", "2.json.1", "2.json.2"] {
+            assert!(to.join(name).is_dir(), "{name}");
+        }
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 6);
+        outbox_hook::take_two_names()
+    }
+
+    #[test]
+    fn ob2_a_moved_entry_has_one_name_at_every_moment() {
+        assert_eq!(moved(), 0, "moments with two names");
+    }
+
+    #[test]
+    fn ob3_where_the_file_system_does_not_know_that_step_the_result_is_the_same() {
+        outbox_hook::set_two_steps_only(true);
+        assert!(outbox_hook::two_steps_only());
+        assert_eq!(moved(), 3, "files moved by a link and a remove");
+        outbox_hook::set_two_steps_only(false);
     }
 }
 

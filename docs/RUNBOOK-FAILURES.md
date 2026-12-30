@@ -3,6 +3,9 @@
 `scripts/node-monitor.sh` looks at one node directory and prints one line for each thing it looked at. This page says what to do for each
 line. The steps marked **drill** are run on throwaway nodes by `scripts/tests/failure-drills.sh`.
 
+It is for nodes of `entropa-gate`, and of `entropa-platinum` with the one shared key (`platinum.key`). A node of `entropa-platinum` with a key for each
+ledger (`decisions.key` and others) it cannot check yet: the line is `alarm integrity` and names such a node. Use `entropa-platinum verify` there.
+
 ## Set it up
 ```
 GATE=/path/to/entropa-gate sh scripts/node-monitor.sh NODE_DIR --anchor ANCHOR --max-behind 1000 --max-quiet 86400
@@ -63,7 +66,7 @@ with your notes of the event and move them out of the directory when it is close
 - `warn queue`: events wait. `entropa-gate work replay --dir NODE_DIR` records them. If they wait again, another program holds the ledger.
 - `alarm queue` with `stuck`: these events will not be recorded by trying again. `work status` names each with its reason.
 - `alarm queue` with `cannot be read`: run `entropa-gate work status --dir NODE_DIR`; it names what is wrong with `NODE_DIR/outbox` (another owner or mode,
-  a file or a link in its place, a folder in it, or a file not named `NAME.json`, that no replay looks into). Events may wait there: move nothing out before you have a copy.
+  a file or a link in its place, a folder in it, or a file not named by its number (`00000001.json`), that no replay looks into). Events may wait there: move nothing out before you have a copy.
   Until it opens again `work replay` ends with an error and `work record` refuses, so that no event goes ahead of an older one. Such a folder or file stops
   neither recording nor the events beside it; both commands name it.
 - `alarm queue` with `no number is left` in the answer of `work record`: an entry in the outbox or its `done` folder has the highest number there can be.
