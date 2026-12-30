@@ -720,7 +720,10 @@ fn r25_a_report_that_is_cut_short_still_says_not_a_report() {
     let (p, sha) = write(&d, &s);
     let out = d.join("report.json");
     let st = Command::new("sh")
-        .args(["-c", "ulimit -c 0; ulimit -f 1; exec \"$0\" \"$@\""])
+        .args([
+            "-c",
+            "export LLVM_PROFILE_FILE=/dev/null; ulimit -c 0; ulimit -f 1; exec \"$0\" \"$@\"",
+        ])
         .arg(env!("CARGO_BIN_EXE_eg1g-eval"))
         .args(["heldout-g", "--file", p.to_str().unwrap(), "--sha", &sha])
         .args(["--out", out.to_str().unwrap()])

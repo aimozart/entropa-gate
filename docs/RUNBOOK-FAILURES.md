@@ -72,6 +72,12 @@ The records after the covered number (`C`), one after the other, each a JSON eve
 tail -n +$((C + 1)) COPY/ledger/records.log | LC_ALL=C awk '{ s = ""; for (i = 1; i < length($0); i += 2) { n = 16 * index(h, substr($0, i, 1)) + index(h, substr($0, i + 1, 1)) - 17; if (n > 31 && n != 127) s = s sprintf("%c", n) } print s }' h=0123456789abcdef -
 ```
 
+### Fewer checkpoints than records in an OK line
+The program writes a checkpoint after each record, so in `OK records=N checkpoints=N` both numbers are the same. Fewer checkpoints mean that one of
+them covers several records. A program built before 17 December 2026 could leave that after writes that failed; a ledger that somebody changed can
+look like that too. `verify` cannot tell the two apart. Compare the ledger with an anchor, or with a size and root you noted before. If it does not
+fit them, or there is none and nobody knows of failed writes, take it as an alarm: **For every alarm**.
+
 ### A last checkpoint this node did not sign
 Before the program adds a record it looks whether the last checkpoint was signed with this node's key. If not, every append is refused and the
 ledger stays as it is (**drill**): the next checkpoint would put this node's signature under records that somebody else may have changed. The

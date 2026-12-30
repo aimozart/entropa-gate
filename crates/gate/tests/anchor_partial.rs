@@ -57,7 +57,7 @@ fn runs_again(dir: &Path, out: &Path) {
 fn ap1_an_export_killed_while_writing_can_be_run_again() {
     let d = ledger("ap1");
     let out = d.join("anchor.json");
-    let cut = export("ulimit -f 1;", &d, &out);
+    let cut = export("export LLVM_PROFILE_FILE=/dev/null; ulimit -f 1;", &d, &out);
     assert!(!cut.status.success(), "control: the write was cut");
     runs_again(&d, &out);
 }
@@ -68,7 +68,11 @@ fn ap1_an_export_killed_while_writing_can_be_run_again() {
 fn ap2_an_export_that_fails_to_write_leaves_no_file_behind() {
     let d = ledger("ap2");
     let out = d.join("anchor.json");
-    let cut = export(r#"trap "" XFSZ; ulimit -f 1;"#, &d, &out);
+    let cut = export(
+        r#"export LLVM_PROFILE_FILE=/dev/null; trap "" XFSZ; ulimit -f 1;"#,
+        &d,
+        &out,
+    );
     assert_eq!(cut.status.code(), Some(1), "control: the write failed");
     runs_again(&d, &out);
 }

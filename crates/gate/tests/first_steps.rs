@@ -174,7 +174,7 @@ fn fs7_an_init_that_fails_leaves_no_key() {
     let o = Command::new("sh")
         .args([
             "-c",
-            "trap '' XFSZ; ulimit -f 0; exec \"$0\" init --dir \"$1\"",
+            "export LLVM_PROFILE_FILE=/dev/null; trap '' XFSZ; ulimit -f 0; exec \"$0\" init --dir \"$1\"",
         ])
         .args([env!("CARGO_BIN_EXE_entropa-gate"), s(&d)])
         .output()
@@ -240,7 +240,10 @@ fn fs8_what_cannot_be_looked_at_is_a_node_and_an_empty_folder_is_none() {
 fn fs9_an_init_that_is_stopped_at_the_key_does_not_block_the_next_one() {
     let d = dir("stopped");
     let o = Command::new("sh")
-        .args(["-c", "ulimit -f 0; exec \"$0\" init --dir \"$1\""])
+        .args([
+            "-c",
+            "export LLVM_PROFILE_FILE=/dev/null; ulimit -f 0; exec \"$0\" init --dir \"$1\"",
+        ])
         .args([env!("CARGO_BIN_EXE_entropa-gate"), s(&d)])
         .output()
         .unwrap();

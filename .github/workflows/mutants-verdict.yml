@@ -1,0 +1,76 @@
+# Mutation testing of the files that decide whether a ledger is called OK (scripts/mutants-verdict.sh): once a week and by hand. A
+# workflow of its own, so that starting it by hand starts no other job. Each change runs the tests of three crates, so the changes
+# are shared out over machines; `total` fails unless every listed change is in exactly one report, none was missed or timed out, each
+# part caught some, and the changes that do not build are those named in scripts/mutants-verdict-unviable.txt.
+name: mutants-verdict
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 7 * * 0" # Sundays
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+env:
+  # the case counts of ci.yml
+  AT1_CASES: "1000"
+  AT2_CASES: "2000"
+  AT3_CASES: "2000"
+  EG1_CASES: "2000"
+  H13_CASES: "2000"
+  ENTROPA_REQUIRE_TOOLS: "1"
+  IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES ENTROPA_REQUIRE_TOOLS"
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: free disk (remove preinstalled toolchains no job uses)
+        run: scripts/ci-free-disk.sh
+      - name: every change, and their number
+        run: scripts/mutants-verdict.sh list
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verdict-list
+          path: target/mutants/verdict-list.txt
+          if-no-files-found: error
+  shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 6 # the rest of the machines stay free for pull requests
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: free disk (remove preinstalled toolchains no job uses)
+        run: scripts/ci-free-disk.sh
+      - name: the changes of this part
+        run: scripts/mutants-verdict.sh shard ${{ matrix.part }} 20
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: verdict-${{ matrix.part }}
+          path: target/mutants/verdict-${{ matrix.part }}
+          if-no-files-found: error
+  total:
+    if: always()
+    needs: [list, shard]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: the list and the reports of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'verdict-*' --dir reports
+          mv reports/verdict-list reports/list && mv reports/list/verdict-list.txt reports/
+      - name: every change in exactly one report, none missed, none timed out, none left untested
+        run: scripts/mutants-verdict.sh total reports 20

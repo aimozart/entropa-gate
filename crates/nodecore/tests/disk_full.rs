@@ -74,7 +74,7 @@ fn run_child(d: &Path, blocks: u64) -> (Vec<u64>, bool) {
     let o = std::process::Command::new("sh")
         .arg("-c")
         .arg(format!(
-            r#"trap '' XFSZ; ulimit -f {blocks} && exec "$0" --exact child_appender --nocapture --test-threads=1 -q"#
+            r#"export LLVM_PROFILE_FILE=/dev/null; trap '' XFSZ; ulimit -f {blocks} && exec "$0" --exact child_appender --nocapture --test-threads=1 -q"#
         ))
         .arg(&exe)
         .env(CHILD_DIR, d)

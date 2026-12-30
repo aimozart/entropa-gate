@@ -5,13 +5,14 @@ Nothing here phones home, auto-updates or sends telemetry. The program has no ne
 
 Install (as an ordinary user, no root):
   1. No signed release exists yet, so no release public key is published anywhere. For a package you built yourself, use the public
-     test keys your build wrote (the pubkeys folder of the build output). For a later signed release, get its public key from a SECOND
-     channel, apart from the download.
+     test keys your build wrote (the pubkeys folder of the build output). When there is a signed release, its public keys will stand
+     in the project's repository and on its site: get them there, apart from the download, and compare the two.
   2. tar -xzf entropa-gate-VERSION-linux-x86_64.tar.gz && cd entropa-gate-VERSION
-  3. sh ./install.sh --minisign-pubkey RW...            (preferred; needs minisign: on Ubuntu the package minisign)
-     or  sh ./install.sh --pubkey <ML-DSA public key hex>   (weaker: see below)
-  minisign is not on a bare Ubuntu: install the package minisign first (as an administrator). Without it, use --pubkey; that is weaker,
-  because the program that checks the signature comes from the same tarball.
+     minisign is not on a bare Ubuntu: for step 3 the preferred way, and for the "Hostile download?" line, install the package
+     minisign first (as an administrator).
+  3. sh ./install.sh --minisign-pubkey RW...            (preferred)
+     or  sh ./install.sh --pubkey <ML-DSA public key hex>   (without minisign; weaker, because the program that checks the
+                                                             signature comes from the same tarball)
   The installer verifies every file BEFORE copying, installs to ~/.local/bin, tells you which verification mode it used and what it did not check,
   and never edits your shell files. If ~/.local/bin is not on your PATH it prints the one line to add.
   Hostile download? Check it yourself first: minisign -V -P RW... -m SHA256SUMS && sha256sum -c SHA256SUMS
@@ -31,8 +32,10 @@ Upgrade: unpack the newer package, then: sh ./upgrade.sh --minisign-pubkey RW...
 Back up: sh ~/.local/share/entropa-gate/node-backup.sh backup ~/entropa-node ARCHIVE   (stop writing first. The archive holds your private
          key: keep it as you keep the key. Keep the sha256 it prints somewhere else.)
 Restore: sh ~/.local/share/entropa-gate/node-backup.sh restore ARCHIVE NEW_DIR --sha256 HEX   (the node is then NEW_DIR/node)
-Version: entropa-gate --version   (an older program may print its usage text instead)
-Go back:  sh ~/.local/share/entropa-gate/rollback.sh   (puts back the one version replaced by the last upgrade)
+Version: entropa-gate --version   (an older program may print its usage text instead). Two builds can carry one version: install,
+         upgrade and going back also print the first 12 characters of the program's sha256, and
+         ~/.local/share/entropa-gate/install-record holds all of it.
+Go back:  sh ~/.local/share/entropa-gate/rollback.sh   (puts back the one version replaced by the last upgrade, and its scripts)
           Neither touches your keys or ledgers. An older version may not read what a newer one wrote: check with
           entropa-gate verify after going back.
 Remove: sh ~/.local/share/entropa-gate/uninstall.sh   (the INSTALLED copy, in the share directory of your prefix, not the one in the tarball folder;

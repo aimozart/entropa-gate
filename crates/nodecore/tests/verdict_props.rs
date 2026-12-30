@@ -9,7 +9,7 @@
 //! right one: every value that has near neighbours (one letter fewer or more, another case, one bit, one up or down, empty) is
 //! tried with those too. `vp5` changes each value of a signed line to its neighbours and leaves the signature as it is.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use entropa_core::anchor::{sign_v2, sign_v3, AnyCheckpoint};
+use entropa_core::anchor::{sign_v2, sign_v3, AnyCheckpoint, CheckpointV2};
 use entropa_core::merkle::{leaf_hash, root, Hash};
 use entropa_core::transparency_log::{encode_record, sign_checkpoint, Checkpoint};
 use entropa_core::Probe;
@@ -1313,4 +1313,127 @@ fn vp5_a_value_changed_to_a_neighbour_is_refused() {
     );
     assert!(taken.is_empty(), "{taken:#?}");
     assert!(tried.iter().all(|n| *n > 20), "{tried:?}");
+}
+
+/// The key `known` signs its ledgers with.
+fn ours() -> Probe {
+    Probe::from_signing_key_hex(&"04".repeat(32)).unwrap()
+}
+fn line_of(json: serde_json::Result<String>) -> Vec<u8> {
+    format!("{}\n", json.unwrap()).into_bytes()
+}
+/// The last checkpoint of `f`, a v2 one.
+fn last_v2(f: &Files) -> CheckpointV2 {
+    let store = MemoryStore::from_ledger_bytes(&f.bytes(0), &f.bytes(1), b"", None).unwrap();
+    match store.any_checkpoints().last().cloned() {
+        Some(AnyCheckpoint::V2(c)) => c,
+        other => panic!("no v2 checkpoint: {other:?}"),
+    }
+}
+
+#[test]
+fn a_v3_checkpoint_after_a_v2_one_goes_on_with_its_chain_and_never_begins_a_new_one() {
+    let mut f = known().ledgers[2].clone();
+    assert!(verdict(&f).is_ok(), "control: v2, then v3");
+    f.lines[1].pop();
+    let last = last_v2(&f);
+    let with = |counter, prev: &Hash| {
+        let (root, size, time) = (&last.root, last.size, last.timestamp + 1);
+        let cp = sign_v3(&ours(), &LOG, "evidence", counter, prev, root, size, time).unwrap();
+        let mut g = f.clone();
+        g.lines[1].push(line_of(serde_json::to_string(&cp)));
+        // the store reads the chain; the verdict is of what the store read
+        let head = g.header.as_ref().map(String::as_bytes);
+        let store = MemoryStore::from_ledger_bytes(&g.bytes(0), &g.bytes(1), b"", head);
+        (store.is_ok(), verdict(&g).is_ok())
+    };
+    let (next, link) = (last.counter + 1, last.chain_digest());
+    let said = with(next, &link);
+    assert_eq!(said, (true, true), "control: the next number and the link");
+    for (what, counter, prev) in [
+        ("begins at 1 with no link", 1, [0; 32]),
+        ("begins at 1 with the link", 1, link),
+        ("the next number with no link", next, [0; 32]),
+    ] {
+        assert_eq!(with(counter, &prev), (false, false), "{what}");
+    }
+}
+
+#[test]
+fn a_record_of_an_older_format_version_is_refused_under_a_right_checkpoint() {
+    let base = &known().ledgers[1];
+    let n = base.lines[0].len();
+    let build = |version: u8| {
+        let mut f = base.clone();
+        let mut bytes = hex::decode(f.lines[0][n - 1].trim_ascii_end()).unwrap();
+        assert_eq!(bytes[0], 2, "today's format version");
+        bytes[0] = version;
+        f.lines[0][n - 1] = format!("{}\n", hex::encode(&bytes)).into_bytes();
+        f.lines[1].pop();
+        let mut before = f.clone();
+        before.lines[0].pop();
+        let last = last_v2(&before);
+        let leaves: Vec<Hash> = f.lines[0]
+            .iter()
+            .map(|l| leaf_hash(&hex::decode(l.trim_ascii_end()).unwrap()))
+            .collect();
+        let (root, link) = (root(&leaves).unwrap(), last.chain_digest());
+        let cp = sign_v2(
+            &ours(),
+            last.counter + 1,
+            &link,
+            &root,
+            n,
+            last.timestamp + 1,
+        )
+        .unwrap();
+        f.lines[1].push(line_of(serde_json::to_string(&cp)));
+        verdict(&f)
+    };
+    assert!(build(2).is_ok(), "control: today's version");
+    for version in [0, 1, 3] {
+        assert!(build(version).is_err(), "version {version}");
+    }
+}
+
+/// With a checkpoint after every record, the smaller sizes give away two records that changed places. Here only the last checkpoint
+/// is left, so nothing but the order inside the tree does.
+#[test]
+fn two_records_that_changed_places_are_refused_by_the_last_checkpoint_alone() {
+    let mut f = known().ledgers[0].clone();
+    let last = f.lines[1].pop().unwrap();
+    f.lines[1] = vec![last];
+    assert!(
+        verdict(&f).is_ok(),
+        "control: one checkpoint over all records"
+    );
+    for a in 0..f.lines[0].len() - 1 {
+        let mut g = f.clone();
+        g.lines[0].swap(a, a + 1);
+        assert_ne!(g.lines[0], f.lines[0], "two equal records");
+        assert!(verdict(&g).is_err(), "records {a} and {}", a + 1);
+    }
+}
+
+/// What docs/public/KNOWN-LIMITS.md says: only a v1 ledger verifies with a checkpoint less in the middle or with its last one twice,
+/// and its OK line shows both counts.
+#[test]
+fn a_checkpoint_less_in_the_middle_or_one_twice_is_seen_in_the_counts_of_v1_and_refused_in_v2_and_v3(
+) {
+    for (i, f) in known().ledgers.iter().enumerate() {
+        let (records, checkpoints) = (f.lines[0].len(), f.lines[1].len());
+        let (mut less, mut twice) = (f.clone(), f.clone());
+        less.lines[1].remove(checkpoints / 2);
+        let last = f.lines[1].last().unwrap().clone();
+        twice.lines[1].push(last);
+        for (g, n) in [(less, checkpoints - 1), (twice, checkpoints + 1)] {
+            let said = verdict(&g);
+            if i == 0 {
+                let counts = format!("OK records={records} checkpoints={n}");
+                assert_eq!(said.unwrap(), counts);
+            } else {
+                assert!(said.is_err(), "ledger {i}, {n} checkpoints");
+            }
+        }
+    }
 }

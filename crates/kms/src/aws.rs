@@ -137,6 +137,11 @@ impl AwsKmsClient {
     /// Build a client. Credentials come ONLY from the AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
     /// and AWS_SESSION_TOKEN environment variables (no profile or config files are read).
     pub fn connect(cfg: &AwsKmsConfig) -> Result<Self, KmsError> {
+        Self::connect_to(cfg, None)
+    }
+
+    /// [`AwsKmsClient::connect`]; `endpoint` is the service's own address (None) but for this crate's tests.
+    fn connect_to(cfg: &AwsKmsConfig, endpoint: Option<&str>) -> Result<Self, KmsError> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -148,8 +153,9 @@ impl AwsKmsClient {
         // The SDK builds its HTTP client lazily, inside the runtime.
         let conf = {
             let _guard = runtime.enter();
-            aws_sdk_kms::Config::builder()
-                .behavior_version(BehaviorVersion::latest())
+            let mut b = aws_sdk_kms::Config::builder();
+            b.set_endpoint_url(endpoint.map(str::to_owned));
+            b.behavior_version(BehaviorVersion::latest())
                 .region(Region::new(cfg.region.clone()))
                 .credentials_provider(EnvironmentVariableCredentialsProvider::new())
                 .timeout_config(timeouts)
@@ -307,5 +313,121 @@ mod tests {
         wrong_prefix[5] ^= 1;
         assert!(raw_key_from_get_public_key(Some("ML_DSA_65"), &wrong_prefix).is_err());
         assert!(raw_key_from_get_public_key(Some("ML_DSA_65"), &[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn t1_a_code_is_repeated_only_when_it_is_short_and_made_of_letters_and_digits() {
+        let said = |c: &str| map_error("Sign", Some(c)).0;
+        for c in [
+            "ThrottlingException",
+            "LimitExceededException",
+            "RequestLimitExceeded",
+        ] {
+            assert_eq!(said(c), format!("Sign throttled ({c})"));
+        }
+        assert_eq!(
+            said(&"a".repeat(64)),
+            format!("Sign failed ({})", "a".repeat(64))
+        );
+        for c in ["", "a b", "arn:aws:kms", &"a".repeat(65)] {
+            assert_eq!(said(c), "Sign failed", "{c:?}");
+        }
+    }
+
+    const JSON: &str = "application/x-amz-json-1.1";
+    const ID: &str = "1234abcd-12ab-34cd-56ef-1234567890ab";
+
+    fn field(key: &str) -> Vec<u8> {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/vectors/aws_kms_ml_dsa_65.json")).unwrap();
+        hex::decode(v[key].as_str().unwrap()).unwrap()
+    }
+    fn b64(b: &[u8]) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(b)
+    }
+    fn cfg() -> AwsKmsConfig {
+        AwsKmsConfig::from_vars(vars(&[("ENTROPA_KMS_KEY_ID", ID)])).unwrap()
+    }
+    /// A client that asks `at`, with made-up credentials in the environment, the same for every test of this file.
+    fn client(at: &str) -> AwsKmsClient {
+        std::env::set_var("AWS_ACCESS_KEY_ID", "synthetic-id");
+        std::env::set_var("AWS_SECRET_ACCESS_KEY", "synthetic-value");
+        AwsKmsClient::connect_to(&cfg(), Some(at)).unwrap()
+    }
+
+    #[test]
+    fn t2_the_client_waits_three_attempts_long_and_shows_only_the_key_id() {
+        let c = AwsKmsClient::connect(&cfg()).unwrap();
+        let t = c.client.config().timeout_config().unwrap().clone();
+        assert_eq!(t.operation_attempt_timeout(), Some(Duration::from_secs(10)));
+        assert_eq!(t.operation_timeout(), Some(Duration::from_secs(30)));
+        assert_eq!(
+            format!("{c:?}"),
+            format!("AwsKmsClient {{ key_id: {ID:?}, .. }}")
+        );
+    }
+
+    #[test]
+    fn t3_the_public_key_is_asked_for_and_read() {
+        let mut spki = field("spki_prefix_hex");
+        spki.extend(field("public_key_raw_hex"));
+        let body = format!(
+            r#"{{"KeyId":"{ID}","KeySpec":"ML_DSA_65","PublicKey":"{}"}}"#,
+            b64(&spki)
+        );
+        let (at, asked) = crate::loopback::serve(vec![("200 OK", JSON, body)]);
+        assert_eq!(
+            client(&at).public_key_raw().unwrap(),
+            field("public_key_raw_hex")
+        );
+        let r = asked.recv().unwrap();
+        assert!(
+            r.head.contains("x-amz-target: trentservice.getpublickey"),
+            "{}",
+            r.head
+        );
+        assert_eq!(r.body, format!(r#"{{"KeyId":"{ID}"}}"#));
+    }
+
+    #[test]
+    fn t4_a_message_is_sent_raw_and_its_signature_read_and_a_too_long_one_is_not_sent() {
+        let sig = field("signature_hex");
+        let body = format!(r#"{{"KeyId":"{ID}","Signature":"{}"}}"#, b64(&sig));
+        let (at, asked) = crate::loopback::serve(vec![("200 OK", JSON, body)]);
+        let c = client(&at);
+        assert!(c.sign_raw(&vec![0; RAW_SIGN_LIMIT_BYTES + 1]).is_err());
+        assert_eq!(c.sign_raw(b"synthetic message").unwrap(), sig);
+        let r = asked.recv().unwrap();
+        let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(
+            v["Message"],
+            b64(b"synthetic message"),
+            "the first request sent"
+        );
+        assert_eq!(v["MessageType"], MESSAGE_TYPE);
+        assert_eq!(v["SigningAlgorithm"], SIGNING_ALGORITHM);
+        assert_eq!(v["KeyId"], ID);
+    }
+
+    #[test]
+    fn t5_an_error_answer_is_named_by_its_code_and_a_silent_or_absent_service_by_its_kind() {
+        let body = r#"{"__type":"AccessDeniedException","message":"synthetic-detail"}"#;
+        let (at, _asked) =
+            crate::loopback::serve(vec![("400 Bad Request", JSON, body.to_string())]);
+        let e = client(&at).public_key_raw().unwrap_err();
+        assert_eq!(e.0, "GetPublicKey access denied (AccessDeniedException)");
+        type Failed = SdkError<aws_sdk_kms::operation::sign::SignError>;
+        assert_eq!(
+            label(&Failed::timeout_error("synthetic")).as_deref(),
+            Some("TimeoutError")
+        );
+        assert_eq!(label(&Failed::construction_failure("synthetic")), None);
+        // a port nobody listens on any more
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", free.local_addr().unwrap());
+        drop(free);
+        let e = client(&at).public_key_raw().unwrap_err();
+        assert_eq!(e.0, "GetPublicKey failed (DispatchFailure)");
     }
 }

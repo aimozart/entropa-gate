@@ -98,6 +98,7 @@ mod tests {
         log.append(b"a");
         let r = remote(false);
         let cp = log.checkpoint_with(&r, 1_000).unwrap();
+        assert_eq!(r.algorithm(), CheckpointSigner::algorithm(&r.inner));
         assert_eq!(r.calls.get(), 1);
         assert!(cp.verify_signature(&r.pubkey_hex()));
         assert_eq!(cp.size, 1);
