@@ -54,7 +54,8 @@ impl Engine {
     /// and no two policies may show the same one.
     ///
     /// The engine is bound to the actor directory: a principal's role and key status are
-    /// read from the directory only (request fields are ignored), and an unknown principal is denied.
+    /// read from the directory only (request fields are ignored), and a principal that is unknown or has
+    /// any `revoked_at` is denied.
     /// The directory carries no signature, and the role is what it lists: the code does not itself
     /// tell a human from an AI or a service.
     pub fn new_bound(
@@ -184,6 +185,8 @@ impl Engine {
         // role and key status: from the directory when bound, else from the request
         let (role, has_key) = match &self.directory {
             Some(dir) => match dir.actors.get(&req.principal) {
+                // any revocation, also one for a later log index: the engine is not told how long the log is
+                Some(a) if a.revoked_at.is_some() => return invalid(),
                 Some(a) => (
                     match a.role {
                         Role::Human => RoleName::Human,
