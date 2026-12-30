@@ -1,15 +1,18 @@
-//! The one writer of version 2 records. It reads the whole ledger, asks its rules ([`OwnerRules`]) and the form of the new record, and
+//! The writers of version 2 records. The first reads the whole ledger, asks its rules ([`OwnerRules`]) and the form of the new record, and
 //! only then signs and writes; a refused record changes nothing. It also makes the switch: the first `owner.names` closes a ledger to
-//! every writer of version 1 records, for ever.
+//! every writer of version 1 records, for ever. The second ([`append_decision`]) keeps what the first has read for the next request.
+use crate::owner::is_switched;
 use crate::{
-    append_checked, closed, num, parse, set_aside_uncovered, short_token, text, ts, NodeError,
-    Receipt, StoreStage, DECISION_FIELDS,
+    closed, may_set_aside, next_v2, not_opened, num, parse, set_aside_uncovered, short_token,
+    sign_next, text, ts, warm_map, write_signed, Dyn, NodeError, Receipt, StoreStage, Warm,
+    DECISION_FIELDS, FULL_CHECK_EVERY,
 };
 use entropa_core::transparency_log::encode_record;
 use entropa_core::CheckpointSigner;
 use entropa_ledger::{
-    decode_event_v2, platinum_subject, AnyEvent, BodyV2, Decision, DecisionV2, EventV2, FileStore,
-    Kind, LedgerError, ModelV2, OwnerNames, OwnerRules, Whose, WordList,
+    decode_event_v2, header_is_lost, platinum_subject, AnyEvent, BodyV2, Decision, DecisionV2,
+    EventV2, FileStore, Kind, LedgerError, LedgerStore, ModelV2, OwnerNames, OwnerRules, Whose,
+    WordList,
 };
 use std::path::Path;
 
@@ -100,7 +103,7 @@ impl LedgerV2 {
             ));
         }
         if self.names().is_none() && !matches!(body, BodyV2::Names(_)) {
-            let switched = self.store.holds_version_2().map_err(open_error)?;
+            let switched = self.store.holds_version_2().map_err(not_opened)?;
             let why = if switched {
                 SWITCH_STOPPED
             } else {
@@ -108,20 +111,13 @@ impl LedgerV2 {
             };
             return Err(NodeError::Verify(why.into()));
         }
-        let (mut ev, rules) = checked(&self.rules, &self.pubkey, ts, body)?;
-        ev.sig = signer
-            .try_sign_hex(&ev.digest())
-            .map_err(|e| NodeError::Io(e.to_string()))?;
-        let payload = ev.text();
-        // what is written is what a reader takes, signature and size with it
-        if decode_event_v2(&payload).as_ref() != Ok(&ev) {
-            return Err(NodeError::Io("the signed event does not read back".into()));
-        }
-        let record = encode_record(&payload, Some(ev.kind()))
-            .map_err(|_| NodeError::Invalid("record too large".into()))?;
+        let (record, ev, rules) = signed(&self.rules, &self.pubkey, signer, ts, body)?;
+        // both signatures are there before anything is changed: a key in a cloud may not answer
+        let stays = may_set_aside(&self.store)?;
+        let cp = sign_next(&self.store, stays, signer, &record, ts)?;
         let set_aside = set_aside_uncovered(&mut self.store)?;
-        self.store.switch_to_version_2().map_err(open_error)?;
-        let mut r = append_checked(&mut self.store, signer, &record, ts, |s| {
+        self.store.switch_to_version_2().map_err(not_opened)?;
+        let mut r = write_signed(&mut self.store, &cp, |s| {
             s.append_version_2(&record, &self.pubkey)
         })?;
         self.rules = rules;
@@ -131,6 +127,164 @@ impl LedgerV2 {
         }
         Ok(r)
     }
+}
+
+/// `body` as a signed record, with its event and the rules after it. Nothing is written.
+fn signed(
+    rules: &OwnerRules,
+    pubkey_hex: &str,
+    signer: &dyn CheckpointSigner,
+    ts: u64,
+    body: BodyV2,
+) -> Result<(Vec<u8>, EventV2, OwnerRules), NodeError> {
+    let (mut ev, rules) = checked(rules, pubkey_hex, ts, body)?;
+    ev.sig = Dyn(signer)
+        .try_sign_hex(&ev.digest())
+        .map_err(|e| NodeError::Io(e.to_string()))?;
+    let payload = ev.text();
+    // what is written is what a reader takes, signature and size with it
+    if decode_event_v2(&payload).as_ref() != Ok(&ev) {
+        return Err(NodeError::Io("the signed event does not read back".into()));
+    }
+    let record = encode_record(&payload, Some(ev.kind()))
+        .map_err(|_| NodeError::Invalid("record too large".into()))?;
+    Ok((record, ev, rules))
+}
+
+/// Refuses a ledger with version 2 records whose header is gone.
+pub fn header_is_there(ledger: &Path) -> Result<(), NodeError> {
+    header_is_lost(ledger).map_or(Ok(()), |why| Err(NodeError::Verify(why.into())))
+}
+
+/// Append one AI-decision request (the fields of [`crate::decision_fields`]) to the decision ledger `dir/sub`, as a record of the version
+/// the ledger holds: that is looked at for every request, and no setting says it. In a ledger of version 2 records it stands under the
+/// names in force, and may use the owner's own words.
+pub fn append_decision(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    request: &str,
+    accept: fn(Kind) -> bool,
+) -> Result<Receipt, NodeError> {
+    #[cfg(feature = "faults")]
+    crate::arm_faults();
+    // the form of a request is the same for both; everything else depends on the ledger
+    parse(request, &DECISION_FIELDS)?;
+    let at = dir.join(sub);
+    if !is_switched(&at) {
+        let r = crate::decision_fields(request, &signer.pubkey_hex())
+            .and_then(|f| crate::append_of(dir, sub, signer, &f, accept));
+        match r {
+            // another program changed the ledger since the look; nothing is written yet where one of these is the answer
+            Err(
+                NodeError::Invalid(_)
+                | NodeError::Verify(_)
+                | NodeError::Store(StoreStage::Open, _),
+            ) if is_switched(&at) => {}
+            // a damaged ledger is not the fault of a request
+            Err(NodeError::Invalid(_) | NodeError::Verify(_)) if header_is_lost(&at).is_some() => {
+                header_is_there(&at)?;
+            }
+            r => return r,
+        }
+    }
+    append_decision_2(&at, signer, request, accept)
+}
+
+fn append_decision_2(
+    at: &Path,
+    signer: &dyn CheckpointSigner,
+    request: &str,
+    accept: fn(Kind) -> bool,
+) -> Result<Receipt, NodeError> {
+    let pubkey = signer.pubkey_hex();
+    let mut map = warm_map();
+    let cached = map.remove(at);
+    let (mut warm, repairs) = match still_quick(cached, &pubkey)? {
+        Some(warm) => (warm, Vec::new()),
+        None => {
+            let mut l = LedgerV2::open(at, accept, &pubkey).map_err(not_opened)?;
+            // a ledger whose change stopped before its names is left as it is
+            let whose = l.names().map(OwnerNames::whose).ok_or_else(names_missing)?;
+            if crate::covered_records(&l.store) < l.store.len() {
+                // what a stopped writer left is set aside only once the new record is signed, and the receipt says it
+                let (body, ts) = decision_v2(request, &whose)?;
+                return l.append(signer, ts, body);
+            }
+            let repairs = l.store.repairs().to_vec();
+            let w = l.store.into_warm_2().map_err(not_opened)?;
+            let (pubkey, kind_seen, since_full) = (pubkey.clone(), true, 0);
+            (
+                Warm {
+                    w,
+                    pubkey,
+                    kind_seen,
+                    since_full,
+                },
+                repairs,
+            )
+        }
+    };
+    // a request that is refused, or a signature that fails, leaves the writer as it was: it is kept
+    let mut keep = true;
+    let result = (|| {
+        let rules = warm.w.owner_rules().ok_or_else(names_missing)?;
+        let whose = names_in_force(rules)
+            .map(OwnerNames::whose)
+            .ok_or_else(names_missing)?;
+        let (body, ts) = decision_v2(request, &whose)?;
+        let (record, ev, _) = signed(rules, &pubkey, signer, ts, body)?;
+        let (root, size) = (warm.w.root_with(&record), warm.w.len() + 1);
+        let cp = next_v2(warm.w.last_checkpoint(), signer, &root, size, ts)?;
+        keep = false;
+        let index = warm
+            .w
+            .append_version_2(&record, &pubkey)
+            .map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
+        #[cfg(feature = "faults")]
+        entropa_ledger::faults::abort_at("after-record");
+        warm.w
+            .put_checkpoint_v2(&cp)
+            .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
+        #[cfg(feature = "faults")]
+        entropa_ledger::faults::abort_at("after-checkpoint");
+        keep = true;
+        let subject_hash = match ev.body {
+            BodyV2::Decision(d) => d.subject_hash,
+            _ => String::new(),
+        };
+        Ok(Receipt {
+            index: index as u64,
+            subject_hash,
+            size: cp.size as u64,
+            root: hex::encode(cp.root),
+            repairs,
+            set_aside: Vec::new(),
+        })
+    })();
+    warm.w.release();
+    if keep {
+        map.insert(at.to_path_buf(), warm);
+    }
+    result
+}
+
+fn names_missing() -> NodeError {
+    NodeError::Verify(SWITCH_STOPPED.into())
+}
+
+/// The writer kept from the last append, when its files are as this process left them and the full check is not due; None means a full
+/// open, which reads every record and counts the rules anew.
+fn still_quick(cached: Option<Warm>, pubkey_hex: &str) -> Result<Option<Warm>, NodeError> {
+    let Some(mut c) = cached else {
+        return Ok(None);
+    };
+    let serves = c.since_full + 1 < FULL_CHECK_EVERY
+        && c.pubkey == pubkey_hex
+        && c.w.owner_rules().is_some()
+        && c.w.resume().map_err(not_opened)?;
+    c.since_full += 1;
+    Ok(serves.then_some(c))
 }
 
 /// The event `body` would be, unsigned, and the rules with it taken; or why it is refused. Nothing is signed or written.
@@ -155,7 +309,7 @@ pub fn checked(
     }
     let refused = |e| match e {
         LedgerError::Invalid(m) | LedgerError::Limit(m) => NodeError::Invalid(m),
-        e => open_error(e),
+        e => not_opened(e),
     };
     decode_event_v2(&ev.text()).map_err(refused)?;
     let mut rules = rules.clone();
@@ -195,13 +349,6 @@ pub fn knows(rules: &OwnerRules, list: WordList, word: &str) -> bool {
 /// The names the next record is written under.
 pub fn names_in_force(rules: &OwnerRules) -> Option<&OwnerNames> {
     rules.names_at(rules.seen()).map(|(n, _)| n)
-}
-
-fn open_error(e: LedgerError) -> NodeError {
-    match e {
-        LedgerError::Verify(m) => NodeError::Verify(m),
-        e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
-    }
 }
 
 /// The rules over the records of `store` that a checkpoint covers, for a ledger that holds the version 1 kinds `accept` takes; or

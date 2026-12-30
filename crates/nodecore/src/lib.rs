@@ -1,12 +1,15 @@
 //! NODECORE (a stage record (not published)): the ONE network-free implementation of "validate a request, sign it, append it with a signed checkpoint" and "re-read a ledger and check
 //! every signature". The request parser is strict: a duplicated key is refused in every schema (decision D1, the reviewer 2026-11-16). No network, no KMS, no clock except the default `ts`.
 pub mod node_files;
+pub mod opts;
+pub mod owner;
 mod version_2;
 pub use version_2::{
-    checked, decision_v2, knows, names_in_force, owner_rules, LedgerV2, NAMES_FIRST, SWITCH_STOPPED,
+    append_decision, checked, decision_v2, header_is_there, knows, names_in_force, owner_rules,
+    LedgerV2, NAMES_FIRST, SWITCH_STOPPED,
 };
 
-use entropa_core::anchor::{sign_v2, AnyCheckpoint};
+use entropa_core::anchor::{sign_v2, AnyCheckpoint, CheckpointV2};
 use entropa_core::merkle::{leaf_hash, root as merkle_root, Hash};
 use entropa_core::transparency_log::{decode_record, encode_record, sign_checkpoint};
 use entropa_core::{CheckpointSigner, SignError};
@@ -120,6 +123,15 @@ pub fn covered_records(store: &FileStore) -> usize {
 /// A writer puts a checkpoint after each record, so a stop leaves one such record at most. More of them mean that checkpoints were
 /// lost or that another program wrote here, and an acknowledged record could be among them: refused, and nothing is changed.
 fn set_aside_uncovered(store: &mut FileStore) -> Result<Vec<String>, NodeError> {
+    let covered = may_set_aside(store)?;
+    store
+        .set_aside_records_after(covered)
+        .map(|line| line.into_iter().collect())
+        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))
+}
+
+/// How many records stay when [`set_aside_uncovered`] has done its work, or why it will not; nothing is changed.
+fn may_set_aside(store: &FileStore) -> Result<usize, NodeError> {
     let (records, covered) = (store.len(), covered_records(store));
     if records > covered + 1 {
         return Err(NodeError::Verify(too_many_uncovered(
@@ -136,10 +148,7 @@ fn set_aside_uncovered(store: &mut FileStore) -> Result<Vec<String>, NodeError> 
             store.name()
         )));
     }
-    store
-        .set_aside_records_after(covered)
-        .map(|line| line.into_iter().collect())
-        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))
+    Ok(covered)
 }
 
 /// A borrowed signer behind a trait object, usable where a sized signer is expected.
@@ -152,8 +161,25 @@ impl CheckpointSigner for Dyn<'_> {
         self.0.pubkey_hex()
     }
     fn try_sign_hex(&self, msg: &[u8]) -> Result<String, SignError> {
+        #[cfg(feature = "faults")]
+        fault_at_a_signature()?;
         self.0.try_sign_hex(msg)
     }
+}
+
+/// Tests only: `ENTROPA_FAULT=sign-fails@<n>` lets the n-th signature of the process fail, as a key in a cloud does that gives no
+/// answer; `sign-waits@<n>` lets it wait first, for `ENTROPA_FAULT_WAIT_MS` milliseconds (3000 when that is not set).
+#[cfg(feature = "faults")]
+fn fault_at_a_signature() -> Result<(), SignError> {
+    if entropa_ledger::faults::hit("sign-fails") {
+        return Err(SignError::Backend("no answer (a test's fault)".into()));
+    }
+    if entropa_ledger::faults::hit("sign-waits") {
+        let ms = std::env::var("ENTROPA_FAULT_WAIT_MS").ok();
+        let ms = ms.and_then(|v| v.parse().ok()).unwrap_or(3000);
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    Ok(())
 }
 
 /// Crash tests only (the `faults` feature): `ENTROPA_FAULT=<point>@<n>` arms the ledger's fault point once per process.
@@ -358,6 +384,7 @@ fn writer_for(
         if c.since_full + 1 < FULL_CHECK_EVERY
             && c.pubkey == pubkey_hex
             && (c.kind_seen || accept.is_none())
+            && c.w.owner_rules().is_none()
             && c.w.resume().map_err(not_opened)?
         {
             c.since_full += 1;
@@ -656,16 +683,7 @@ fn append_raw_v2(
         &signer.pubkey_hex(),
         accept,
         |w, root, size| {
-            let (counter, prev, last_time) = match w.last_checkpoint() {
-                // a ledger that has moved to v3 is not written by this version's v2 writer (it would be a downgrade)
-                Some(AnyCheckpoint::V3(_)) => return Err(after_v3()),
-                Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
-                Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
-                None => (1, [0u8; 32], 0),
-            };
-            sign_v2(&Dyn(signer), counter, &prev, &root, size, ts.max(last_time))
-                .map(AnyCheckpoint::V2)
-                .map_err(|e| NodeError::Io(e.to_string()))
+            next_v2(w.last_checkpoint(), signer, &root, size, ts).map(AnyCheckpoint::V2)
         },
     )
 }
@@ -687,47 +705,79 @@ pub fn append_record_v2_to(
         })?;
     no_version_2(record)?;
     version_1_only(store)?;
-    append_checked(store, signer, record, ts, |s| s.append(record))
+    append_checked(store, signer, record, ts)
 }
 
-/// Writes `record`, which the caller has checked, with `write`, under a v2 checkpoint of every record. What an earlier crash left without its
+/// Writes `record`, which the caller has checked, under a v2 checkpoint of every record. What an earlier crash left without its
 /// checkpoint is set aside first.
 fn append_checked(
     store: &mut FileStore,
     signer: &dyn CheckpointSigner,
     record: &[u8],
     ts: u64,
-    write: impl FnOnce(&mut FileStore) -> Result<usize, LedgerError>,
 ) -> Result<Receipt, NodeError> {
     let set_aside = set_aside_uncovered(store)?;
-    let mut leaves = Vec::with_capacity(store.len() + 1);
-    for i in 0..store.len() {
+    let cp = sign_next(store, store.len(), signer, record, ts)?;
+    let mut r = write_signed(store, &cp, |s| s.append(record))?;
+    r.set_aside = set_aside;
+    Ok(r)
+}
+
+/// The signed v2 checkpoint over the first `records` records of the store and `record` after them. Nothing is written.
+fn sign_next(
+    store: &FileStore,
+    records: usize,
+    signer: &dyn CheckpointSigner,
+    record: &[u8],
+    ts: u64,
+) -> Result<CheckpointV2, NodeError> {
+    let mut leaves = Vec::with_capacity(records + 1);
+    for i in 0..records {
         leaves.push(leaf_hash(&store.record(i).ok_or_else(|| {
             NodeError::Io("store changed while reading".into())
         })?));
     }
     leaves.push(leaf_hash(record));
     let root = merkle_root(&leaves).ok_or_else(|| NodeError::Io("empty tree".into()))?;
-    let (counter, prev, last_time) = match store.any_checkpoints().last() {
+    next_v2(
+        store.any_checkpoints().last(),
+        signer,
+        &root,
+        leaves.len(),
+        ts,
+    )
+}
+
+/// The signed v2 checkpoint that follows `last`, over `size` records with the root `root`.
+fn next_v2(
+    last: Option<&AnyCheckpoint>,
+    signer: &dyn CheckpointSigner,
+    root: &Hash,
+    size: usize,
+    ts: u64,
+) -> Result<CheckpointV2, NodeError> {
+    let (counter, prev, last_time) = match last {
+        // a ledger that has moved to v3 is not written by this version's v2 writer (it would be a downgrade)
         Some(AnyCheckpoint::V3(_)) => return Err(after_v3()),
         Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
         Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
         None => (1, [0u8; 32], 0),
     };
-    let cp = sign_v2(
-        &Dyn(signer),
-        counter,
-        &prev,
-        &root,
-        leaves.len(),
-        ts.max(last_time),
-    )
-    .map_err(|e| NodeError::Io(e.to_string()))?;
+    let ts = ts.max(last_time);
+    sign_v2(&Dyn(signer), counter, &prev, root, size, ts).map_err(|e| NodeError::Io(e.to_string()))
+}
+
+/// Writes the record, with `write`, and then its checkpoint.
+fn write_signed(
+    store: &mut FileStore,
+    cp: &CheckpointV2,
+    write: impl FnOnce(&mut FileStore) -> Result<usize, LedgerError>,
+) -> Result<Receipt, NodeError> {
     let index = write(store).map_err(|e| NodeError::Store(StoreStage::Append, format!("{e:?}")))?;
     #[cfg(feature = "faults")]
     entropa_ledger::faults::abort_at("after-record");
     store
-        .put_checkpoint_v2(&cp)
+        .put_checkpoint_v2(cp)
         .map_err(|e| NodeError::Store(StoreStage::Checkpoint, format!("{e:?}")))?;
     #[cfg(feature = "faults")]
     entropa_ledger::faults::abort_at("after-checkpoint");
@@ -737,7 +787,7 @@ fn append_checked(
         size: cp.size as u64,
         root: hex::encode(cp.root),
         repairs: store.repairs().to_vec(),
-        set_aside,
+        set_aside: Vec::new(),
     })
 }
 

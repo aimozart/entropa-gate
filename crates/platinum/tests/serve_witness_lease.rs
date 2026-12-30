@@ -213,3 +213,56 @@ async fn sw2_with_the_lease_an_export_keeps_witness_statements_in_the_live_ledge
     let v: Value = serde_json::from_str(&b).unwrap();
     assert_eq!(v["witnesses"].as_array().map(Vec::len), Some(1), "{b}");
 }
+
+/// Another program is in the middle of a write again and again, so an export often needs a second copy: after a copy that could not be
+/// made, and after one without its last checkpoint. Whichever copy is shown carries the statement of the witness that was asked.
+// Unix only: makes a link
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sw3_an_export_that_copies_again_still_carries_what_the_witness_said() {
+    std::env::set_var("WITNESS_URLS", witness());
+    let d = node("sw3");
+    let store = Arc::new(FakeStore::default());
+    let clock = Arc::new(HandClock(AtomicU64::new(1_000)));
+    // never the writer: what the witness says is kept in the copy only
+    let mine = Arc::new(Lease::new(store, clock, NAME, "me", CFG));
+    let key = load_probe_for(&d, Ledger::Decisions).unwrap().0;
+    for _ in 0..2 {
+        entropa_platinum::log_with(&d, &key, DEC).unwrap();
+    }
+    let no = || Err("no key".to_string());
+    let app = router_with_lease(d.clone(), Ok(Arc::new(key)), no(), no(), Some(mine));
+    let stop = Arc::new(AtomicU64::new(0));
+    let (dir, s) = (d.join("ledger"), stop.clone());
+    let other = std::thread::spawn(move || {
+        let (file, link) = (dir.join("checkpoints.log"), dir.join("in-the-way"));
+        let whole = std::fs::read(&file).unwrap();
+        let first = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(3));
+        while s.load(Ordering::SeqCst) == 0 {
+            std::os::unix::fs::symlink("nowhere", &link).unwrap();
+            std::fs::write(&file, &whole[..first]).unwrap();
+            wait();
+            std::fs::remove_file(&link).unwrap();
+            wait();
+            std::fs::write(&file, &whole).unwrap();
+            wait();
+        }
+    });
+    // 40 calls, and on a machine on which fewer than 5 of them gave an export, more, for a minute at most
+    let start = std::time::Instant::now();
+    let (mut shown, mut without, mut calls) = (0, 0, 0);
+    while (calls < 40 || shown < 5) && start.elapsed().as_secs() < 60 {
+        calls += 1;
+        let (s, b) = call(&app, "GET", "/v1/export", "").await;
+        if s == StatusCode::OK {
+            let v: Value = serde_json::from_str(&b).unwrap();
+            shown += 1;
+            without += usize::from(v["witnesses"].as_array().unwrap().is_empty());
+        }
+    }
+    stop.store(1, Ordering::SeqCst);
+    other.join().unwrap();
+    assert!(shown >= 5, "only {shown} exports were made");
+    assert_eq!(without, 0, "of {shown}");
+}

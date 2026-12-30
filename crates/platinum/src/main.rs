@@ -1,8 +1,8 @@
 //! `entropa-platinum` command line (see the library docs).
 use entropa_platinum::{
     export_council, export_decisions, export_evidence, init, keys_add, keys_add_note, keys_check,
-    log, log_council, log_evidence, node_signer_for, sweep_key_copies, verify_council_with,
-    verify_evidence_with, verify_with, Ledger, Res,
+    log, log_council, log_evidence, node_signer_for, owner_command, sweep_key_copies,
+    verify_council_with, verify_evidence_with, verify_with_names, Ledger, Res,
 };
 
 /// The key-writing commands first sweep the node directory for leftover temporary key copies and print one line per name.
@@ -16,6 +16,10 @@ use std::path::Path;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("names" | "word")) {
+        let code = owner_command(&args, &mut std::io::stdout(), &mut std::io::stderr());
+        std::process::exit(code);
+    }
     let out: Res<String> = match (args.first().map(String::as_str), args.get(1)) {
         (Some("init"), Some(d)) => {
             sweep(d);
@@ -78,7 +82,7 @@ fn main() {
             entropa_platinum::serve::run(Path::new(d).to_path_buf()).map(|()| String::new())
         }
         _ => Err(
-            "usage: entropa-platinum init|log|log-evidence|log-council|verify|verify-evidence|verify-council [--log-key FINGERPRINT]|export-evidence|export-council|export-decisions|pubkey [LEDGER]|keys-add DIR LEDGER|keys-check DIR [--allow-legacy]|serve DIR"
+            "usage: entropa-platinum init|log|log-evidence|log-council|verify|verify-evidence|verify-council [--log-key FINGERPRINT]|export-evidence|export-council|export-decisions|pubkey [LEDGER]|keys-add DIR LEDGER|keys-check DIR [--allow-legacy]|serve DIR|names DIR ...|word DIR ..."
                 .to_string(),
         ),
     };
@@ -128,10 +132,11 @@ fn verify_cmd(cmd: &str, dir: &Path, rest: &[String]) -> Res<String> {
             ))
         }
     };
-    let ok = match ledger {
-        Ledger::Decisions => verify_with(dir, &pubkey),
-        Ledger::Evidence => verify_evidence_with(dir, &pubkey),
-        Ledger::Council => verify_council_with(dir, &pubkey),
-    }?;
-    Ok(format!("{ok}\n{verdict}"))
+    let (ok, names) = match ledger {
+        Ledger::Decisions => verify_with_names(dir, &pubkey)?,
+        Ledger::Evidence => (verify_evidence_with(dir, &pubkey)?, None),
+        Ledger::Council => (verify_council_with(dir, &pubkey)?, None),
+    };
+    let names = names.map_or(String::new(), |n| format!("\n{n}"));
+    Ok(format!("{ok}\n{verdict}{names}"))
 }

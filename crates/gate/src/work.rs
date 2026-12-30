@@ -1197,6 +1197,10 @@ impl Writer {
         match FileStore::open_to_append_as(at, pubkey_hex) {
             // switched by another program since it was looked at
             Err(LedgerError::Verify(m)) if m == HOLDS_VERSION_2 && version_2() => v2(),
+            Err(LedgerError::Verify(m)) if m == HOLDS_VERSION_2 => {
+                let why = entropa_ledger::header_is_lost(at).map_or(m, String::from);
+                Err(LedgerError::Verify(why))
+            }
             r => r.map(Writer::V1),
         }
     }

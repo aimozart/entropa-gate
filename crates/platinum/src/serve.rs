@@ -6,7 +6,7 @@ use crate::lease_gcs::GcsStore;
 use crate::{
     ask_witnesses, export_built, plan_sync, shared_signer_for, snapshot, verify_council_with,
     verify_evidence_with, verify_with, witness_urls_from_env, write_back, write_checked, Ledger,
-    SharedSigner, WriteError,
+    SharedSigner, WitnessReply, WriteError,
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
@@ -185,6 +185,19 @@ async fn council_post(State(s): State<Shared>, body: String) -> (StatusCode, Str
     write_one(s, Ledger::Council, signer, body).await
 }
 
+/// How often a verify or export copies its ledger at most,
+const MAX_COPIES: u32 = 10;
+/// and how long after its first copy it still makes a new one.
+const COPY_AGAIN_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The length and time of the files that a writer of records changes; None for one that is not there.
+fn files_of(ledger: &std::path::Path) -> [Option<(u64, Option<std::time::SystemTime>)>; 3] {
+    ["records.log", "checkpoints.log", "ledger.id"].map(|f| {
+        let m = std::fs::metadata(ledger.join(f)).ok()?;
+        Some((m.len(), m.modified().ok()))
+    })
+}
+
 /// How a verify or export reads its ledger: the writer is held only while the ledger is copied; the long replay reads the
 /// copy, which is removed when it ends. An export also asks the witnesses (see [`ask_witnesses_outside_writer`]).
 /// Each read first takes a read permit, without waiting: none free means 503 at once, before the writer is asked for. The
@@ -218,20 +231,51 @@ async fn snapshot_read(
     match tokio::task::spawn_blocking(move || {
         // declared first, so given back last: after the copy below is removed
         let _permit = permit;
-        let snap = snapshot(&dir, sub);
-        drop(writer);
-        let (snap, pubkey) = (snap?, pubkey?);
-        if export {
-            ask_witnesses_outside_writer(&dir, snap.dir(), sub, &write, &flight, lease.as_deref())?;
-        }
-        if let Some(p) = pause {
-            p();
-        }
-        if export {
-            let verified = read(snap.dir(), &pubkey)?;
-            export_built(snap.dir(), sub, verified, &pubkey).map(|v| v.to_string())
-        } else {
-            read(snap.dir(), &pubkey)
+        let pubkey = pubkey?;
+        let ledger = dir.join(sub);
+        let mut writer = Some(writer);
+        let mut copies = 0;
+        let mut asked: Option<Vec<WitnessReply>> = None;
+        let first = std::time::Instant::now();
+        loop {
+            let guard = writer
+                .take()
+                .unwrap_or_else(|| write.clone().blocking_lock_owned());
+            let was = files_of(&ledger);
+            let snap = snapshot(&dir, sub);
+            drop(guard);
+            copies += 1;
+            let answer = snap.and_then(|snap| {
+                // the witnesses are asked once for one export; a later copy gets what they said
+                if let Some(said) = &asked {
+                    keep_in_copy(&snap.dir().join(sub), sub, said);
+                } else if export {
+                    let lease = lease.as_deref();
+                    asked = Some(ask_witnesses_outside_writer(
+                        &dir,
+                        snap.dir(),
+                        sub,
+                        &write,
+                        &flight,
+                        lease,
+                    )?);
+                }
+                if let Some(p) = &pause {
+                    p();
+                }
+                let verified = read(snap.dir(), &pubkey)?;
+                if export {
+                    export_built(snap.dir(), sub, verified, &pubkey).map(|v| v.to_string())
+                } else {
+                    Ok(verified)
+                }
+            });
+            // our own writers wait while the copy is made, another program does not: the copy may end in the middle of what it writes.
+            // Then a file of the ledger has changed since, and a new copy is judged. A fault that stays is answered as it is.
+            let again = copies < MAX_COPIES && first.elapsed() < COPY_AGAIN_FOR;
+            if answer.is_ok() || !again || files_of(&ledger) == was {
+                return answer;
+            }
         }
     })
     .await
@@ -257,20 +301,20 @@ fn ask_witnesses_outside_writer(
     write: &tokio::sync::Mutex<()>,
     flight: &std::sync::Mutex<()>,
     lease: Option<&Lease>,
-) -> Result<(), String> {
+) -> Result<Vec<WitnessReply>, String> {
     let urls = witness_urls_from_env()?;
     if urls.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let Ok(_asking) = flight.try_lock() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let plan = match plan_sync(&copy.join(sub), &urls) {
         Ok(Some(p)) => p,
-        Ok(None) => return Ok(()),
+        Ok(None) => return Ok(Vec::new()),
         Err(e) => {
             eprintln!("witness sync ({sub}) failed: {e}");
-            return Ok(());
+            return Ok(Vec::new());
         }
     };
     let mut replies = Vec::new();
@@ -282,7 +326,7 @@ fn ask_witnesses_outside_writer(
         }
     }
     if replies.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let kept: Vec<_> = {
         let _writer = write.blocking_lock();
@@ -303,12 +347,17 @@ fn ask_witnesses_outside_writer(
                 .collect()
         }
     };
-    for r in write_back(&copy.join(sub), &kept) {
+    keep_in_copy(&copy.join(sub), sub, &kept);
+    Ok(kept)
+}
+
+/// Put what the witnesses said into the copy of the ledger that is shown.
+fn keep_in_copy(ledger: &std::path::Path, sub: &str, said: &[WitnessReply]) {
+    for r in write_back(ledger, said) {
         if let Err(e) = r {
             eprintln!("witness sync ({sub}) failed: {e}");
         }
     }
-    Ok(())
 }
 
 async fn verify_all(State(s): State<Shared>) -> Response {
@@ -473,17 +522,27 @@ fn keep_lease(lease: Arc<Lease>) {
     });
 }
 
+/// One setting of the server: a value that is set but is no text is an error, never "not set".
+fn setting(name: &str) -> Result<Option<String>, String> {
+    let raw = std::env::var_os(name);
+    Ok(entropa_core::env_text::env_text(name, raw.as_deref())?.map(String::from))
+}
+
 /// Serve until the process is stopped.
 pub fn run(dir: PathBuf) -> Result<(), String> {
-    let port = std::env::var("PORT")
-        .ok()
+    let port = setting("PORT")?
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(8080);
     // loopback unless told otherwise: the deploy script sets BIND=0.0.0.0 itself
-    let bind = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
-    let limits = Limits::from_env();
+    let bind = setting("BIND")?.unwrap_or_else(|| "127.0.0.1".to_string());
+    let limits = Limits::from_env()?;
     let max_reads = max_reads_from(std::env::var_os("PLATINUM_MAX_READS").as_deref())?;
-    let lease = lease_from_vars(|k| std::env::var(k).ok())?;
+    // read again where they are used; one that is no text ends the start here
+    for name in ["WITNESS_URLS", "ENTROPA_GCP_KMS_KEY", "GCP_ACCESS_TOKEN"] {
+        setting(name)?;
+    }
+    let bucket = setting("PLATINUM_LEASE_BUCKET")?;
+    let lease = lease_from_vars(|_| bucket.clone())?;
     if let Some(l) = &lease {
         keep_lease(l.clone());
     }
@@ -515,7 +574,7 @@ pub fn run(dir: PathBuf) -> Result<(), String> {
 }
 
 /// The server's connection limits, each settable for tests and operators (a value that is not a positive whole number
-/// keeps the default).
+/// keeps the default; one that is no text is refused).
 struct Limits {
     /// A client must send a request's whole header block within this (PLATINUM_HEADER_TIMEOUT_SECS, default 10).
     header: Duration,
@@ -531,21 +590,20 @@ struct Limits {
 }
 
 impl Limits {
-    fn from_env() -> Self {
-        let num = |k: &str, default: u64| {
-            std::env::var(k)
-                .ok()
+    fn from_env() -> Result<Self, String> {
+        let num = |k: &str, default: u64| -> Result<u64, String> {
+            Ok(setting(k)?
                 .and_then(|v| v.parse::<u64>().ok())
                 .filter(|n| *n > 0)
-                .unwrap_or(default)
+                .unwrap_or(default))
         };
-        Limits {
-            header: Duration::from_secs(num("PLATINUM_HEADER_TIMEOUT_SECS", 10)),
-            body: Duration::from_secs(num("PLATINUM_BODY_TIMEOUT_SECS", 30)),
-            max_connections: usize::try_from(num("PLATINUM_MAX_CONNECTIONS", 64)).unwrap_or(64),
-            write_idle: Duration::from_secs(num("PLATINUM_WRITE_TIMEOUT_SECS", 30)),
-            connection_max: Duration::from_secs(num("PLATINUM_CONNECTION_MAX_SECS", 600)),
-        }
+        Ok(Limits {
+            header: Duration::from_secs(num("PLATINUM_HEADER_TIMEOUT_SECS", 10)?),
+            body: Duration::from_secs(num("PLATINUM_BODY_TIMEOUT_SECS", 30)?),
+            max_connections: usize::try_from(num("PLATINUM_MAX_CONNECTIONS", 64)?).unwrap_or(64),
+            write_idle: Duration::from_secs(num("PLATINUM_WRITE_TIMEOUT_SECS", 30)?),
+            connection_max: Duration::from_secs(num("PLATINUM_CONNECTION_MAX_SECS", 600)?),
+        })
     }
 }
 
