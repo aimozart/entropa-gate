@@ -120,11 +120,48 @@ test("what our own key signed in a wrong form is not taken either", async () => 
 test("a record under a good checkpoint whose own signature is wrong", async () => {
   await expect(world({ edit: { 1: { sig: "ab".repeat(3309) } }, keepSig: true }).w, 1, /record 1 of the ledger: the signature does not verify/);
 });
-test("a record of a later version: not checked, and never called different", async () => expect(world({ edit: { 1: { v: 2 } } }).w, 2, /newest copy of this program/));
+test("a record of a later version: not checked, and never called different", async () => expect(world({ edit: { 1: { v: 3 } } }).w, 2, /newest copy of this program/));
 test("only what stands under a good checkpoint can ask for a newer program", async () => {
   const wrap = (x) => { const p = Buffer.from(x); return Buffer.concat([Buffer.from([2]), u32(p.length), p, Buffer.from("\x01\0\0\0\x0awork.event", "latin1")]).toString("hex"); };
   for (const x of ['{"v":2}', "null", "7", "[]", '""', "{", '{"v":1}']) { const { w, l } = world(); l.records[1] = wrap(x); w[`${LEDGER}/work/ledger-0000.json`] = JSON.stringify(l); w[`https://${DOCS}/a/b.html`] = "evil"; await expect(w, 1, /DIFFERENT.*checkpoint 2 of the ledger/); }
-  for (const [x, code] of [["null", 1], ["7", 1], ["[]", 1], ['{"v":1}', 1], ['{"v":2}', 2]]) await expect(world({ raw: { 1: x } }).w, code, /record 1/);
+  for (const [x, code] of [["null", 1], ["7", 1], ["[]", 1], ['{"v":1}', 1], ['{"v":2}', 1], ['{"v":3}', 2]]) await expect(world({ raw: { 1: x } }).w, code, /record 1/);
+});
+// ---- version 2: a small ledger of our own, made event by event
+const keyId = blake3(Buffer.from(pubkey, "hex")).toString("hex").slice(0, 16), base = { v: 2, type: "entropa.event", key_id: keyId, ts: 1_800_000_000 };
+const names = (o) => ({ ...base, kind: "owner.names", ledger: "work", tenant: "acme", handle: null, synthetic: false, tenant_text: "A yard", handle_text: null, ...o });
+const word = (o) => ({ ...base, kind: "owner.word", list: "actor", word: "x-bot", text: "A program", ...o });
+const work = (w, o) => ({ ...base, kind: "work.event", tenant: "acme", handle: null, synthetic: false, actor: "builder-agent", agent: null, decision: "info", label: "code_change", reason: "none", work: w, subject_hash: blake3("entropa-work-subject-v1\0", canon(w)).toString("hex"), ...o });
+const first = (w) => ({ v: 1, kind: "work.event", ts: base.ts, work: w, subject_hash: blake3("entropa-work-subject-v1\0", canon(w)).toString("hex") });
+function world2(events, rows, { domain = {}, label = {} } = {}) {
+  const site = { "/index.html": "explorer", "/work/head.json": "old head" }, text = list(site, HOSTS[SCRYON]), rel = { event: "site_released", sha256: sha(text), subject: "orchestrator" };
+  const all = events.map((e) => (e === "release" ? work(rel, { actor: "orchestrator-agent" }) : e)), records = [], leaves = [], checkpoints = [], w = {}; let prev = "0".repeat(64);
+  const root = (l) => { if (l.length === 1) return l[0]; let k = 1; while (k * 2 < l.length) k *= 2; return blake3([1], root(l.slice(0, k)), root(l.slice(k))); };
+  all.forEach((e, i) => {
+    const c = Buffer.from(canon(e)), sig = sign(null, blake3((domain[i] ?? e.v) === 1 ? "entropa-explorer-event-v1\0" : "entropa-event-v2\0", u32(c.length), c), privateKey).toString("hex"), p = Buffer.from(canon({ ...e, sig })), k = Buffer.from(label[i] ?? e.kind);
+    const r = Buffer.concat([Buffer.from([2]), u32(p.length), p, Buffer.from([1]), u32(k.length), k]); records.push(r.toString("hex")); leaves.push(blake3([0], r));
+    const q = { counter: i + 1, prev, root: root(leaves).toString("hex"), size: i + 1, timestamp: base.ts }, g = Buffer.concat([Buffer.from("entropa-checkpoint-v2\0"), u64(i + 1), Buffer.from(prev, "hex"), Buffer.from(q.root, "hex"), u64(i + 1), u64(base.ts)]);
+    q.signature = sign(null, g, privateKey).toString("hex"); checkpoints.push(q); prev = blake3("entropa-checkpoint-chain-v2\0", g, q.signature).toString("hex");
+  });
+  Object.entries(site).forEach(([p, b]) => { w[LEDGER + p] = b; }); w[`${LEDGER}/`] = "explorer"; w[`${LEDGER}/work/sites/${sha(text)}.txt`] = text;
+  w[`${LEDGER}/work/ledger-0000.json`] = JSON.stringify({ records, checkpoints });
+  w[`${LEDGER}/work/head.json`] = JSON.stringify({ v: 1, generated_at: base.ts, key_id: keyId, size: all.length, root: checkpoints.at(-1)?.root, files: ["/work/ledger-0000.json"], rows: rows(leaves.map((l) => l.toString("hex")), rel) });
+  return w;
+}
+const note = { event: "finding", id: "n-1", severity: "low", subject: "builder" };
+const EVENTS = () => [first(note), names(), word(), work(note, { actor: "x-bot" }), work(note), names({ tenant: null, tenant_text: null, handle: "node-1", synthetic: true }), "release"];
+const ROWS = (l, rel) => { const n = { by: "builder", e: "finding", id: "n-1", sev: "low", t: base.ts }; return [{ i: 0, ...n }, { i: 1, t: base.ts, e: "owner.names", tenant: "acme", handle: null, synthetic: false, tenant_text: "A yard" }, { i: 2, t: base.ts, e: "owner.word", word: "x-bot", text: "A program" }, { i: 3, ...n, a: "x-bot" }, { i: 4, ...n },
+  { i: 5, t: base.ts, e: "owner.names", tenant: null, handle: "node-1", synthetic: true }, { i: 6, t: base.ts, by: "orchestrator", e: "site_released", h: rel.sha256 }].map((r, i) => ({ ...r, l: l[i] })); };
+test("version 2: names, own words and work, and the list that shows them", async () => {
+  await expect(world2(EVENTS(), ROWS), 0, /SAME {2}scryon\.entropa\.space: 1 of 1[\s\S]*7 records/, [SCRYON]);
+  for (const f of [(r) => { r[1].tenant = "other"; }, (r) => { r[1].tenant_text = "Other"; }, (r) => { delete r[1].tenant_text; }, (r) => { r[1].synthetic = true; }, (r) => { r[2].text = "Other"; }, (r) => { r[2].word = "x-other"; }, (r) => { delete r[3].a; }, (r) => { r[3].a = "x-other"; }, (r) => { r[4].a = "builder-agent"; }, (r) => { r[5].handle_text = "A node"; }, (r) => { r[5].tenant = "acme"; }])
+    await expect(world2(EVENTS(), (l, rel) => { const r = ROWS(l, rel); f(r); return r; }), 1, /the list of records on Scryon/, [SCRYON]);
+});
+test("version 2: what our own key signed in a wrong form is not taken", async () => {
+  const bad = async (events, text, o) => expect(world2([...events, "release"], () => [], o), 1, text, [SCRYON]);
+  await bad([names(), first(note)], /record 1 of the ledger: a version 1 record after/); await bad([first(note), work(note)], /record 1 of the ledger: a version 2 record before the names/); await bad([word(), names()], /record 0 of the ledger: a version 2 record before/);
+  for (const e of [work(note, { type: "explorer.event" }), work(note, { key_id: "0".repeat(16) }), work(note, { kind: "platinum.decision" }), { ...word(), kind: "owner.note" }]) await bad([names(), e], /record 1 of the ledger: not an entry/);
+  await bad([names(), work(note)], /record 1 of the ledger: not an entry/, { label: { 1: "owner.word" } }); await bad([names(), work(note)], /record 1 of the ledger: the signature does not verify/, { domain: { 1: 1 } });
+  await bad([names(), work(note, { subject_hash: "0".repeat(64) })], /record 1 of the ledger: its own hash differs/); await bad([names({ ts: "now" })], /record 0 of the ledger: its time/); await bad([{ ...names(), v: 1 }], /record 0 of the ledger: not an entry|its signature|does not verify/);
 });
 test("not reachable, or an error of the server, is no verdict", async () => {
   const { w } = world(), p = `https://${DOCS}/a/b.html`; w[p] = new TypeError("fetch failed"); await expect(w, 2, /not reachable/); w[p] = { status: 503 }; await expect(w, 2, /answers 503/);
