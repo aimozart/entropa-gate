@@ -235,7 +235,7 @@ async fn snapshot_read(
         let ledger = dir.join(sub);
         let mut writer = Some(writer);
         let mut copies = 0;
-        let mut asked: Option<Vec<WitnessReply>> = None;
+        let mut asked: Option<Asked> = None;
         let first = std::time::Instant::now();
         loop {
             let guard = writer
@@ -246,19 +246,24 @@ async fn snapshot_read(
             drop(guard);
             copies += 1;
             let answer = snap.and_then(|snap| {
-                // the witnesses are asked once for one export; a later copy gets what they said
-                if let Some(said) = &asked {
-                    keep_in_copy(&snap.dir().join(sub), sub, said);
-                } else if export {
+                // a later copy gets what the witnesses said, before they are asked about what is new in it
+                if let Some(a) = &asked {
+                    keep_in_copy(&snap.dir().join(sub), sub, &a.said);
+                }
+                if export && asked.as_ref().is_none_or(|a| !a.twice) {
                     let lease = lease.as_deref();
-                    asked = Some(ask_witnesses_outside_writer(
+                    let before = asked.as_ref();
+                    if let Some(a) = ask_witnesses_outside_writer(
                         &dir,
                         snap.dir(),
                         sub,
                         &write,
                         &flight,
                         lease,
-                    )?);
+                        before,
+                    )? {
+                        asked = Some(a);
+                    }
                 }
                 if let Some(p) = &pause {
                     p();
@@ -287,6 +292,18 @@ async fn snapshot_read(
     .into_response()
 }
 
+/// What one export asked the witnesses.
+struct Asked {
+    /// How many records the checkpoint covers that was sent.
+    size: usize,
+    /// The witnesses that gave an answer: only they are asked again, so that one that is down is waited for once.
+    answered: Vec<String>,
+    /// The newest statement of each, as kept.
+    said: Vec<WitnessReply>,
+    /// They were asked a second time: there is no third.
+    twice: bool,
+}
+
 /// An export's witness sync, without holding the writer while the witnesses are asked: what to send is read from the
 /// export's copy of the ledger, the witnesses are asked with no lock held, and only keeping their statements takes the
 /// writer again (briefly), in the live ledger and then in the copy, so the export carries them. Keeping never moves a
@@ -294,6 +311,9 @@ async fn snapshot_read(
 /// carries the statements already kept (never a wrong one; at worst fewer than possible). With a writer lease, the live
 /// ledger is written only while this server holds it (checked under the writer); while it does not hold the lease, the
 /// statements are kept in the export's copy only, since another server may be writing the live ledger.
+///
+/// `before` is what this export asked about an earlier copy: then only the witnesses that answered are asked, and only when this copy
+/// covers more records. None when nobody was asked now; a later copy may then ask.
 fn ask_witnesses_outside_writer(
     dir: &std::path::Path,
     copy: &std::path::Path,
@@ -301,32 +321,44 @@ fn ask_witnesses_outside_writer(
     write: &tokio::sync::Mutex<()>,
     flight: &std::sync::Mutex<()>,
     lease: Option<&Lease>,
-) -> Result<Vec<WitnessReply>, String> {
-    let urls = witness_urls_from_env()?;
+    before: Option<&Asked>,
+) -> Result<Option<Asked>, String> {
+    let urls = match before {
+        Some(b) => b.answered.clone(),
+        None => witness_urls_from_env()?,
+    };
     if urls.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let Ok(_asking) = flight.try_lock() else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let plan = match plan_sync(&copy.join(sub), &urls) {
-        Ok(Some(p)) => p,
-        Ok(None) => return Ok(Vec::new()),
+        Ok(Some(p)) if before.is_none_or(|b| p.size() > b.size) => p,
+        Ok(_) => return Ok(None),
         Err(e) => {
             eprintln!("witness sync ({sub}) failed: {e}");
-            return Ok(Vec::new());
+            return Ok(None);
         }
     };
+    let mut asked = Asked {
+        size: plan.size(),
+        answered: Vec::new(),
+        said: before.map(|b| b.said.clone()).unwrap_or_default(),
+        twice: before.is_some(),
+    };
     let mut replies = Vec::new();
-    for r in ask_witnesses(&plan) {
+    for (url, r) in urls.into_iter().zip(ask_witnesses(&plan)) {
         match r {
-            Ok(Some(reply)) => replies.push(reply),
-            Ok(None) => {}
+            Ok(reply) => {
+                asked.answered.push(url);
+                replies.extend(reply);
+            }
             Err(e) => eprintln!("witness sync ({sub}) failed: {e}"),
         }
     }
     if replies.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Some(asked));
     }
     let kept: Vec<_> = {
         let _writer = write.blocking_lock();
@@ -348,7 +380,11 @@ fn ask_witnesses_outside_writer(
         }
     };
     keep_in_copy(&copy.join(sub), sub, &kept);
-    Ok(kept)
+    asked
+        .said
+        .retain(|old| !kept.iter().any(|new| new.base == old.base));
+    asked.said.extend(kept);
+    Ok(Some(asked))
 }
 
 /// Put what the witnesses said into the copy of the ledger that is shown.
