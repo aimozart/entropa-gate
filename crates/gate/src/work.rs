@@ -1982,7 +1982,7 @@ fn revocation_warnings(dir: &Path, old: &Directory, new: &Directory) -> Vec<Stri
         return out;
     }
     let len = match approvals_log(dir) {
-        Ok(log) => Some(log.len()),
+        Ok((log, _)) => Some(log.len()),
         Err(e) => {
             out.push(format!("the approvals log cannot be read ({e}): whether each revocation is in force is not known"));
             None
@@ -2124,16 +2124,18 @@ fn parse_directory(text: &str) -> Result<Directory, &'static str> {
     Ok(d)
 }
 
-/// The approvals ledger as an in-memory log (records as stored), after its checkpoints are checked under the node key.
-fn approvals_log(dir: &Path) -> Res<TransparencyLog> {
-    let mut log = TransparencyLog::new();
+/// The approvals ledger as an in-memory log (records as stored) with the event in each record, after its checkpoints are checked under
+/// the node key. A record that is no approval event is refused by its number: a replay passes over it, but the files of another ledger,
+/// which the same key signed, may lie there.
+fn approvals_log(dir: &Path) -> Res<(TransparencyLog, Vec<SignedEvent>)> {
+    let (mut log, mut events) = (TransparencyLog::new(), Vec::new());
     let Some(store) = FileStore::open_if_there(&dir.join(APPROVALS)).map_err(|_| {
         GateError::Verify(
             "the approvals ledger does not match its checkpoints or is malformed".into(),
         )
     })?
     else {
-        return Ok(log);
+        return Ok((log, events));
     };
     let pubkey = node_pub(dir)?;
     for cp in store.any_checkpoints() {
@@ -2154,13 +2156,32 @@ fn approvals_log(dir: &Path) -> Res<TransparencyLog> {
         ));
     }
     for i in 0..store.len() {
-        log.append(
-            &store
-                .record(i)
-                .ok_or_else(|| GateError::Verify("record missing".into()))?,
-        );
+        let record = store
+            .record(i)
+            .ok_or_else(|| GateError::Verify("record missing".into()))?;
+        let event = decode_record(&record)
+            .ok()
+            .and_then(|(p, label)| Some((decode_approval(&p).ok()?, label?)))
+            .filter(|(e, label)| *label == format!("approval.{}", approval_kind(&e.event.body)))
+            .ok_or_else(|| {
+                GateError::Verify(format!(
+                    "the approvals ledger: record {i} is not an approval event, so the ledger is not used and nothing was recorded \
+                     (docs/RUNBOOK-FAILURES.md, \"Another ledger's files in the folder\")"
+                ))
+            })?;
+        events.push(event.0);
+        log.append(&record);
     }
-    Ok(log)
+    Ok((log, events))
+}
+/// The kind of an approval event, as it stands in the label of its record.
+fn approval_kind(body: &Body) -> &'static str {
+    match body {
+        Body::Request { .. } => "request",
+        Body::Approve { .. } => "approve",
+        Body::Deny { .. } => "deny",
+        Body::Consume => "consume",
+    }
 }
 
 fn reject_code(r: RejectReason) -> &'static str {
@@ -2211,21 +2232,8 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
         }
     }
     let directory = load_directory(dir).map_err(|_| WorkError::Refused("not_configured"))?;
-    let mut log = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
     // no checkpoint is signed over a record that is no approval event: another ledger's files may have been put here
-    let mut events = Vec::with_capacity(log.len());
-    for i in 0..log.len() {
-        let event = log
-            .record(i)
-            .and_then(|r| decode_record(r).ok())
-            .and_then(|(p, _)| decode_approval(&p).ok());
-        events.push(event.ok_or_else(|| {
-            WorkError::Io(format!(
-                "the approvals ledger: record {i} is not an approval event, so nothing was recorded (docs/RUNBOOK-FAILURES.md, \
-                 \"Another ledger's files in the folder\")"
-            ))
-        })?);
-    }
+    let (mut log, events) = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
     // a decision or consume is dated by its signer; it is recorded only when that time is not more than the clock skew
     // behind this node's clock, nor behind the newest event already recorded or this node's clock, whichever is earlier
     // (replay bounds the time only from above; an event dated up to the skew ahead must not lift the bar above the clock's)
@@ -2310,24 +2318,16 @@ pub fn approval_terms(dir: &Path, index: u64) -> Res<String> {
         .ok_or_else(missing)
 }
 
-/// Replay the approvals ledger under the current directory.
+/// Replay the approvals ledger under the current directory. Refused when a record in it is no approval event.
 pub fn approvals_state(dir: &Path, now: u64) -> Res<State> {
     let directory = load_directory(dir)
         .map_err(|e| GateError::Invalid(format!("no approvals directory: {e}")))?;
-    Ok(replay(&approvals_log(dir)?, &directory, now))
+    Ok(replay(&approvals_log(dir)?.0, &directory, now))
 }
 
 /// The recorded approval events, in ledger order, after the approvals ledger's checkpoints are checked.
 pub fn read_approvals(dir: &Path) -> Res<Vec<SignedEvent>> {
-    let log = approvals_log(dir)?;
-    let undecodable = || GateError::Verify("undecodable".into());
-    let mut out = Vec::new();
-    for i in 0..log.len() {
-        let (p, _) =
-            decode_record(log.record(i).ok_or_else(undecodable)?).map_err(|_| undecodable())?;
-        out.push(decode_approval(&p).map_err(|_| undecodable())?);
-    }
-    Ok(out)
+    Ok(approvals_log(dir)?.1)
 }
 
 // Unix only: owner and permission bits

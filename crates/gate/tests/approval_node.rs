@@ -281,3 +281,55 @@ fn an7_an_approvals_folder_with_a_record_that_is_no_approval_takes_no_event() {
         assert_eq!(files(), before);
     }
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn an8_a_record_that_is_no_approval_closes_every_door_of_the_approvals_ledger() {
+    use entropa_core::transparency_log::encode_record;
+    let p = people("8");
+    for what in [
+        "another ledger's record",
+        "an approval event under another label",
+        "an approval under the label of a denial",
+    ] {
+        let n = node(&p);
+        let (ask, yes, _) = pair(&p, &id_of(&n.dir));
+        record_approval(&n.dir, &ask, NOW).unwrap();
+        record_approval(&n.dir, &yes, NOW + 1).unwrap();
+        assert!(
+            matches!(merge_allowed(&n.dir, NOW + 2), GateDecision::Allowed { .. }),
+            "control"
+        );
+        let record = match what {
+            "another ledger's record" => encode_record("{}", Some("platinum.decision")),
+            "an approval under the label of a denial" => encode_record(&yes, Some("approval.deny")),
+            _ => encode_record(&yes, Some("work.event")),
+        }
+        .unwrap();
+        // the holder of the key put it there: the checkpoint over it is right
+        let seed = std::fs::read_to_string(n.dir.join("platinum.key")).unwrap();
+        let key = Probe::from_signing_key_hex(seed.trim()).unwrap();
+        entropa_nodecore::append_record_v2(&n.dir, "approvals", &key, &record, NOW + 2).unwrap();
+        let says = "record 2 is not an approval event";
+        let state = approvals_state(&n.dir, NOW + 3).map(|_| "a state");
+        let read = read_approvals(&n.dir).map(|_| "events");
+        let terms = entropa_gate::work::approval_terms(&n.dir, 0).map(|_| "terms");
+        for (door, r) in [("state", state), ("read", read), ("terms", terms)] {
+            let e = r.expect_err(&format!("{what}, {door}")).to_string();
+            assert!(e.contains(says), "{what}, {door}: {e}");
+        }
+        let e = format!("{:?}", record_approval(&n.dir, &yes, NOW + 3).unwrap_err());
+        assert!(e.contains(says), "{what}, record: {e}");
+        // a change of the directory goes on, and says that nobody knows which revocation is in force
+        let mut d = directory(&p);
+        d.revoke(&p.bob_id, 1);
+        let file = n._t.path().join("directory.json");
+        set_directory(&n.dir, &d).unwrap();
+        std::fs::copy(n.dir.join("approvals-directory.json"), &file).unwrap();
+        let said = entropa_gate::work::set_directory_file(&n.dir, &file)
+            .unwrap()
+            .join("\n");
+        assert!(said.contains(says), "{what}, directory: {said}");
+    }
+}

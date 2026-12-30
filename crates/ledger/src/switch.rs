@@ -28,6 +28,10 @@ const IN_THE_WAY: &str = "something that is not this program's stands at .lock.s
      needs room: a link, a file with a text in it, or a folder that holds something; look at it and move it away; nothing was written \
      (docs/RUNBOOK-FAILURES.md, \"A ledger with version 2 records\")";
 
+const LEFT_THERE: &str = "something that is not this program's stands at .lock.swap in the ledger's folder: a link, a file with a text in it, or \
+     a folder that holds something. This ledger takes version 2 records already, and the program keeps nothing there; look at it and move it \
+     away; nothing was written (docs/RUNBOOK-FAILURES.md, \"A ledger with version 2 records\")";
+
 /// Refuses to begin while [`BESIDE`] is something no switch leaves there: that is an empty folder or the old lock file, which is empty.
 pub(crate) fn way_is_free(dir: &Path) -> Result<(), LedgerError> {
     let beside = dir.join(BESIDE);
@@ -39,7 +43,9 @@ pub(crate) fn way_is_free(dir: &Path) -> Result<(), LedgerError> {
     if ours {
         Ok(())
     } else {
-        Err(LedgerError::Verify(IN_THE_WAY.into()))
+        let changed = lock_is_folder(dir);
+        let what = if changed { LEFT_THERE } else { IN_THE_WAY };
+        Err(LedgerError::Verify(what.into()))
     }
 }
 

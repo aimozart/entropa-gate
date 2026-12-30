@@ -9,6 +9,8 @@
 - **Held-out set**: test cases written by someone other than the person who built the code and kept sealed until one run.
 - **Set spent**: a held-out set that has been run once and is never run again, so it cannot be tuned against.
 - **Set flaw**: a mistake in a test set (not in the code under test), listed with the results and not counted against the code.
+- **Names, words and descriptions (version 2 records)**: what the key holder calls the owner and the node of a ledger, own words for labels, reasons, providers and writers (each begins with `x-`), and a short text about each. Signed by the key holder, checked by nobody.
+- **Record version**: the form of one event in a ledger. Version 1 has fixed words and says nothing about its owner; version 2 holds the owner's names and words. A ledger changes from 1 to 2 once and never back.
 - **Merkle tree**: a tree of hashes whose root commits to every record under it.
 - **Post-quantum cryptography (PQC)**: algorithms designed to resist attacks by a future quantum computer. A large enough quantum computer could break the classical RSA and elliptic-curve (ECC) signatures most systems use today. This project signs its records and checkpoints with ML-DSA-65, the NIST standard for signatures (FIPS 204). This is about the signatures only; it is not a claim that the software cannot be broken.
 - **ML-DSA-65**: a post-quantum (PQC) digital signature scheme (NIST FIPS 204, a NIST standard); used for checkpoints, tokens and release manifests.
