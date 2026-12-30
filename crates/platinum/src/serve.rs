@@ -185,13 +185,41 @@ async fn council_post(State(s): State<Shared>, body: String) -> (StatusCode, Str
     write_one(s, Ledger::Council, signer, body).await
 }
 
-/// How often a verify or export copies its ledger at most,
-const MAX_COPIES: u32 = 10;
-/// and how long after its first copy it still makes a new one.
-const COPY_AGAIN_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+/// A verify or export that could not use its copy waits before it makes the next one: this long at first, and each time twice as long,
+const FIRST_PAUSE: Duration = Duration::from_millis(5);
+/// until this long after its first copy, when it makes the last one.
+const COPY_AGAIN_FOR: Duration = Duration::from_secs(5);
+/// A ledger whose files stay as they were copied for this long is not being written: its fault is answered.
+const STILL_FOR: Duration = Duration::from_millis(300);
+
+/// Waits while another program may be writing the ledger, whose files were as `was` when they were copied. False when no new copy is to
+/// be made: nothing has changed, or the time since `first` is up. To be called without the writer, and on a thread of its own.
+fn worth_another_copy(
+    ledger: &std::path::Path,
+    was: &Files,
+    first: std::time::Instant,
+    pause: &mut Duration,
+) -> bool {
+    let since = std::time::Instant::now();
+    loop {
+        let left = COPY_AGAIN_FOR.saturating_sub(first.elapsed());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(left.min(*pause));
+        *pause = pause.saturating_mul(2);
+        if files_of(ledger) != *was {
+            return true;
+        }
+        if since.elapsed() >= STILL_FOR {
+            return false;
+        }
+    }
+}
 
 /// The length and time of the files that a writer of records changes; None for one that is not there.
-fn files_of(ledger: &std::path::Path) -> [Option<(u64, Option<std::time::SystemTime>)>; 3] {
+type Files = [Option<(u64, Option<std::time::SystemTime>)>; 3];
+fn files_of(ledger: &std::path::Path) -> Files {
     ["records.log", "checkpoints.log", "ledger.id"].map(|f| {
         let m = std::fs::metadata(ledger.join(f)).ok()?;
         Some((m.len(), m.modified().ok()))
@@ -234,7 +262,7 @@ async fn snapshot_read(
         let pubkey = pubkey?;
         let ledger = dir.join(sub);
         let mut writer = Some(writer);
-        let mut copies = 0;
+        let mut wait = FIRST_PAUSE;
         let mut asked: Option<Asked> = None;
         let first = std::time::Instant::now();
         loop {
@@ -244,7 +272,6 @@ async fn snapshot_read(
             let was = files_of(&ledger);
             let snap = snapshot(&dir, sub);
             drop(guard);
-            copies += 1;
             let answer = snap.and_then(|snap| {
                 // a later copy gets what the witnesses said, before they are asked about what is new in it
                 if let Some(a) = &asked {
@@ -276,9 +303,8 @@ async fn snapshot_read(
                 }
             });
             // our own writers wait while the copy is made, another program does not: the copy may end in the middle of what it writes.
-            // Then a file of the ledger has changed since, and a new copy is judged. A fault that stays is answered as it is.
-            let again = copies < MAX_COPIES && first.elapsed() < COPY_AGAIN_FOR;
-            if answer.is_ok() || !again || files_of(&ledger) == was {
+            // Then a file of the ledger changes, and a new copy is judged. A fault that stays is answered as it is.
+            if answer.is_ok() || !worth_another_copy(&ledger, &was, first, &mut wait) {
                 return answer;
             }
         }

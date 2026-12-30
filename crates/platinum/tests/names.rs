@@ -515,15 +515,20 @@ async fn nm11_an_export_beside_other_programs_holds_what_its_verdict_counts() {
     let app = router_with(d.clone(), Ok(signer(&d, Ledger::Decisions)), no(), no());
     assert_eq!(log(&d, 0, "nl_query").0, 0);
     let dir = d.clone();
+    // it writes until 5 exports were judged beside it, however slow the machine is
+    let judged = Arc::new(AtomicU64::new(0));
+    let enough = judged.clone();
     let other = tokio::task::spawn_blocking(move || {
         names(&dir);
         let k = signer(&dir, Ledger::Decisions);
-        for n in 1..150 {
+        let (mut n, start) = (1, std::time::Instant::now());
+        while n < 150 || (enough.load(Ordering::SeqCst) < 5 && start.elapsed().as_secs() < 60) {
             log_with(&dir, &*k, &request(n, "chat")).unwrap();
+            n += 1;
         }
         word(&dir, "x-a");
+        n
     });
-    let mut judged = 0;
     while !other.is_finished() {
         let (s, text) = call(&app, "GET", "/v1/export", String::new()).await;
         assert_eq!(s, StatusCode::OK, "{text}");
@@ -537,11 +542,13 @@ async fn nm11_an_export_beside_other_programs_holds_what_its_verdict_counts() {
         assert_eq!(v["verified"], holds.as_str());
         let (s, text) = call(&app, "GET", "/v1/verify", String::new()).await;
         assert_eq!(s, StatusCode::OK, "{text}");
-        judged += 1;
+        judged.fetch_add(1, Ordering::SeqCst);
     }
-    other.await.unwrap();
-    assert!(judged >= 5, "only {judged}");
-    sound(&d, 152);
+    let requests = other.await.unwrap();
+    let judged = judged.load(Ordering::SeqCst);
+    assert!(judged >= 5, "only {judged} exports in 60 seconds");
+    // and the two of the settings
+    sound(&d, usize::try_from(requests).unwrap() + 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

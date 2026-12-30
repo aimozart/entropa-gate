@@ -141,19 +141,31 @@ fn witness() -> String {
     format!("http://127.0.0.1:{port}")
 }
 
+/// The answer of the server, which must come within a minute. A request that hangs also holds the runtime of its test at its end, so the
+/// whole program is ended, with a message that the test harness does not keep back.
+async fn in_time<T>(answer: impl std::future::Future<Output = T>) -> T {
+    match tokio::time::timeout(std::time::Duration::from_secs(60), answer).await {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = std::io::stderr().write_all(b"a request was not answered within 60 seconds\n");
+            std::process::exit(101)
+        }
+    }
+}
+
 async fn call(app: &axum::Router, method: &str, path: &str, body: &str) -> (StatusCode, String) {
-    let r = app
-        .clone()
-        .oneshot(
+    let r = in_time(
+        app.clone().oneshot(
             Request::builder()
                 .method(method)
                 .uri(path)
                 .header("content-type", "application/json")
                 .body(Body::from(body.to_string()))
                 .unwrap(),
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await
+    .unwrap();
     let s = r.status();
     let b = axum::body::to_bytes(r.into_body(), usize::MAX)
         .await
@@ -214,8 +226,10 @@ async fn sw2_with_the_lease_an_export_keeps_witness_statements_in_the_live_ledge
     assert_eq!(v["witnesses"].as_array().map(Vec::len), Some(1), "{b}");
 }
 
-/// Another program is in the middle of a write again and again, so an export often needs a second copy: after a copy that could not be
-/// made, and after one without its last checkpoint. Whichever copy is shown carries the statement of the witness that was asked.
+/// Another program is in the middle of a write when an export is asked for: a link is in the way, or the checkpoints end early. It is
+/// done a little later, at another moment in every round, so the export may see all of it, a part or nothing. An export that was refused
+/// while that lasted is asked for once more when it is over. So every round gives an export, on a machine of any speed, and whichever
+/// copy it shows carries what the witness said about its own last checkpoint.
 // Unix only: makes a link
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -232,37 +246,43 @@ async fn sw3_an_export_that_copies_again_still_carries_what_the_witness_said() {
     }
     let no = || Err("no key".to_string());
     let app = router_with_lease(d.clone(), Ok(Arc::new(key)), no(), no(), Some(mine));
-    let stop = Arc::new(AtomicU64::new(0));
-    let (dir, s) = (d.join("ledger"), stop.clone());
-    let other = std::thread::spawn(move || {
-        let (file, link) = (dir.join("checkpoints.log"), dir.join("in-the-way"));
-        let whole = std::fs::read(&file).unwrap();
-        let first = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
-        let wait = || std::thread::sleep(std::time::Duration::from_millis(3));
-        while s.load(Ordering::SeqCst) == 0 {
+    let (file, link) = (
+        d.join("ledger/checkpoints.log"),
+        d.join("ledger/in-the-way"),
+    );
+    let whole = std::fs::read(&file).unwrap();
+    let line = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
+    let (mut wrong, mut asked_twice) = (Vec::new(), 0);
+    for round in 0..24u64 {
+        let (in_the_way, keep) = [(true, line), (false, line), (false, 0), (false, line / 2)]
+            [usize::try_from(round % 4).unwrap()];
+        std::fs::write(&file, &whole[..keep]).unwrap();
+        if in_the_way {
             std::os::unix::fs::symlink("nowhere", &link).unwrap();
-            std::fs::write(&file, &whole[..first]).unwrap();
-            wait();
-            std::fs::remove_file(&link).unwrap();
-            wait();
-            std::fs::write(&file, &whole).unwrap();
-            wait();
         }
-    });
-    // 40 calls, and on a machine on which fewer than 5 of them gave an export, more, for a minute at most
-    let start = std::time::Instant::now();
-    let (mut shown, mut without, mut calls) = (0, 0, 0);
-    while (calls < 40 || shown < 5) && start.elapsed().as_secs() < 60 {
-        calls += 1;
-        let (s, b) = call(&app, "GET", "/v1/export", "").await;
-        if s == StatusCode::OK {
-            let v: Value = serde_json::from_str(&b).unwrap();
-            shown += 1;
-            without += usize::from(v["witnesses"].as_array().unwrap().is_empty());
+        let (f, l, w) = (file.clone(), link.clone(), whole.clone());
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(round * 2));
+            if in_the_way {
+                std::fs::remove_file(&l).unwrap();
+            }
+            std::fs::write(&f, &w).unwrap();
+        });
+        let (mut s, mut b) = call(&app, "GET", "/v1/export", "").await;
+        other.join().unwrap();
+        if s != StatusCode::OK {
+            // answered while the other program was still at it; now nothing is in the way
+            asked_twice += 1;
+            (s, b) = call(&app, "GET", "/v1/export", "").await;
+        }
+        assert_eq!(s, StatusCode::OK, "round {round}: {b}");
+        let v: Value = serde_json::from_str(&b).unwrap();
+        let said = v["witnesses"].as_array().unwrap().iter();
+        let sizes: Vec<_> = said.map(|w| w["size"].as_u64()).collect();
+        if sizes.last() != Some(&Some(2)) {
+            wrong.push(format!("round {round}: {sizes:?}"));
         }
     }
-    stop.store(1, Ordering::SeqCst);
-    other.join().unwrap();
-    assert!(shown >= 5, "only {shown} exports were made");
-    assert_eq!(without, 0, "of {shown}");
+    println!("{asked_twice} of 24 were asked for twice");
+    assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
 }

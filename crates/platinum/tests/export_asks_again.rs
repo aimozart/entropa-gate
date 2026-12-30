@@ -1,6 +1,7 @@
 //! An export of a ledger that another program is writing may need a second copy. The witnesses are asked about the copy that is shown:
 //! again when the first copy gave nothing to ask with, and once more when the copy shown covers more records than was asked for; a
-//! witness that gave no answer is not waited for twice. The step between the copies is held by the pause hook, so nothing here is a
+//! witness that gave no answer is not waited for twice. Between two copies there is a pause, so that a write of another program is over.
+//! The step between the copies is held by the pause hook, so nothing here is a
 //! race. Fake witnesses on loopback, synthetic keys only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use axum::body::Body;
@@ -25,6 +26,18 @@ static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn key(seed: &str) -> Probe {
     Probe::from_signing_key_hex(&seed.repeat(32)).unwrap()
+}
+
+/// The answer of the server, which must come within a minute. A request that hangs also holds the runtime of its test at its end, so the
+/// whole program is ended, with a message that the test harness does not keep back.
+async fn in_time<T>(answer: impl std::future::Future<Output = T>) -> T {
+    match tokio::time::timeout(std::time::Duration::from_secs(60), answer).await {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = std::io::stderr().write_all(b"a request was not answered within 60 seconds\n");
+            std::process::exit(101)
+        }
+    }
 }
 
 /// What a witness was asked to sign: the size, and how many hashes prove that it extends what the witness saw before.
@@ -141,7 +154,7 @@ async fn export(d: &Path, urls: &[String], first: fn(&str) -> String) -> Vec<u64
         }),
     );
     let ask = Request::get("/v1/export").body(Body::empty()).unwrap();
-    let r = app.oneshot(ask).await.unwrap();
+    let r = in_time(app.oneshot(ask)).await.unwrap();
     let status = r.status();
     let b = axum::body::to_bytes(r.into_body(), usize::MAX)
         .await
@@ -258,7 +271,7 @@ async fn ea4_without_the_lease_the_second_question_still_builds_on_the_first_ans
         Some(Arc::new(lease)),
     );
     let ask = Request::get("/v1/export").body(Body::empty()).unwrap();
-    let r = app.oneshot(ask).await.unwrap();
+    let r = in_time(app.oneshot(ask)).await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let b = axum::body::to_bytes(r.into_body(), usize::MAX)
         .await
@@ -268,4 +281,170 @@ async fn ea4_without_the_lease_the_second_question_still_builds_on_the_first_ans
     assert_eq!(said.last().unwrap()["size"], 2, "its own last checkpoint");
     assert_eq!(*asked.lock().unwrap(), [(1, 0), (2, 1)]);
     assert!(!d.join("ledger/witness-state.json").exists(), "kept live");
+}
+
+/// A ledger that another program is writing to: as long as `busy` says so, every copy finds another unusable line where the checkpoints
+/// are, and then the file is whole again. The answer to an export of it, how many copies were made, and how long it took. While it
+/// runs `meanwhile` gets the server and the count of the copies.
+async fn beside_a_write<F: std::future::Future<Output = ()>>(
+    d: &Path,
+    busy: impl Fn(std::time::Duration) -> bool + Send + Sync + 'static,
+    meanwhile: impl FnOnce(axum::Router, Arc<AtomicU32>) -> F,
+) -> (StatusCode, Value, u32, std::time::Duration) {
+    let signer = load_probe_for(d, Ledger::Decisions).unwrap().0;
+    for _ in 0..2 {
+        entropa_platinum::log_with(d, &signer, DEC).unwrap();
+    }
+    let file = d.join("ledger/checkpoints.log");
+    let whole = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "x\n").unwrap();
+    let copies = Arc::new(AtomicU32::new(0));
+    let (seen, start) = (copies.clone(), std::time::Instant::now());
+    let evidence = load_probe_for(d, Ledger::Evidence).map(|k| Arc::new(k.0) as _);
+    let app = router_with_read_pause(
+        d.to_path_buf(),
+        Ok(Arc::new(signer)),
+        evidence.map_err(|e| format!("{e:?}")),
+        Err("no key".to_string()),
+        Arc::new(move || {
+            let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+            if busy(start.elapsed()) {
+                std::fs::write(&file, "x\n".repeat(n as usize + 1)).unwrap();
+            } else {
+                std::fs::write(&file, &whole).unwrap();
+            }
+        }),
+    );
+    let ask = Request::get("/v1/export").body(Body::empty()).unwrap();
+    let export = async {
+        let r = in_time(app.clone().oneshot(ask)).await.unwrap();
+        let took = start.elapsed();
+        let status = r.status();
+        let b = axum::body::to_bytes(r.into_body(), usize::MAX);
+        let v = serde_json::from_slice(&b.await.unwrap()).unwrap_or_default();
+        (status, v, took)
+    };
+    let both = async { tokio::join!(export, meanwhile(app.clone(), copies.clone())) };
+    let ((status, v, took), ()) = in_time(both).await;
+    (status, v, copies.load(Ordering::SeqCst), took)
+}
+async fn nothing(_: axum::Router, _: Arc<AtomicU32>) {}
+
+#[tokio::test]
+async fn ea5_a_write_that_is_over_after_50_ms_ends_in_an_export_with_the_statement() {
+    let _one = ONE.lock().await;
+    for (i, ms) in [10, 50, 400].into_iter().enumerate() {
+        let (url, asked) = witness("c6", true);
+        std::env::set_var("WITNESS_URLS", url);
+        let d = node(&format!("over-{i}"));
+        let (status, v, copies, _) = beside_a_write(&d, move |t| t.as_millis() < ms, nothing).await;
+        assert_eq!(status, StatusCode::OK, "{ms} ms, {copies} copies");
+        assert_eq!(v["witnesses"][0]["size"], 2, "{ms} ms: its own checkpoint");
+        assert_eq!(*asked.lock().unwrap(), [(2, 0)], "{ms} ms");
+    }
+}
+
+/// Refused in the end, after about 5 seconds and a dozen copies at most. A busy machine gets three tries for the upper bound.
+#[tokio::test]
+async fn ea6_a_write_that_never_ends_is_refused_after_five_seconds() {
+    let _one = ONE.lock().await;
+    std::env::set_var("WITNESS_URLS", "");
+    let mut slow = Vec::new();
+    for i in 0..3 {
+        let d = node(&format!("never-{i}"));
+        let (status, _, copies, took) = beside_a_write(&d, |_| true, nothing).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(took.as_secs() >= 4, "given up after {took:?}");
+        assert!(copies <= 12, "{copies} copies");
+        if took.as_secs() < 7 {
+            return;
+        }
+        slow.push(took);
+    }
+    panic!("{slow:?}");
+}
+
+/// The pause holds up nobody: this test has one thread for all requests, and a write to another ledger of the same server, which takes
+/// the same writer lock, is answered in the last and longest pause (2.4 seconds), not at its end. A busy machine gets three tries.
+#[tokio::test]
+async fn ea7_another_request_is_served_while_an_export_waits_for_a_write_to_end() {
+    const EV: &str = r#"{"kind":"evidence.control_check","label":"rls_test","decision":"allow","reason":"check_passed","control":"hipaa_164_312_a1","total":25,"passed":25,"flagged":0,"detail":"no rows","run_id":"run-1"}"#;
+    let _one = ONE.lock().await;
+    std::env::set_var("WITNESS_URLS", "");
+    let mut before_the_end = Vec::new();
+    for i in 0..3 {
+        let d = node(&format!("meanwhile-{i}"));
+        let answered = Arc::new(Mutex::new(None));
+        let at = answered.clone();
+        let (status, _, copies, _) = beside_a_write(
+            &d,
+            |_| true,
+            |app, copies| async move {
+                let start = std::time::Instant::now();
+                while copies.load(Ordering::SeqCst) < 10 {
+                    // a machine too slow for 10 copies has shown nothing in this try
+                    if start.elapsed().as_secs() >= 10 {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                let health = Request::get("/healthz").body(Body::empty()).unwrap();
+                let r = app.clone().oneshot(health).await.unwrap();
+                assert_eq!(r.status(), StatusCode::OK);
+                let write = Request::post("/v1/evidence").body(Body::from(EV)).unwrap();
+                assert_eq!(app.oneshot(write).await.unwrap().status(), StatusCode::OK);
+                *at.lock().unwrap() = Some(std::time::Instant::now());
+            },
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(copies <= 12, "{copies} copies");
+        let before = answered.lock().unwrap().map(|t| t.elapsed());
+        if before.is_some_and(|t| t.as_secs() >= 1) {
+            return;
+        }
+        before_the_end.push((copies, before));
+    }
+    panic!("answered only when the pause was over, or not asked: {before_the_end:?}");
+}
+
+/// A write in which nothing moves for a moment is waited for too: the first copy finds a line that is none, and the right one comes 50 ms after it. A
+/// busy machine gets three tries.
+#[tokio::test]
+async fn ea8_a_write_that_stands_still_for_a_moment_is_waited_for() {
+    let _one = ONE.lock().await;
+    let (url, _) = witness("c6", true);
+    std::env::set_var("WITNESS_URLS", url);
+    let mut said = Vec::new();
+    for i in 0..3 {
+        let d = node(&format!("still-{i}"));
+        let signer = load_probe_for(&d, Ledger::Decisions).unwrap().0;
+        entropa_platinum::log_with(&d, &signer, DEC).unwrap();
+        let file = d.join("ledger/checkpoints.log");
+        let whole = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, "x\n").unwrap();
+        let rest = Mutex::new(Some((file, whole)));
+        let no = || Err("no key".to_string());
+        let app = router_with_read_pause(
+            d,
+            Ok(Arc::new(signer)),
+            no(),
+            no(),
+            Arc::new(move || {
+                if let Some((file, whole)) = rest.lock().unwrap().take() {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        std::fs::write(&file, &whole).unwrap();
+                    });
+                }
+            }),
+        );
+        let ask = Request::get("/v1/export").body(Body::empty()).unwrap();
+        let status = in_time(app.oneshot(ask)).await.unwrap().status();
+        if status == StatusCode::OK {
+            return;
+        }
+        said.push(status);
+    }
+    panic!("{said:?}");
 }
