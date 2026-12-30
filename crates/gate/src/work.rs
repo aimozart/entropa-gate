@@ -9,7 +9,7 @@
 //! `work-revocations.bin`, `approvals-directory.json`, and `outbox/` (events waiting to be appended; `outbox/done/` keeps every queued event
 //! once it is appended: nothing is deleted).
 use crate::keys::load;
-use crate::{GateError, Res};
+use crate::{owner, GateError, Res};
 use entropa_approvals::{
     append_event, decode as decode_approval, replay, ActionClass, Actor, Body, Directory,
     RejectReason, Role, SignedEvent, State,
@@ -18,13 +18,15 @@ use entropa_core::key_read::HeldLock;
 use entropa_core::merkle::{leaf_hash, root as merkle_root};
 use entropa_core::transparency_log::{decode_record, TransparencyLog};
 use entropa_core::Probe;
+use entropa_ledger::header::says_records_2;
 use entropa_ledger::{
-    decode_any, work_fields, EventFields, FileStore, Handle, Kind, LedgerError, LedgerStore,
-    Severity, WorkCode, WorkMeta,
+    decode_any, is_own_word, work_fields, BodyV2, FileStore, Handle, Kind, LedgerError, LedgerKind,
+    LedgerStore, OwnerNames, Severity, WordList, WorkCode, WorkMeta, WorkV2, ACTORS_V2,
+    HOLDS_VERSION_2,
 };
 use entropa_nodecore::{
-    append_record_v2, append_v2_to, covered_records, last_record_is_of, open_verified, NodeError,
-    Receipt, StoreStage,
+    append_record_v2, append_v2_to, covered_records, knows, last_record_is_of, open_verified,
+    LedgerV2, NodeError, Receipt, StoreStage, SWITCH_STOPPED,
 };
 use entropa_tokens::{verify_a_seen, Policy, RevocationsSeen, Trust};
 use serde_json::{json, Map, Value};
@@ -61,7 +63,7 @@ const REV_MAX_AGE: u64 = 30 * 86_400;
 /// The largest request or approval event read (bytes).
 pub const MAX_WORK_REQUEST: usize = 16 * 1024;
 
-const WORK: &str = "work";
+pub(crate) const WORK: &str = "work";
 const APPROVALS: &str = "approvals";
 
 /// Why a work record or approval was not written.
@@ -164,9 +166,22 @@ pub fn configure(
     audience: &str,
     subjects: &[(&str, Handle)],
 ) -> Res<()> {
-    if ["work-trust.json", "node.pub"]
-        .iter()
-        .any(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
+    configure_writers(dir, issuer_pubkey_hex, audience, &strings(subjects), false)
+}
+
+/// [`configure`] with each writer as its wire string, which may be an own word: the caller has asked [`writer_known`]. With `replace` it
+/// is [`configure_replace`].
+pub(crate) fn configure_writers(
+    dir: &Path,
+    issuer_pubkey_hex: &str,
+    audience: &str,
+    subjects: &[(&str, &str)],
+    replace: bool,
+) -> Res<()> {
+    if !replace
+        && ["work-trust.json", "node.pub"]
+            .iter()
+            .any(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
     {
         return Err(GateError::Invalid(
             "already configured: replacing the trust needs --replace".into(),
@@ -182,14 +197,54 @@ pub fn configure_replace(
     audience: &str,
     subjects: &[(&str, Handle)],
 ) -> Res<()> {
-    write_trust(dir, issuer_pubkey_hex, audience, subjects)
+    write_trust(dir, issuer_pubkey_hex, audience, &strings(subjects))
+}
+
+fn strings<'a>(subjects: &[(&'a str, Handle)]) -> Vec<(&'a str, &'static str)> {
+    subjects.iter().map(|(s, h)| (*s, h.as_str())).collect()
+}
+
+/// Whether the work ledger of this node takes records by `writer`, a handle or an own word; if not, why, and which command helps.
+pub(crate) fn writer_known(dir: &Path, writer: &str) -> Result<(), &'static str> {
+    if ACTORS_V2.contains(&writer) {
+        return Ok(());
+    }
+    let at = dir.join(WORK);
+    let switched = owner::is_switched(&at);
+    match (is_own_word(writer), switched) {
+        (true, true) => {
+            let rules = FileStore::open_if_there(&at)
+                .ok()
+                .flatten()
+                .and_then(|s| owner::rules_of(&s, LedgerKind::Work).ok());
+            match rules {
+                Some(r) if knows(&r, WordList::Actor, writer) => Ok(()),
+                Some(_) => Err("the writer is an own word that the work ledger does not define: define it first, with `entropa-gate word --ledger work --list actor`"),
+                None => Err("the writer is an own word, and the work ledger that defines it cannot be read now: see `entropa-gate work verify`"),
+            }
+        }
+        (true, false) => Err("the writer is an own word, and only a work ledger of version 2 records has those: give its names first, with `entropa-gate names --ledger work`, then define the word, with `entropa-gate word`"),
+        (false, _) if Handle::parse(writer).is_none() => Err("unknown handle"),
+        (false, true) => Err("the writer is a handle that version 2 records do not have: give this subject another one, with `entropa-gate work configure --replace`"),
+        (false, false) => Ok(()),
+    }
+}
+
+/// The writers this node's trust file names; none while it was never configured.
+pub(crate) fn writers(dir: &Path) -> Res<Vec<String>> {
+    if std::fs::symlink_metadata(dir.join("work-trust.json")).is_err() {
+        return Ok(Vec::new());
+    }
+    node_trust(dir)
+        .map(|t| t.subjects.into_values().collect())
+        .ok_or_else(|| GateError::Io("work-trust.json does not read".into()))
 }
 
 fn write_trust(
     dir: &Path,
     issuer_pubkey_hex: &str,
     audience: &str,
-    subjects: &[(&str, Handle)],
+    subjects: &[(&str, &str)],
 ) -> Res<()> {
     let probe = load(dir)?;
     if Trust::default().add(issuer_pubkey_hex).is_empty() {
@@ -200,7 +255,7 @@ fn write_trust(
         if !short_name(name) {
             return Err(GateError::Invalid("subject: not a short name".into()));
         }
-        s.insert((*name).to_string(), json!(h.as_str()));
+        s.insert((*name).to_string(), json!(h));
     }
     let v = trust_text(issuer_pubkey_hex, audience, s);
     replace_file(dir, "work-trust.json", v.as_bytes())?;
@@ -396,10 +451,16 @@ fn list_in_force(dir: &Path) -> Result<(Vec<u8>, RevocationsSeen), WorkError> {
     Ok((list, seen))
 }
 
+/// Whether `s` has the form of a writer: a handle, or an own word (which the ledger may still not define).
+fn is_writer(s: &str) -> bool {
+    Handle::parse(s).is_some() || is_own_word(s)
+}
+
 struct NodeTrust {
     issuer: String,
     audience: String,
-    subjects: BTreeMap<String, Handle>,
+    /// The writer each subject writes as: a handle or an own word.
+    subjects: BTreeMap<String, String>,
 }
 /// The largest work trust file read (bytes).
 pub const MAX_TRUST_FILE: u64 = 64 * 1024;
@@ -429,7 +490,8 @@ fn node_trust(dir: &Path) -> Option<NodeTrust> {
     }
     let mut subjects = BTreeMap::new();
     for (k, h) in v["subjects"].as_object()? {
-        subjects.insert(k.clone(), Handle::parse(h.as_str()?)?);
+        let h = h.as_str().filter(|h| is_writer(h))?;
+        subjects.insert(k.clone(), h.to_string());
     }
     Some(NodeTrust {
         issuer: v["issuer"].as_str()?.to_string(),
@@ -585,7 +647,7 @@ pub fn record_work(
     // a list older than the newest one taken from its issuer key is refused (`revocation_stale`)
     let verified = verify_a_seen(token, &t, &policy, Some(&revocations), None, &seen)
         .map_err(|d| WorkError::Refused(d.as_str()))?;
-    let handle = *trust
+    let writer = trust
         .subjects
         .get(&verified.claims.subject)
         .ok_or(WorkError::Refused("unknown_subject"))?;
@@ -598,13 +660,15 @@ pub fn record_work(
     {
         return Err(WorkError::Refused("action_not_allowed"));
     }
+    // said here, and not found out by an event that waits: no later try would record it
+    writer_known(dir, writer).map_err(|why| WorkError::Io(why.into()))?;
     meta.subject = verified.claims.subject.clone();
     meta.token_id = verified.token_id.clone();
     if entropa_ledger::work_shape(&meta).is_err() {
         return Err(WorkError::Refused("bad_event"));
     }
     // what is kept in the outbox: the checked work block, the handle and the time (never the token)
-    let pending = json!({"handle": handle.as_str(), "ts": ts, "work": work_json(&meta)});
+    let pending = json!({"handle": writer, "ts": ts, "work": work_json(&meta)});
     // older events waiting in the outbox go first; if they cannot, this one waits behind them
     let mut ledger = WorkLedger::default();
     if let Err(e) = ledger.replay_outbox(dir) {
@@ -1109,9 +1173,39 @@ struct WorkLedger {
     open: Option<OpenLedger>,
 }
 
+/// The writer of the version the ledger holds.
+enum Writer {
+    V1(FileStore),
+    V2(LedgerV2),
+}
+
+impl Writer {
+    fn open(at: &Path, pubkey_hex: &str) -> Result<Writer, LedgerError> {
+        let version_2 = || says_records_2(at).unwrap_or(false);
+        let v2 = || LedgerV2::open(at, is_work, pubkey_hex).map(Writer::V2);
+        if version_2() {
+            return v2();
+        }
+        match FileStore::open_to_append_as(at, pubkey_hex) {
+            // switched by another program since it was looked at
+            Err(LedgerError::Verify(m)) if m == HOLDS_VERSION_2 && version_2() => v2(),
+            r => r.map(Writer::V1),
+        }
+    }
+    fn store(&self) -> &FileStore {
+        match self {
+            Writer::V1(s) => s,
+            Writer::V2(l) => l.store(),
+        }
+    }
+}
+fn is_work(k: Kind) -> bool {
+    k == Kind::WorkEvent
+}
+
 /// An open work store with the events it holds.
 struct OpenLedger {
-    store: FileStore,
+    writer: Writer,
     /// Each event's identity and the first record that holds it, up to the first record that does not decode.
     events: HashMap<String, usize>,
     /// The first record that does not decode, if there is one.
@@ -1121,8 +1215,8 @@ struct OpenLedger {
 impl OpenLedger {
     /// Opens it for the node's key `pubkey_hex`. What a ledger under another key's checkpoint holds is not asked for either.
     fn open(dir: &Path, pubkey_hex: &str) -> Result<OpenLedger, WorkError> {
-        let store =
-            FileStore::open_to_append_as(&dir.join(WORK), pubkey_hex).map_err(|e| match e {
+        let writer =
+            Writer::open(&dir.join(WORK), pubkey_hex).map_err(|e| match e {
                 // more than one record without a checkpoint, or a last one of another key: waiting does not help, a person has to look
                 LedgerError::Verify(m) => WorkError::Io(NodeError::Verify(m).to_string()),
                 LedgerError::Corrupt(m) => waits(&format!(
@@ -1132,13 +1226,14 @@ impl OpenLedger {
                 _ => WorkError::Queued,
             })?;
         let mut l = OpenLedger {
-            store,
+            writer,
             events: HashMap::new(),
             undecodable: None,
         };
-        for i in 0..l.store.len() {
+        for i in 0..l.writer.store().len() {
             let ev = l
-                .store
+                .writer
+                .store()
                 .record(i)
                 .and_then(|rec| decode_record(&rec).ok())
                 .and_then(|(payload, _)| decode_any(&payload).ok());
@@ -1158,8 +1253,8 @@ impl OpenLedger {
     /// that does not decode is an error: that record might hold it.
     fn holds(&self, key: &str, holds: Holds) -> Result<bool, WorkError> {
         let upto = match holds {
-            Holds::Covered => covered_records(&self.store),
-            Holds::Any => self.store.len(),
+            Holds::Covered => covered_records(self.writer.store()),
+            Holds::Any => self.writer.store().len(),
         };
         if self.events.get(key).is_some_and(|i| *i < upto) {
             return Ok(true);
@@ -1174,13 +1269,32 @@ impl OpenLedger {
     fn append(
         &mut self,
         signer: &Probe,
-        fields: &EventFields,
+        key_id: &str,
+        (writer, ts, meta): (&str, u64, WorkMeta),
         key: String,
     ) -> Result<Receipt, NodeError> {
-        let covered = covered_records(&self.store);
-        let uncovered = covered < self.store.len();
-        last_record_is_of(&self.store, |k| k == Kind::WorkEvent)?;
-        let r = append_v2_to(&mut self.store, signer, fields)?;
+        let covered = covered_records(self.writer.store());
+        let uncovered = covered < self.writer.store().len();
+        let r = match &mut self.writer {
+            Writer::V1(store) => {
+                let handle = Handle::parse(writer).ok_or_else(|| {
+                    NodeError::Invalid("a version 1 ledger has no own words".into())
+                })?;
+                let fields = work_fields(meta, handle, key_id, ts)
+                    .map_err(|_| NodeError::Io("an outbox entry is malformed".into()))?;
+                last_record_is_of(store, is_work)?;
+                append_v2_to(store, signer, &fields)?
+            }
+            Writer::V2(l) => {
+                let whose = l.names().map(OwnerNames::whose);
+                let work = WorkV2 {
+                    whose: whose.ok_or_else(|| NodeError::Verify(SWITCH_STOPPED.into()))?,
+                    actor: writer.to_string(),
+                    work: meta,
+                };
+                l.append(signer, ts, BodyV2::Work(work))?
+            }
+        };
         if uncovered {
             self.events.retain(|_, i| *i < covered);
             self.undecodable = self.undecodable.filter(|i| *i < covered);
@@ -1219,13 +1333,12 @@ fn append_pending(
         return Err(malformed());
     };
     let meta = work_from_json(&v["work"]).ok_or_else(malformed)?;
-    let handle = v["handle"]
+    let writer = v["handle"]
         .as_str()
-        .and_then(Handle::parse)
+        .filter(|h| is_writer(h))
         .ok_or_else(malformed)?;
     let ts = v["ts"].as_u64().ok_or_else(malformed)?;
-    let key = event_key(handle.as_str(), ts, &meta);
-    let fields = work_fields(meta, handle, key_id, ts).map_err(|_| malformed())?;
+    let key = event_key(writer, ts, &meta);
     let open = match &mut ledger.open {
         Some(o) => o,
         none => none.insert(OpenLedger::open(dir, &probe.pubkey_hex())?),
@@ -1233,7 +1346,7 @@ fn append_pending(
     if open.holds(&key, holds)? {
         return Ok(None);
     }
-    match open.append(probe, &fields, key) {
+    match open.append(probe, key_id, (writer, ts, meta), key) {
         Ok(r) => {
             say_set_aside(&r);
             Ok(Some(r))
@@ -1347,7 +1460,7 @@ fn well_formed(v: &Value) -> bool {
     let Some(meta) = work_from_json(&v["work"]) else {
         return false;
     };
-    v["handle"].as_str().and_then(Handle::parse).is_some()
+    v["handle"].as_str().is_some_and(is_writer)
         && v["ts"].as_u64().is_some()
         && entropa_ledger::work_shape(&meta).is_ok()
 }
@@ -1608,9 +1721,28 @@ fn open_verified_work(dir: &Path) -> Res<(String, Option<FileStore>)> {
     Ok((format!("{line} root={root}"), store))
 }
 
+/// [`verify_work`], or [`verify_extends`] when a size and a root are given, and for a ledger of version 2 records a second line: the
+/// names in force, and whose words they are.
+pub(crate) fn verify_and_names(dir: &Path, extends: Option<(u64, &str)>) -> Res<String> {
+    let (line, store) = match extends {
+        None => open_verified_work(dir)?,
+        Some((size, root)) => extends_verified(dir, size, root).map(|(l, s)| (l, Some(s)))?,
+    };
+    let Some(store) = store else { return Ok(line) };
+    let rules = owner::rules_of(&store, LedgerKind::Work)?;
+    Ok(match owner::names_line(&rules, &log_key_id(dir)?) {
+        Some(names) => format!("{line}\n{names}"),
+        None => line,
+    })
+}
+
 /// Verify the work ledger and check that its first `size` records still have the Merkle root `root_hex` (the ledger extends the one
 /// verified before).
 pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
+    extends_verified(dir, size, root_hex).map(|(line, _)| line)
+}
+
+fn extends_verified(dir: &Path, size: u64, root_hex: &str) -> Res<(String, FileStore)> {
     let (line, store) = open_verified_work(dir)?;
     let store = store.ok_or_else(|| GateError::Verify("the ledger does not open".into()))?;
     let size = usize::try_from(size).map_err(|_| GateError::Verify("size".into()))?;
@@ -1620,7 +1752,7 @@ pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
         ));
     }
     match ledger_root(&store, size) {
-        Some(r) if r == root_hex => Ok(format!("{line} extends={size}")),
+        Some(r) if r == root_hex => Ok((format!("{line} extends={size}"), store)),
         _ => Err(GateError::Verify(
             "the ledger does not extend the one verified before".into(),
         )),
@@ -2428,7 +2560,7 @@ pub fn fuzz_state_files(dir: &Path, data: &[u8]) -> Vec<&'static str> {
     if let Some(t) = node_trust(dir) {
         accepted.push("trust");
         let subjects = |t: &NodeTrust| -> Map<String, Value> {
-            let one = |(k, h): (&String, &Handle)| (k.clone(), json!(h.as_str()));
+            let one = |(k, h): (&String, &String)| (k.clone(), json!(h));
             t.subjects.iter().map(one).collect()
         };
         let text = trust_text(&t.issuer, &t.audience, subjects(&t));

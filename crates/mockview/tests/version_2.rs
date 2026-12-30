@@ -1,5 +1,7 @@
 //! The mock dashboard shows evidence, which is version 1 only: a ledger with a version 2 record is refused. Synthetic data, test keys.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use entropa_core::anchor::{sign_v2, AnyCheckpoint};
+use entropa_core::transparency_log::TransparencyLog;
 use entropa_core::Probe;
 use entropa_ledger::{FileStore, LedgerStore};
 use entropa_mockview::{read_ledger, render};
@@ -35,7 +37,20 @@ fn a_version_2_record_is_refused() {
         &format!(",\"sig\":\"{sig}\",\"synthetic\""),
     );
     let rec = entropa_core::transparency_log::encode_record(&text, Some("owner.names")).unwrap();
-    entropa_nodecore::append_record_v2(&d, "evidence-ledger", &k, &rec, 1_800_000_001).unwrap();
+    // put there under a sound checkpoint, whatever it is
+    let mut store = FileStore::open(&d.join("evidence-ledger")).unwrap();
+    store.append(&rec).unwrap();
+    let mut log = TransparencyLog::new();
+    for i in 0..store.len() {
+        log.append(&store.record(i).unwrap());
+    }
+    let Some(AnyCheckpoint::V2(last)) = store.any_checkpoints().pop() else {
+        panic!("a version 2 checkpoint")
+    };
+    let (root, prev) = (log.checkpoint(&k, 1).root, last.chain_digest());
+    let cp = sign_v2(&k, last.counter + 1, &prev, &root, 2, 1_800_000_001).unwrap();
+    store.put_checkpoint_v2(&cp).unwrap();
+    drop(store);
     let store = FileStore::open_read_only(&d.join("evidence-ledger")).unwrap();
     assert_eq!(store.len(), 2);
     let e = format!("{:?}", shown().unwrap_err());

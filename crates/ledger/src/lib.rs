@@ -35,6 +35,7 @@ mod raw;
 #[cfg(feature = "engine")]
 mod scenarios;
 mod store;
+mod switch;
 mod vocab;
 mod work;
 
@@ -57,7 +58,7 @@ pub use generator::{Generator, RunSummary};
 pub use keys::Keys;
 pub use pins::{verify_bundle_with_witnesses, PinnedReport, WitnessPins, MAX_WITNESS_PINS};
 pub use plain::{marked, plain_english, plain_v2};
-pub use platinum::{platinum_fields, PlatinumDecision};
+pub use platinum::{platinum_fields, platinum_subject, PlatinumDecision};
 pub use raw::{
     check_checkpoint_line, read_raw, read_raw_live, read_raw_with, RawLedger, MAX_CHECKPOINT_LINE,
     MAX_RECORD_LINE,

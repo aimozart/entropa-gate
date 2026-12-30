@@ -1,6 +1,7 @@
 //! Version 2 records for tests, put together as plain JSON, not through the types under test. The
 //! repository has no writer of version 2 yet. Synthetic data, test keys.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use entropa_core::anchor::{sign_v2, AnyCheckpoint};
 use entropa_core::transparency_log::{encode_record, TransparencyLog};
 use entropa_core::Probe;
 use entropa_ledger::{
@@ -97,6 +98,23 @@ pub fn put(dir: &Path, k: &Probe, records: &[Vec<u8>]) {
         log.append(r);
     }
     s.put_checkpoint(&log.checkpoint(k, TS)).unwrap();
+}
+/// Adds `record` to the ledger in `dir` under a version 2 checkpoint of `k`, whatever it is: no rule is asked, and neither the header
+/// nor the lock of a switched ledger is made.
+pub fn add(dir: &Path, k: &Probe, record: &[u8]) {
+    let mut s = FileStore::open(dir).unwrap();
+    s.append(record).unwrap();
+    let mut log = TransparencyLog::new();
+    for i in 0..s.len() {
+        log.append(&s.record(i).unwrap());
+    }
+    let (counter, prev) = match s.any_checkpoints().last() {
+        Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest()),
+        _ => (1, [0; 32]),
+    };
+    let root = log.checkpoint(k, TS).root;
+    let cp = sign_v2(k, counter, &prev, &root, s.len(), TS + s.len() as u64).unwrap();
+    s.put_checkpoint_v2(&cp).unwrap();
 }
 /// A version 1 decision by `k`.
 pub fn old_decision(k: &Probe, n: u64) -> Vec<u8> {

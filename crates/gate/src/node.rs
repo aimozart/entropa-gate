@@ -1,9 +1,16 @@
 //! Hash-only records, offline verification and status, on the client's own ledger (`<dir>/ledger`). The request schema is the one of
 //! `entropa-platinum log` (closed codes, text fields hashed and dropped), so a ledger written here verifies with that tool and the other way round.
 use crate::keys::load;
-use crate::{GateError, Res};
-use entropa_ledger::{FileStore, Kind, LedgerError, LedgerStore};
-use entropa_nodecore::{append_v2_of, decision_fields, open_verified, NodeError, StoreStage};
+use crate::{owner, GateError, Res};
+use entropa_core::Probe;
+use entropa_ledger::header::says_records_2;
+use entropa_ledger::{
+    FileStore, Kind, LedgerError, LedgerKind, LedgerStore, OwnerNames, HOLDS_VERSION_2,
+};
+use entropa_nodecore::{
+    append_v2_of, decision_fields, decision_v2, open_verified, LedgerV2, NodeError, StoreStage,
+    SWITCH_STOPPED,
+};
 use std::path::Path;
 
 /// The largest request `record` reads (bytes).
@@ -64,11 +71,20 @@ pub fn record(dir: &Path, request: &str) -> Res<Receipt> {
         return invalid("request: too large");
     }
     let probe = load(dir)?;
-    let fields = decision_fields(request, &probe.pubkey_hex()).map_err(map)?;
-    let r = append_v2_of(dir, "ledger", &probe, &fields, |k| {
-        k == Kind::PlatinumDecision
-    })
-    .map_err(map)?;
+    let ledger = dir.join("ledger");
+    let version_2 = || says_records_2(&ledger).unwrap_or(false);
+    let r = if version_2() {
+        record_v2(&ledger, &probe, request)?
+    } else {
+        let fields = decision_fields(request, &probe.pubkey_hex()).map_err(map)?;
+        match append_v2_of(dir, "ledger", &probe, &fields, is_decision) {
+            // switched by another program since it was looked at
+            Err(NodeError::Verify(m)) if m == HOLDS_VERSION_2 && version_2() => {
+                record_v2(&ledger, &probe, request)?
+            }
+            r => r.map_err(map)?,
+        }
+    };
     // records a crashed writer left without a checkpoint were set aside before this append: say so, once each
     for line in &r.set_aside {
         eprintln!("ledger: {line}");
@@ -81,6 +97,23 @@ pub fn record(dir: &Path, request: &str) -> Res<Receipt> {
     })
 }
 
+fn is_decision(k: Kind) -> bool {
+    k == Kind::PlatinumDecision
+}
+
+/// [`record`] on a ledger of version 2 records: under the names in force, with the ledger's own words beside the built-in ones.
+fn record_v2(ledger: &Path, signer: &Probe, request: &str) -> Res<entropa_nodecore::Receipt> {
+    let mut l = LedgerV2::open(ledger, is_decision, &signer.pubkey_hex()).map_err(|e| match e {
+        LedgerError::Verify(m) => GateError::Verify(m),
+        _ => GateError::Io("the ledger does not open".into()),
+    })?;
+    let Some(whose) = l.names().map(OwnerNames::whose) else {
+        return Err(GateError::Verify(SWITCH_STOPPED.into()));
+    };
+    let (body, ts) = decision_v2(request, &whose).map_err(map)?;
+    l.append(signer, ts, body).map_err(map)
+}
+
 /// Re-read every record and checkpoint and check every signature; returns an `OK records=N checkpoints=M` line.
 pub fn verify(dir: &Path) -> Res<String> {
     verified(dir).map(|(line, _)| line)
@@ -89,7 +122,7 @@ pub fn verify(dir: &Path) -> Res<String> {
 /// [`verify`], and the store the line is about (`None` only while there is no ledger yet).
 pub(crate) fn verified(dir: &Path) -> Res<(String, Option<FileStore>)> {
     let pubkey = load(dir)?.pubkey_hex();
-    open_verified(dir, "ledger", |k| k == Kind::PlatinumDecision, &pubkey).map_err(|e| match e {
+    open_verified(dir, "ledger", is_decision, &pubkey).map_err(|e| match e {
         NodeError::Store(StoreStage::Open, _) => {
             GateError::Verify("the ledger does not match its checkpoints or is malformed".into())
         }
@@ -119,6 +152,33 @@ pub(crate) fn read_ledger(dir: &Path) -> Res<Option<FileStore>> {
         };
         GateError::Io(format!("the ledger does not open: {reason}"))
     })
+}
+
+/// [`verify`], and for a ledger of version 2 records a second line: the names in force, and whose words they are.
+pub(crate) fn verify_and_names(dir: &Path) -> Res<String> {
+    let (line, store) = verified(dir)?;
+    let Some(store) = store else { return Ok(line) };
+    let rules = owner::rules_of(&store, LedgerKind::Decisions)?;
+    Ok(match owner::names_line(&rules, &key_id(dir)?) {
+        Some(names) => format!("{line}\n{names}"),
+        None => line,
+    })
+}
+
+/// What `status` adds for a ledger of version 2 records: its names and how many own words it holds. Not verified, like the counts.
+pub(crate) fn status_names(dir: &Path) -> Res<Vec<String>> {
+    let store = read_ledger(dir)?;
+    let Some(s) = store.filter(|s| s.holds_version_2().unwrap_or(false)) else {
+        return Ok(Vec::new());
+    };
+    let rules = owner::rules_of(&s, LedgerKind::Decisions)?;
+    let names = owner::names_line(&rules, &key_id(dir)?);
+    Ok(names
+        .unwrap_or_else(|| SWITCH_STOPPED.into())
+        .lines()
+        .map(String::from)
+        .chain([owner::words_line(&rules)])
+        .collect())
 }
 
 /// Counts and the public key. Reads only: it answers while a writer holds the ledger.

@@ -1336,6 +1336,7 @@ dependencies = [
  "entropa-witness",
  "hex",
  "proptest",
+ "rustix",
  "serde_json",
 ]
 

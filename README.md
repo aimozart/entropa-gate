@@ -78,6 +78,14 @@ Save this as `request.json` (made-up values):
 ```
 The ledger keeps a hash of `input` and `output`, not the text. A hash is not anonymous: someone who can guess a text can confirm the guess. Note the `key_id` that `status` prints somewhere the node cannot write.
 
+### Your own names and words
+A new ledger writes version 1 records, in which `tenant`, `handle` and `synthetic` are fixed text and mean nothing. To give it your own:
+```
+./target/release/entropa-gate names --dir ~/entropa-node --tenant acme --no-handle --synthetic no
+./target/release/entropa-gate word --dir ~/entropa-node --list label --word x-loan-review --text "The assistant sums up a loan file"
+```
+Each command shows what it would sign and writes nothing. To write it, add `--auditors-read-v2` to the first and `--forever` to the second. The same command given again writes nothing. **Neither can be undone:** after the first, everyone who checks this ledger needs a program that reads version 2, and `entropa-platinum` cannot write to it. An own word begins with `x-` and stands in the list `label`, `reason` or `provider`; from then on a request can use it. Names, words and descriptions stay readable in the ledger for ever: put no personal data in them. They are shown as your words, not as something that was checked.
+
 ### Back up and restore
 The node directory holds your private key and your ledger. **A backup archive holds the private key:** keep it as you keep the key, and encrypt it before it leaves the machine. Stop writing first.
 ```

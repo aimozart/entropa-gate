@@ -553,6 +553,7 @@ dependencies = [
  "entropa-policy",
  "entropa-witness",
  "hex",
+ "rustix",
  "serde_json",
 ]
 
