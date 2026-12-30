@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Guard: entropa-witness and entropa-approvals carry what crates.io needs and are not marked publish = false. They are not
-# offered by publish.yml (the first upload of a crate is by hand). Neither packages alone before its dependencies are on
+# Guard: entropa-witness and entropa-approvals carry what crates.io needs and are not marked publish = false (the
+# first upload of a crate is by hand, publish.yml is for later versions). Neither packages alone before its dependencies are on
 # crates.io, so `cargo package` is run once for them together with the crates they need, in one call.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2

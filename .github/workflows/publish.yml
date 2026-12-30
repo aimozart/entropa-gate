@@ -8,13 +8,32 @@ on:
         description: the crate to publish
         required: true
         type: choice
+        # in the order of their dependencies: a crate needs the version of those above it to be on crates.io already
         options:
-          - entropa-egress
           - entropa-winsec
+          - entropa-core
+          - entropa-egress
+          - entropa-witness
+          - entropa-approvals
 permissions:
   contents: read
 jobs:
+  reviewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # read the rules of the environment
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: started from main
+        run: scripts/release-from-main.sh branch
+      - name: the environment release waits for a required reviewer (GitHub makes a missing environment without one)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/environments/release" | scripts/release-needs-reviewer.sh release
   publish:
+    needs: reviewer
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 30
