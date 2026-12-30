@@ -12,7 +12,7 @@ A Merkle transparency log, post-quantum (PQC) signed with ML-DSA-65 (NIST FIPS 2
 - Documentation, threat model and how to verify a ledger yourself: https://docs.entropa.space (also in `docs/public/`)
 - What is not done, not tested or not decided: `docs/public/KNOWN-LIMITS.md`
 
-**Published on crates.io with Trusted Publishing (GitHub OIDC, no stored tokens):** [`entropa-core`](https://crates.io/crates/entropa-core) and [`entropa-node`](https://crates.io/crates/entropa-node). They are the early library crates, published from [entropa-public](https://github.com/aimozart/entropa-public), not from this repository.
+**Published on crates.io:** [`entropa-winsec`](https://crates.io/crates/entropa-winsec), [`entropa-core`](https://crates.io/crates/entropa-core), [`entropa-egress`](https://crates.io/crates/entropa-egress), [`entropa-witness`](https://crates.io/crates/entropa-witness) and [`entropa-approvals`](https://crates.io/crates/entropa-approvals) 0.2.0 (Apache-2.0, built from this repository and uploaded by hand), and [`entropa-node`](https://crates.io/crates/entropa-node) 0.1.5 (an early library crate, MIT, from [entropa-public](https://github.com/aimozart/entropa-public)). Versions 0.1.2 to 0.1.5 of `entropa-core` and `entropa-node` were published with Trusted Publishing (GitHub OIDC, no stored tokens).
 
 ## What is built
 - **Ledger and verifier**: signed, append-only, hash-chained records with ML-DSA-65 signatures and Merkle checkpoints; an offline verifier; a witness that cosigns checkpoints (`crates/core`, `ledger`, `witness`, `nodecore`, `platinum`, `gate`).
@@ -113,8 +113,6 @@ Built with AI engineering co-authors **Mr. Spock**, **Mr. Scotty**, **Mr. Sulu**
 
 ## How we work
 Forecast first where possible, failing tests first, sealed sets run once, failures published: [https://entropa.space/method](https://entropa.space/method).
-
-Four more crates (`entropa-egress`, `entropa-witness`, `entropa-approvals`, `entropa-winsec`) are planned and not yet published.
 
 ## Licence
 **Apache-2.0** for the code and **CC-BY-4.0** for the documentation: a full giveaway. Use it, change it, sell it; keep the copyright notice; provided as is, no warranty, use at your own risk (Apache-2.0 sections 7 and 8). `entropa-core` and `entropa-node` were published earlier under MIT and stay MIT (`LICENSE-MIT`). The name "Entropa" is not licensed: forks must rename. Contributions (DCO sign-off, no CLA) open after the first full release; forks are welcome now (see `CONTRIBUTING.md`). The project is paid for by custom work: setup, architecture review, attack tests and training (https://entropa.space/contact).
