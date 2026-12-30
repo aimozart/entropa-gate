@@ -53,3 +53,42 @@ fn n2_an_unknown_principal_is_denied() {
         (Outcome::Deny, Reason::InvalidRequest)
     );
 }
+
+#[test]
+fn n3_a_principal_with_any_revocation_is_denied_outright() {
+    let actions = || {
+        let classes = [
+            ActionClass::Delete,
+            ActionClass::Deploy,
+            ActionClass::Merge,
+            ActionClass::Direction,
+        ];
+        [Action::ReadLog, Action::AppendRecord, Action::CallTool]
+            .into_iter()
+            .chain(classes.map(Action::Class))
+    };
+    let mut wrong = Vec::new();
+    for role in [Role::Human, Role::Ai, Role::Service] {
+        // whatever the index: the engine is not told how long the log is
+        for at in [0, 1, usize::MAX] {
+            let mut d = dir(role);
+            d.revoke(PRINCIPAL, at);
+            for a in actions() {
+                let r = req(a, RoleName::Human);
+                let got = bound(d.clone()).decide(&r, &allowed(false), Mode::Enforce);
+                if (got.outcome, got.reason) != (Outcome::Deny, Reason::InvalidRequest) {
+                    wrong.push(format!("{role:?} {a:?} at {at}: {:?}", got.reason));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} decided: {wrong:#?}", wrong.len());
+    // another actor's revocation changes nothing
+    let mut d = dir(Role::Ai);
+    let mut other = d.actors[PRINCIPAL].clone();
+    other.revoked_at = Some(0);
+    d.actors.insert(ACTOR.to_string(), other);
+    let r = req(Action::ReadLog, RoleName::Ai);
+    let got = bound(d).decide(&r, &allowed(false), Mode::Enforce);
+    assert_eq!(got.outcome, Outcome::Allow);
+}
