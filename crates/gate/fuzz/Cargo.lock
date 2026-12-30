@@ -519,6 +519,7 @@ dependencies = [
  "entropa-ledger",
  "entropa-nodecore",
  "libfuzzer-sys",
+ "xmlparser",
 ]
 
 [[package]]
@@ -552,6 +553,7 @@ version = "0.2.0"
 dependencies = [
  "entropa-core",
  "hex",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
@@ -1927,6 +1929,12 @@ name = "winnow"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
+
+[[package]]
+name = "xmlparser"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "zeroize"

@@ -346,3 +346,45 @@ fn fs12_init_makes_no_key_beside_a_key_of_the_other_program() {
         assert_eq!(tree(&d), before, "{name}: something was written");
     }
 }
+
+// Unix only: init makes a key file, and other platforms accept none yet.
+#[cfg(unix)]
+#[test]
+fn fs13_a_node_with_a_key_for_each_ledger_is_named_and_not_sent_to_look_for_a_key() {
+    for name in ["decisions.key", "evidence.key", "council.key"] {
+        let d = dir("each-ledger");
+        assert_eq!(gate(&["init", "--dir", s(&d)]).0, 0);
+        std::fs::write(d.join("ledger/records.log"), "x").unwrap();
+        std::fs::rename(d.join("platinum.key"), d.join(name)).unwrap();
+        let anchor = d.join("anchor");
+        let before = tree(&d);
+        for args in [
+            vec!["init"],
+            vec!["status"],
+            vec!["verify"],
+            vec!["check"],
+            vec!["anchor", "export", "--signed", "--out", s(&anchor)],
+        ] {
+            let args = [args, vec!["--dir", s(&d)]].concat();
+            let (rc, _, err) = gate(&args);
+            assert_eq!(rc, 1, "{name}, {args:?}: {err}");
+            for says in [
+                "a node of entropa-platinum",
+                "a key for each ledger",
+                "does not read",
+                "if it had a shared platinum.key too, put that one back",
+            ] {
+                assert!(err.contains(says), "{name}, {args:?}: {err}");
+            }
+            for not in ["put the node's own key file back", "backup", "init"] {
+                assert!(!err.contains(not), "{name}, {args:?}: {err}");
+            }
+        }
+        assert_eq!(tree(&d), before, "{name}: something was written");
+        // with the one shared key beside it gate reads that one, as before
+        std::fs::copy(d.join(name), d.join("platinum.key")).unwrap();
+        assert!(!gate(&["status", "--dir", s(&d)])
+            .2
+            .contains("entropa-platinum"));
+    }
+}

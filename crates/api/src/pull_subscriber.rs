@@ -284,3 +284,10 @@ mod fake_ack_tests {
         assert_eq!(m[0].message_id.as_deref(), Some("m-1"));
     }
 }
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_pull_response(data: &[u8]) {
+    let _ = decode_pull_response(data);
+}

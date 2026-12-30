@@ -43,3 +43,11 @@ pub use state::ProtoState;
 pub(crate) use state::{decode_queued, NotQueued};
 #[cfg(test)]
 mod tenant_tests;
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_queued(data: &[u8]) {
+    let _ = push::decode_push_body_with_id(data);
+    let _ = state::decode_queued(data);
+}

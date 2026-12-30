@@ -46,3 +46,10 @@ impl std::error::Error for GateError {}
 
 /// Result type of the library.
 pub type Res<T> = Result<T, GateError>;
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it. Whether an svg logo is accepted.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_svg_logo(bytes: &[u8]) -> bool {
+    svg_allow::check(bytes).is_ok()
+}

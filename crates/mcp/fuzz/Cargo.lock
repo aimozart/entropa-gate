@@ -249,7 +249,9 @@ dependencies = [
 name = "entropa-mcp-fuzz"
 version = "0.0.0"
 dependencies = [
+ "entropa-core",
  "entropa-mcp",
+ "hex",
  "libfuzzer-sys",
  "serde_json",
  "tokio",

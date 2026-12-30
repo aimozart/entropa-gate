@@ -3,6 +3,7 @@
 #   sh node-backup.sh backup  NODE_DIR ARCHIVE [--config FILE]
 #   sh node-backup.sh restore ARCHIVE NEW_DIR --sha256 HEX [--anchor FILE]
 # THE ARCHIVE HOLDS THE PRIVATE KEY. Keep it as you keep the key, and encrypt it before it leaves the machine.
+# For nodes of entropa-gate, and of entropa-platinum with the one shared key (platinum.key); not for one with a key for each ledger.
 # Keep the printed sha256, and a later anchor, somewhere else: without them an older backup cannot be told from the newest.
 # GATE names the entropa-gate program (default: entropa-gate on PATH, or else the one installed together with this script).
 set -eu
@@ -39,6 +40,15 @@ trap 'exit 1' INT TERM HUP
 case "$cmd" in
   backup)
     [ -d "$a/ledger" ] || die "not a node directory: $a"
+    # what stands in the place of a key is named as the program names it; an empty folder is nothing
+    there() { [ -h "$1" ] || [ -f "$1" ] || { [ -e "$1" ] && [ -n "$(ls -A "$1" 2>&1)" ]; }; }
+    if ! there "$a/platinum.key"; then
+      for k in decisions evidence council; do
+        ! there "$a/$k.key" || die "a node of entropa-platinum with a key for each ledger ($k.key), which entropa-gate does not read: this script cannot check or back it up; if it had a shared platinum.key too, put that one back"
+      done
+    fi
+    [ -e "$a/platinum.key" ] || die "no key file (platinum.key), but files of a node are here: put the node's own key file back"
+    [ ! -h "$a/platinum.key" ] || die "platinum.key is a link, and an archive holds none: put the key file itself in its place"
     [ ! -e "$b" ] || die "the archive already exists: $b"
     stage=$(mktemp -d)
     mkdir "$stage/in"
@@ -48,6 +58,9 @@ case "$cmd" in
     for f in "$stage/in/node"/.*.key.tmp-*; do
       [ ! -d "$f" ] || continue
       l=${f##*/}
+      # the whole name is judged, one with a line break in it too
+      case "$l" in *"
+"*) continue ;; esac
       printf '%s\n' "$l" | grep -qxE '\.(platinum|decisions|evidence|council)\.key\.tmp-[0-9]+-[0-9]+' || continue
       rm -f "$f"
       echo "left out: $l (a leftover of a stopped key writer; it stays in the node directory)"

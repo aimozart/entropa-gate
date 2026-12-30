@@ -762,6 +762,13 @@ fn c17_a_file_that_no_replay_reads_is_named_and_stops_nothing() {
         "00000002.json ",
         "00000002",
         ".writing",
+        // no number, so no place in the order
+        "a.json",
+        "-4.json",
+        "+5.json",
+        "2 .json",
+        ".00000002.json",
+        ".json",
     ] {
         let n = node();
         let tok = n.token(1, "bob", &["red_commit"]);
@@ -831,4 +838,96 @@ fn c19_waiting_events_go_in_the_order_of_their_numbers() {
     assert!(out.join("100000000.json").is_file());
     assert_eq!(record(&n, &tok, &red(&c[4])).0, 0);
     assert_eq!(recorded(&n), "12345");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c20_no_event_waits_under_a_number_that_was_used_when_the_used_ones_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = ["1", "2", "3"].map(|d| d.repeat(40));
+    let n = node();
+    let tok = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &tok, &red(&c[0])).0, 0);
+    leave_waiting(&n, &tok, &[&c[1]]);
+    assert_eq!(gate(&["work", "replay", "--dir", &n.dir], "").0, 0);
+    let out = n.root.join("node/outbox");
+    let done = out.join("done");
+    let mode = |m| std::fs::set_permissions(&done, std::fs::Permissions::from_mode(m)).unwrap();
+    assert_eq!(names_in(&done), ["00000001.json"]);
+    for m in [0o000, 0o100, 0o300] {
+        let was = ledger_files_read_only(&n.root.join("node/work"));
+        mode(m);
+        let (rc, said, err) = record(&n, &tok, &red(&c[2]));
+        mode(0o700);
+        ledger_files_restore(was);
+        assert_eq!((rc, said.as_str()), (1, ""), "{m:o}: {err}");
+        assert!(err.contains("not recorded"), "{m:o}: {err}");
+        assert!(!err.contains(&n.dir), "{m:o}: a path is echoed: {err}");
+        assert_eq!(names_in(&out), ["done"], "{m:o}: something was left");
+    }
+    leave_waiting(&n, &tok, &[&c[2]]);
+    assert_eq!(names_in(&out), ["00000002.json", "done"]);
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c21_an_entry_that_leaves_the_queue_replaces_nothing() {
+    let c = ["1", "2"].map(|d| d.repeat(40));
+    let n = node();
+    let tok = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &tok, &red(&c[0])).0, 0);
+    leave_waiting(&n, &tok, &[&c[1]]);
+    let out = n.root.join("node/outbox");
+    let event = std::fs::read(out.join("00000001.json")).unwrap();
+    std::fs::write(out.join("00000002.json"), "not an event").unwrap();
+    std::fs::create_dir(out.join("stuck")).unwrap();
+    for d in ["done", "stuck"] {
+        for n in ["00000001.json", "00000002.json"] {
+            std::fs::write(out.join(d).join(n), "older").unwrap();
+        }
+    }
+    let (rc, said, err) = gate(&["work", "replay", "--dir", &n.dir], "");
+    assert_eq!((rc, said.as_str()), (0, "appended 1\n"), "{err}");
+    assert_eq!(recorded(&n), "12");
+    assert_eq!(names_in(&out), ["done", "stuck"]);
+    for (d, new) in [("done", event), ("stuck", b"not an event".to_vec())] {
+        let mut held: Vec<Vec<u8>> = names_in(&out.join(d))
+            .iter()
+            .map(|n| std::fs::read(out.join(d).join(n)).unwrap())
+            .collect();
+        assert_eq!(held.len(), 3, "{d}: one replaced another");
+        held.retain(|h| h != b"older");
+        assert_eq!(held, [new], "{d}");
+    }
+    // a second replay finds nothing to do, and the next number is a new one
+    let (rc, said, _) = gate(&["work", "replay", "--dir", &n.dir], "");
+    assert_eq!((rc, said.as_str()), (0, "appended 0\n"));
+    leave_waiting(&n, &tok, &["3333333333333333333333333333333333333333"]);
+    assert_eq!(names_in(&out), ["00000003.json", "done", "stuck"]);
+}
+
+// Unix only: makes a node key, and key files are refused off Unix; and a second name of a file
+#[cfg(unix)]
+#[test]
+fn c22_a_move_out_of_the_queue_that_was_stopped_half_way_is_finished() {
+    let c = ["1", "2"].map(|d| d.repeat(40));
+    let n = node();
+    let tok = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &tok, &red(&c[0])).0, 0);
+    leave_waiting(&n, &tok, &[&c[1]]);
+    let out = n.root.join("node/outbox");
+    let entry = "00000001.json";
+    assert_eq!(gate(&["work", "replay", "--dir", &n.dir], "").0, 0);
+    std::fs::hard_link(out.join("done").join(entry), out.join(entry)).unwrap();
+    // an empty folder under an entry's name goes to where the malformed ones are, twice
+    for held in [vec!["7.json"], vec!["7.json", "7.json.1"]] {
+        std::fs::create_dir(out.join("7.json")).unwrap();
+        let (rc, said, err) = gate(&["work", "replay", "--dir", &n.dir], "");
+        assert_eq!((rc, said.as_str()), (0, "appended 0\n"), "{err}");
+        assert_eq!(names_in(&out), ["done", "stuck"]);
+        assert_eq!(names_in(&out.join("done")), [entry]);
+        assert_eq!(names_in(&out.join("stuck")), held);
+    }
 }

@@ -436,6 +436,8 @@ enum Wrong {
     /// The last record has no checkpoint; or the last record is gone and its checkpoint is not.
     NotCovered,
     RecordGone,
+    /// Records, and no checkpoint at all.
+    NoCheckpoint,
     /// A checkpoint signed by another key: one that names that key, or one that names this key; one this key signed that names the other.
     SignedByOther,
     SignedByOtherNamesThis,
@@ -475,7 +477,7 @@ const MATCH: &str = "a checkpoint does not match the records";
 const SIGNATURE: &str = "checkpoint {i}: signature does not verify";
 const HEADER: &str = "another ledger than the header";
 /// Each with what the refusal must say, so that it is refused for this and not for something else.
-const WRONG: [(Wrong, &str); 29] = [
+const WRONG: [(Wrong, &str); 30] = [
     (RecordKey, "record {i}: signature does not verify"),
     (RecordLabel, "record {i}: not an accepted kind"),
     (RecordKind, "record {i}: not an accepted kind"),
@@ -484,6 +486,7 @@ const WRONG: [(Wrong, &str); 29] = [
     (RecordBytes, "record {i}: undecodable"),
     (NotCovered, "last checkpoint does not cover every record"),
     (RecordGone, MATCH),
+    (NoCheckpoint, "last checkpoint does not cover every record"),
     (SignedByOther, SIGNATURE),
     (SignedByOtherNamesThis, SIGNATURE),
     (NamesOther, SIGNATURE),
@@ -507,7 +510,7 @@ const WRONG: [(Wrong, &str); 29] = [
     (HeaderRole, HEADER),
 ];
 
-/// A ledger's checkpoints: the records each covers, and how many of them are v1 and v2 (the rest are v3).
+/// A ledger's checkpoints: the records each covers (the last at least one), and how many of them are v1 and v2 (the rest are v3).
 #[derive(Clone, Debug)]
 struct Shape {
     sizes: Vec<usize>,
@@ -548,7 +551,7 @@ impl Shape {
             BackToV1 => all.filter(|i| after(*i) > 1).collect(),
             BackToV2 => all.filter(|i| after(*i) == 3).collect(),
             OtherLog | OtherRole => all.filter(|i| after(*i) == 3 && version(*i) == 3).collect(),
-            NotCovered | RecordGone => vec![0],
+            NotCovered | RecordGone | NoCheckpoint => vec![0],
             NoHeader | HeaderLog | HeaderRole => (0..usize::from(self.has_v3())).collect(),
         }
     }
@@ -617,7 +620,8 @@ fn make(shape: &Shape, wrong: Option<(Wrong, usize)>) -> Files {
         let over = if here(OtherRoot, i) {
             leaf_hash(b"other")
         } else {
-            root(&leaves[..size]).unwrap()
+            // of no record: the hash of nothing
+            root(&leaves[..size]).unwrap_or_else(|| leaf_hash(&[]))
         };
         let ts = 1_800_000_100 + i as u64;
         let version = match wrong {
@@ -674,6 +678,9 @@ fn make(shape: &Shape, wrong: Option<(Wrong, usize)>) -> Files {
             }
         };
         lines.push(format!("{}\n", line.unwrap()).into_bytes());
+    }
+    if anywhere(NoCheckpoint) {
+        lines.clear();
     }
     let kept = records.len() - usize::from(anywhere(RecordGone));
     let named = if anywhere(HeaderLog) { [0x4d; 32] } else { LOG };
@@ -743,6 +750,16 @@ fn vp3_a_ledger_with_one_well_signed_thing_wrong_is_refused_for_that_thing() {
     };
     check(&full).unwrap();
     assert!(reached.borrow().iter().all(|n| *n > 0), "{reached:?}");
+    // and these, whose fault is easily made up for by another one: a first checkpoint over no record, of each version; and a v1
+    // checkpoint that is the last one, after a v2 one and with no v3 one anywhere
+    for (sizes, v1, v2) in [
+        (vec![0, 1, 2], 3, 0),
+        (vec![0, 1, 2], 0, 3),
+        (vec![0, 1, 2], 0, 0),
+        (vec![1, 2], 0, 2),
+    ] {
+        check(&Shape { sizes, v1, v2 }).unwrap();
+    }
     let config = Config::default();
     let mut runner = TestRunner::new(Config {
         failure_persistence: None,

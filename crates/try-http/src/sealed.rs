@@ -184,3 +184,11 @@ pub fn run_cli(args: &[String]) -> i32 {
         Err(e) => refuse(e),
     }
 }
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_inputs(data: &[u8]) {
+    exec::fuzz_head(data);
+    let _ = schema::parse(data);
+}

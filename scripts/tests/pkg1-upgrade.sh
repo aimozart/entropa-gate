@@ -5,11 +5,14 @@
 set -u
 cd "$(dirname "$0")/../.."
 BIN="${PKGU_BIN:-${CARGO_TARGET_DIR:-target}/release}"
+# built now, unless a folder with both programs is named: what lies in the build folder may be of another commit
+[ -n "${PKGU_BIN:-}" ] || cargo build --release --locked -p entropa-gate -p entropa-release || { echo "FAIL the programs do not build"; exit 1; }
+echo "programs under test: $BIN ($(sha256sum "$BIN/entropa-gate" "$BIN/entropa-release" 2>/dev/null | cut -c1-16 | tr '\n' ' '))"
 WORK="${PKGU_WORK:-$(mktemp -d)}"
 fail=0
 ok()  { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fail=1; }
-[ -x "$BIN/entropa-gate" ] && [ -x "$BIN/entropa-release" ] || { bad "build first: cargo build --release -p entropa-gate -p entropa-release"; exit 1; }
+[ -x "$BIN/entropa-gate" ] && [ -x "$BIN/entropa-release" ] || { bad "no entropa-gate and entropa-release in $BIN"; exit 1; }
 KEY="$WORK/test.seed"
 PUB=$("$BIN/entropa-release" keygen --out "$KEY" | sed -n 's/^public key: //p')
 [ -n "$PUB" ] || { bad "no test key"; exit 1; }

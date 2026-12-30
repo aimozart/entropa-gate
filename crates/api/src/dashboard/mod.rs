@@ -61,3 +61,7 @@ where
             .allow_headers(Any),
     )
 }
+
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub use store::fuzz_reply;

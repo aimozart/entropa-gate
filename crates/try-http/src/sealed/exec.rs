@@ -842,3 +842,10 @@ pub fn run_scenario(sc: &Scenario, target: &Target, name: &str, escapes: bool) -
     stop(srv);
     outcome
 }
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub(super) fn fuzz_head(data: &[u8]) {
+    let _ = parse_head(data);
+}

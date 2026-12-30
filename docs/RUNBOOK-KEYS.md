@@ -25,7 +25,9 @@ A key cannot be changed in place: every record and checkpoint is checked under o
 1. Stop writing. Export a last signed anchor: `entropa-gate anchor export --dir OLD --out OLD.anchor --signed`.
 2. Note the old `key_id`, the record count and the anchor's sha256, somewhere the node cannot write.
 3. `entropa-gate init --dir NEW`, record the new `key_id`, and point writers at NEW.
-4. Give the new `key_id` to whoever pins the old one.
+4. Give the new `key_id` to whoever pins the old one. After the first record in NEW take its first anchor
+   (`entropa-gate anchor export --dir NEW --out NEW.anchor --signed`) and give the node monitor NEW and that file: with the old anchor it
+   raises `alarm integrity ... an anchor file is for another log`.
 5. Keep OLD, with its key file, read-only and backed up: this program needs the private key file to verify the old ledger.
    `entropa-gate check --dir OLD --anchor OLD.anchor`.
 
@@ -36,8 +38,24 @@ There is no revocation of a node's log key. Whoever holds it can sign a differen
 witness statements kept elsewhere before the exposure.
 1. Stop writing and take the node off the network. Copy the directory; do not repair it.
 2. Check it against the last anchor you trust from before the exposure: `check --dir DIR --anchor FILE --require-anchor`.
+   `fork_detected`, `rolled_back` or `rewritten_since_anchor` says that the history was changed. `ok_anchored N` speaks only for the
+   first N records: whoever has the key can add records after them that check as well, so treat every later one as unproven.
 3. Rotate. Tell those who pin the old `key_id` to stop accepting anything it signed after that anchor.
 
 Keys of approvers are different: the directory entry takes a `revoked_at`. It is a position in the approvals log, not a time: events
 from that index on are refused. `0` refuses everything the key ever signed. A time written there is a very large index, so the
 key would stay active.
+
+To revoke one, write the whole directory again (it replaces the one before; a key left out is unknown, not revoked) and set it:
+```
+{"actors":[{"key_id":"51656800a00eaa9e","pubkey":"HEX OF THE PUBLIC KEY","role":"human","may_approve":["merge"],"may_attest_for":[],"revoked_at":4}]}
+```
+`entropa-gate work directory --dir DIR --file FILE`. To refuse everything from now on, `revoked_at` is the number of events in the log:
+`wc -l < DIR/approvals/records.log` (0 if there is no such file); take a
+lower one if the key may have been misused before. It answers `stored`; a line `warning: ... STILL ACTIVE` or `ACTIVE AGAIN`
+means that the key is not revoked. An event signed with a revoked key is then answered `refused: revoked`.
+
+## Tokens of the work ledger
+`entropa-gate work revocations --dir DIR --file LIST` puts a signed list of revoked tokens in force. No program here issues tokens or
+signs such a list: whoever runs the issuer does that with the `entropa-tokens` library (`issue_a`, `issue_revocations`).
+**Every new list must name every token revoked before.** It replaces the list in force: one that leaves a token out makes it valid again.

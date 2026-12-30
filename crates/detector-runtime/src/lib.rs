@@ -284,7 +284,7 @@ impl Partial {
     }
 }
 /// Read one whole frame with the same steps the supervisor takes.
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 fn read_frame(r: &mut impl Read) -> Reply {
     let mut p = Partial::default();
     loop {
@@ -700,5 +700,15 @@ mod tests {
         assert_eq!(o, DetectorOutcome::Error("memory"));
         assert!(t.elapsed() < Duration::from_millis(1000));
         assert_eq!(s.worker_pid(), None);
+    }
+}
+
+/// For the fuzz target only (`cargo fuzz` sets this cfg): no other build has it.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_child_output(data: &[u8]) {
+    let mut r = data;
+    while let Reply::Frame(body) = read_frame(&mut r) {
+        let _ = parse_score(&body);
     }
 }

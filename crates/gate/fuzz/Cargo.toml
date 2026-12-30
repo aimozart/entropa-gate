@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+xmlparser = "=0.13.6"
 entropa-core = { path = "../../core" }
 entropa-ledger = { path = "../../ledger" }
 entropa-nodecore = { path = "../../nodecore" }
@@ -25,5 +26,11 @@ doc = false
 [[bin]]
 name = "state_files"
 path = "fuzz_targets/state_files.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "svg_logo"
+path = "fuzz_targets/svg_logo.rs"
 test = false
 doc = false
