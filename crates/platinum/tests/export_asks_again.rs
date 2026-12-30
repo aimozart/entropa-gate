@@ -344,7 +344,8 @@ async fn ea5_a_write_that_is_over_after_50_ms_ends_in_an_export_with_the_stateme
     }
 }
 
-/// Refused in the end, after about 5 seconds and a dozen copies at most. A busy machine gets three tries for the upper bound.
+/// Refused in the end, after about 5 seconds and a dozen copies at most. A busy machine gets three tries for the time and
+/// for the nine copies at least.
 #[tokio::test]
 async fn ea6_a_write_that_never_ends_is_refused_after_five_seconds() {
     let _one = ONE.lock().await;
@@ -356,10 +357,10 @@ async fn ea6_a_write_that_never_ends_is_refused_after_five_seconds() {
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(took.as_secs() >= 4, "given up after {took:?}");
         assert!(copies <= 12, "{copies} copies");
-        if took.as_secs() < 7 {
+        if took.as_secs() < 7 && copies >= 9 {
             return;
         }
-        slow.push(took);
+        slow.push((copies, took));
     }
     panic!("{slow:?}");
 }
@@ -400,12 +401,12 @@ async fn ea7_another_request_is_served_while_an_export_waits_for_a_write_to_end(
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(copies <= 12, "{copies} copies");
         let before = answered.lock().unwrap().map(|t| t.elapsed());
-        if before.is_some_and(|t| t.as_secs() >= 1) {
+        if copies == 11 && before.is_some_and(|t| t.as_secs() >= 1) {
             return;
         }
         before_the_end.push((copies, before));
     }
-    panic!("answered only when the pause was over, or not asked: {before_the_end:?}");
+    panic!("no try with 11 copies and an answer 1 s before the end: {before_the_end:?}");
 }
 
 /// A write in which nothing moves for a moment is waited for too: the first copy finds a line that is none, and the right one comes 50 ms after it. A
