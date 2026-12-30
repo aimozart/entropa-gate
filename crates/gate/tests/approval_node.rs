@@ -234,3 +234,26 @@ fn an5_the_node_id_command_prints_the_id_a_request_must_name() {
     );
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), id_of(&a.dir));
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn an6_the_approvals_ledger_takes_no_event_under_a_checkpoint_of_another_key() {
+    let p = people("1");
+    let n = node(&p);
+    let (ask, yes, _) = pair(&p, &id_of(&n.dir));
+    record_approval(&n.dir, &ask, NOW).unwrap();
+    let l = n.dir.join("approvals");
+    let records = std::fs::read_to_string(l.join("records.log")).unwrap();
+    let mut log = entropa_core::transparency_log::TransparencyLog::new();
+    for r in records.lines() {
+        log.append(&hex::decode(r).unwrap());
+    }
+    let line = serde_json::to_string(&log.checkpoint(&Probe::spawn(), NOW)).unwrap();
+    std::fs::write(l.join("checkpoints.log"), format!("{line}\n")).unwrap();
+    assert!(record_approval(&n.dir, &yes, NOW + 1).is_err());
+    assert_eq!(
+        std::fs::read_to_string(l.join("records.log")).unwrap(),
+        records
+    );
+}

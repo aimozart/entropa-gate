@@ -24,6 +24,8 @@ pub const FULL_CHECK_EVERY: u32 = 1000;
 /// The warm writer of each ledger this process appended to, and how many appends it made since the last full check.
 struct Warm {
     w: WarmWriter,
+    /// The key it signs with: the last checkpoint it knows is its own, and one it wrote itself or found signed with this key.
+    pubkey: String,
     since_full: u32,
 }
 
@@ -341,9 +343,12 @@ pub fn council_event(request: &str, pubkey_hex: &str) -> Result<EventFields, Nod
 fn writer_for(
     key: &Path,
     cached: Option<Warm>,
+    pubkey_hex: &str,
 ) -> Result<(Warm, Vec<String>, Vec<String>), NodeError> {
     if let Some(mut c) = cached {
+        // the last checkpoint is not looked at again: its line is compared with what this writer left, and that one is of its key
         if c.since_full + 1 < FULL_CHECK_EVERY
+            && c.pubkey == pubkey_hex
             && c.w
                 .resume()
                 .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
@@ -352,8 +357,8 @@ fn writer_for(
             return Ok((c, Vec::new(), Vec::new()));
         }
     }
-    let mut store = FileStore::open_to_append(key).map_err(|e| match e {
-        // more than one record without a checkpoint, one of them cut: the same refusal as without the cut
+    let mut store = FileStore::open_to_append_as(key, pubkey_hex).map_err(|e| match e {
+        // more than one record without a checkpoint, or a last checkpoint of another key: a person has to look
         LedgerError::Verify(m) => NodeError::Verify(m),
         e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
     })?;
@@ -362,7 +367,17 @@ fn writer_for(
     let w = store
         .into_warm()
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
-    Ok((Warm { w, since_full: 0 }, repairs, set_aside))
+    let pubkey = pubkey_hex.to_string();
+    let since_full = 0;
+    Ok((
+        Warm {
+            w,
+            pubkey,
+            since_full,
+        },
+        repairs,
+        set_aside,
+    ))
 }
 
 /// Append `record` to the ledger at `key` with the checkpoint `make` signs for (root, size, previous checkpoint); the writer is
@@ -371,11 +386,12 @@ fn append_record(
     key: &Path,
     record: &[u8],
     subject_hash: &str,
+    pubkey_hex: &str,
     make: impl FnOnce(&WarmWriter, Hash, usize) -> Result<AnyCheckpoint, NodeError>,
 ) -> Result<Receipt, NodeError> {
     let mut map = warm_map();
     let cached = map.remove(key);
-    let (mut warm, repairs, set_aside) = writer_for(key, cached)?;
+    let (mut warm, repairs, set_aside) = writer_for(key, cached, pubkey_hex)?;
     let result = (|| {
         let root = warm.w.root_with(record);
         let size = warm.w.len() + 1;
@@ -442,6 +458,7 @@ pub fn append(
         &dir.join(sub),
         &record,
         &fields.subject_hash,
+        &signer.pubkey_hex(),
         |w, root, size| {
             // a v1 checkpoint may not follow a v2 one (a downgrade): refuse BEFORE the record is written, so no record is left without its checkpoint
             if matches!(
@@ -510,28 +527,41 @@ pub fn append_record_v2(
     record: &[u8],
     ts: u64,
 ) -> Result<Receipt, NodeError> {
-    append_record(&dir.join(sub), record, "", |w, root, size| {
-        let (counter, prev, last_time) = match w.last_checkpoint() {
-            // a ledger that has moved to v3 is not written by this version's v2 writer (it would be a downgrade)
-            Some(AnyCheckpoint::V3(_)) => return Err(after_v3()),
-            Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
-            Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
-            None => (1, [0u8; 32], 0),
-        };
-        sign_v2(&Dyn(signer), counter, &prev, &root, size, ts.max(last_time))
-            .map(AnyCheckpoint::V2)
-            .map_err(|e| NodeError::Io(e.to_string()))
-    })
+    append_record(
+        &dir.join(sub),
+        record,
+        "",
+        &signer.pubkey_hex(),
+        |w, root, size| {
+            let (counter, prev, last_time) = match w.last_checkpoint() {
+                // a ledger that has moved to v3 is not written by this version's v2 writer (it would be a downgrade)
+                Some(AnyCheckpoint::V3(_)) => return Err(after_v3()),
+                Some(AnyCheckpoint::V2(c)) => (c.counter + 1, c.chain_digest(), c.timestamp),
+                Some(AnyCheckpoint::V1(c)) => (1, [0u8; 32], c.timestamp),
+                None => (1, [0u8; 32], 0),
+            };
+            sign_v2(&Dyn(signer), counter, &prev, &root, size, ts.max(last_time))
+                .map(AnyCheckpoint::V2)
+                .map_err(|e| NodeError::Io(e.to_string()))
+        },
+    )
 }
 
 /// [`append_record_v2`] into a store the caller has already opened for writing (it holds the writer lock). A record left without its
-/// checkpoint by an earlier crash is set aside first.
+/// checkpoint by an earlier crash is set aside first. Refused when the last checkpoint is not signed with the signer's key, however
+/// the store was opened.
 pub fn append_record_v2_to(
     store: &mut FileStore,
     signer: &dyn CheckpointSigner,
     record: &[u8],
     ts: u64,
 ) -> Result<Receipt, NodeError> {
+    store
+        .last_checkpoint_is_of(&signer.pubkey_hex())
+        .map_err(|e| match e {
+            LedgerError::Verify(m) => NodeError::Verify(m),
+            e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
+        })?;
     let set_aside = set_aside_uncovered(store)?;
     let mut leaves = Vec::with_capacity(store.len() + 1);
     for i in 0..store.len() {
@@ -593,12 +623,41 @@ pub fn open_verified(
 ) -> Result<(String, Option<FileStore>), NodeError> {
     // a verify is a full read, and the next append of this process checks the whole ledger again too
     warm_map().remove(&dir.join(sub));
-    match FileStore::open_if_there(&dir.join(sub))
-        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
-    {
+    match open_level(&dir.join(sub))? {
         Some(store) => Ok((verify_store(&store, accept, pubkey_hex)?, Some(store))),
         // a directory without the ledger yet answers as the empty ledger (nothing is created); one that is there but does not open is an error
         None => Ok(("OK records=0 checkpoints=0".to_string(), None)),
+    }
+}
+
+/// How long [`open_level`] waits between two looks at the files,
+const LEVEL_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+/// giving up after this many looks in a row that found no file changed,
+const LEVEL_IDLE_WAITS: u32 = 40;
+/// or after it has read the ledger this many times.
+const LEVEL_READS: u32 = 10;
+
+/// Opens the ledger for reading only. A record is written before the checkpoint over it, so a reading beside a writer can end
+/// between the two. Then the ledger is read again once a file has changed, until the last checkpoint covers every record or the
+/// bounds above are met. It decides nothing: a record that still has no checkpoint is in the store returned, for the caller to refuse.
+fn open_level(ledger: &Path) -> Result<Option<FileStore>, NodeError> {
+    let mut reads = 1;
+    loop {
+        let store = FileStore::open_if_there(ledger)
+            .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+        let store = match store {
+            Some(s) if covered_records(&s) < s.len() && reads < LEVEL_READS => s,
+            level_or_none => return Ok(level_or_none),
+        };
+        let mut idle = 0;
+        while !store.files_changed() {
+            if idle >= LEVEL_IDLE_WAITS {
+                return Ok(Some(store));
+            }
+            idle += 1;
+            std::thread::sleep(LEVEL_WAIT);
+        }
+        reads += 1;
     }
 }
 

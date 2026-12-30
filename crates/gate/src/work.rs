@@ -606,7 +606,13 @@ pub fn record_work(
     let pending = json!({"handle": handle.as_str(), "ts": ts, "work": work_json(&meta)});
     // older events waiting in the outbox go first; if they cannot, this one waits behind them
     let mut ledger = WorkLedger::default();
-    if ledger.replay_outbox(dir).is_err() {
+    if let Err(e) = ledger.replay_outbox(dir) {
+        // a ledger that takes nothing has said why itself
+        if let WorkError::Io(why) = &e {
+            waits(&format!(
+                "older events wait, and could not be appended: {why}"
+            ));
+        }
         drop(ledger);
         queue(dir, &pending).map_err(not_recorded)?;
         return Err(WorkError::Queued);
@@ -1111,12 +1117,18 @@ struct OpenLedger {
 }
 
 impl OpenLedger {
-    fn open(dir: &Path) -> Result<OpenLedger, WorkError> {
-        let store = FileStore::open_to_append(&dir.join(WORK)).map_err(|e| match e {
-            // more than one record without a checkpoint: waiting does not help, a person has to look
-            LedgerError::Verify(m) => WorkError::Io(NodeError::Verify(m).to_string()),
-            _ => WorkError::Queued,
-        })?;
+    /// Opens it for the node's key `pubkey_hex`. What a ledger under another key's checkpoint holds is not asked for either.
+    fn open(dir: &Path, pubkey_hex: &str) -> Result<OpenLedger, WorkError> {
+        let store =
+            FileStore::open_to_append_as(&dir.join(WORK), pubkey_hex).map_err(|e| match e {
+                // more than one record without a checkpoint, or a last one of another key: waiting does not help, a person has to look
+                LedgerError::Verify(m) => WorkError::Io(NodeError::Verify(m).to_string()),
+                LedgerError::Corrupt(m) => waits(&format!(
+                    "its records.log or checkpoints.log is damaged ({m}), which does not pass by itself: see `work verify`"
+                )),
+                // busy, or not to be written now: that may pass by itself
+                _ => WorkError::Queued,
+            })?;
         let mut l = OpenLedger {
             store,
             events: HashMap::new(),
@@ -1213,7 +1225,7 @@ fn append_pending(
     let fields = work_fields(meta, handle, key_id, ts).map_err(|_| malformed())?;
     let open = match &mut ledger.open {
         Some(o) => o,
-        none => none.insert(OpenLedger::open(dir)?),
+        none => none.insert(OpenLedger::open(dir, &probe.pubkey_hex())?),
     };
     if open.holds(&key, holds)? {
         return Ok(None);
@@ -1226,6 +1238,16 @@ fn append_pending(
         Err(NodeError::Store(StoreStage::Open | StoreStage::Append, _)) => Err(WorkError::Queued),
         Err(e) => Err(WorkError::Io(e.to_string())),
     }
+}
+
+/// `Queued`, with the reason said on stderr in one line: for a ledger that waiting does not help.
+fn waits(why: &str) -> WorkError {
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "the work ledger takes no event now: {why}"
+    );
+    WorkError::Queued
 }
 
 /// What the outbox holds: the events waiting to be appended, and the entries set aside in `outbox/stuck/` because they can never be

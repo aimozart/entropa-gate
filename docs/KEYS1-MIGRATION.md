@@ -13,6 +13,10 @@
 2. An existing ledger cannot be re-signed, so records already written under the shared key do NOT verify under the new key. Start a NEW ledger directory for the separated ledger and keep the old one, read-only, verified under the legacy `platinum.key` (use `verify_with` under the old public key). The explorer should show both epochs.
 3. When every ledger has its own key, move `platinum.key` out of the node directory and run `keys-check DIR` (no flag): it must exit 0.
 
+**What stops a mix.** A node adds nothing to a ledger whose last checkpoint is not signed with the key it has now: the write is refused with `the last checkpoint ... was not signed by this node's key`, and the ledger stays as it is. `keys-add` says so at once when it makes a key for a ledger that was begun under another one. Until December 2026 such a write went through, and the ledger failed to verify from then on. What to do: `docs/RUNBOOK-FAILURES.md`, "A last checkpoint this node did not sign".
+
+**Before you put this version on a node that is running** (also one with a cloud key): run `entropa-platinum verify DIR`, `verify-evidence DIR` and, if it has a council ledger, `verify-council DIR` with the settings the node runs with, `ENTROPA_GCP_KMS_KEY` included, on the node directory or a copy of it. They only read, and ask the cloud key service for the public key only. Each must begin with `OK`: then the last checkpoint of that ledger is of the key in use and appends go on. If one does not, the new version refuses to add to that ledger; settle that first.
+
 **Environment overrides.** `PLATINUM_KEY_FILE_DECISIONS`, `PLATINUM_KEY_FILE_EVIDENCE`, `PLATINUM_KEY_FILE_COUNCIL` name a mounted secret for one ledger; `PLATINUM_KEY_FILE` still names the legacy shared secret.
 
 **Limits (stated).** Google Cloud KMS: `ENTROPA_GCP_KMS_KEY` is still ONE key for all ledgers (KEYS1 does not create per-ledger KMS keys; a later stage). A shared KMS key is not reported by `keys-check` (it checks files). Scripts that looked for `platinum.key` (deploy-evidence.sh, scripts/ci/module.sh, tools/controls/receipts.py) now accept `evidence.key` too.

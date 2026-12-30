@@ -1,7 +1,7 @@
 //! `entropa-platinum` command line (see the library docs).
 use entropa_platinum::{
-    export_council, export_decisions, export_evidence, init, keys_add, keys_check, log,
-    log_council, log_evidence, node_signer_for, sweep_key_copies, verify_council_with,
+    export_council, export_decisions, export_evidence, init, keys_add, keys_add_note, keys_check,
+    log, log_council, log_evidence, node_signer_for, sweep_key_copies, verify_council_with,
     verify_evidence_with, verify_with, Ledger, Res,
 };
 
@@ -61,7 +61,15 @@ fn main() {
         (Some("keys-add"), Some(d)) => match args.get(2).and_then(|l| Ledger::parse(l)) {
             Some(l) => {
                 sweep(d);
-                keys_add(Path::new(d), l).map(|()| format!("created {}.key", l.name()))
+                keys_add(Path::new(d), l).map(|()| {
+                    if let Some(note) = keys_add_note(Path::new(d), l) {
+                        let _ = std::io::Write::write_all(
+                            &mut std::io::stderr(),
+                            format!("{note}\n").as_bytes(),
+                        );
+                    }
+                    format!("created {}.key", l.name())
+                })
             }
             None => Err("usage: keys-add DIR decisions|evidence|council".to_string()),
         },

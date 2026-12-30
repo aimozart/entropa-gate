@@ -646,6 +646,92 @@ fn c12c_a_cut_record_beside_a_whole_one_without_a_checkpoint_is_refused_and_noth
     }
 }
 
+/// What becomes of an event given while the work ledger takes none. Damage the opening meets keeps it in the outbox. A refusal for
+/// more than one record without a checkpoint gives it back to the caller, who is told why, unless older events wait: then it waits
+/// behind them. Either way the caller knows which, and nothing that waited is lost.
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c12d_an_event_the_ledger_does_not_take_is_kept_or_given_back_with_the_reason() {
+    type Change = fn(&[&str], &[&str]) -> (String, String);
+    let damage: [(&str, bool, Change); 5] = [
+        ("a checkpoint line of no sense", true, |r, c| {
+            (r.concat(), format!("{}zz\n", c[0]))
+        }),
+        ("a record line of no sense", true, |r, c| {
+            (format!("{}zz\n{}", r[0], r[2]), c.concat())
+        }),
+        ("a record left out", true, |r, c| {
+            (format!("{}{}", r[0], r[2]), c.concat())
+        }),
+        ("two whole records too many", false, |r, c| {
+            (r.concat(), c[0].to_string())
+        }),
+        ("a whole and a cut record too many", false, |r, c| {
+            let all = r.concat();
+            (all[..all.len() - 9].to_string(), c[0].to_string())
+        }),
+    ];
+    for (what, kept, change) in damage {
+        for older in [0, 1] {
+            let n = node();
+            let tok = n.token(2, "bob", &["red_commit"]);
+            for c in ["1", "2", "3"] {
+                assert_eq!(record(&n, &tok, &red(&c.repeat(40))).0, 0);
+            }
+            let l = Path::new(&n.dir).join("work");
+            if older == 1 {
+                let _other_writer = entropa_ledger::FileStore::open(&l).unwrap();
+                assert_eq!(record(&n, &tok, &red(&"5".repeat(40))).0, 3);
+            }
+            let read = |f: &str| std::fs::read_to_string(l.join(f)).unwrap();
+            let (records, checkpoints) = (read("records.log"), read("checkpoints.log"));
+            let lines = |s: &'_ str| -> Vec<String> {
+                s.split_inclusive('\n').map(str::to_string).collect()
+            };
+            let (r, c) = (lines(&records), lines(&checkpoints));
+            let r: Vec<&str> = r.iter().map(String::as_str).collect();
+            let c: Vec<&str> = c.iter().map(String::as_str).collect();
+            let (r, c) = change(&r, &c);
+            std::fs::write(l.join("records.log"), r).unwrap();
+            std::fs::write(l.join("checkpoints.log"), c).unwrap();
+
+            let (code, out, err) = record(&n, &tok, &red(&"4".repeat(40)));
+            let what = format!("{what}, {older} waiting: {err:?}");
+            let waits = kept || older == 1;
+            assert_eq!(
+                (code, out.as_str()),
+                (if waits { 3 } else { 1 }, ""),
+                "{what}"
+            );
+            assert_eq!(
+                entropa_gate::work::outbox_pending(Path::new(&n.dir)),
+                older + usize::from(waits),
+                "{what}"
+            );
+            let reason = if waits {
+                "queued"
+            } else {
+                "docs/RUNBOOK-FAILURES.md"
+            };
+            assert!(err.contains(reason), "{what}");
+
+            // the files as they were: what waited goes in, and an event given back is taken when it is given again
+            std::fs::write(l.join("records.log"), &records).unwrap();
+            std::fs::write(l.join("checkpoints.log"), &checkpoints).unwrap();
+            let again = if waits { "6" } else { "4" };
+            assert_eq!(record(&n, &tok, &red(&again.repeat(40))).0, 0, "{what}");
+            assert_eq!(
+                entropa_gate::work::outbox_pending(Path::new(&n.dir)),
+                0,
+                "{what}"
+            );
+            let all = format!("{:?}", entropa_gate::work::read_work(Path::new(&n.dir)));
+            assert_eq!(all.matches(&"4".repeat(40)).count(), 1, "{what}: {all}");
+        }
+    }
+}
+
 /// Makes the node's queue one that cannot be looked into, in every way there is, and calls `look` each time.
 // Unix only: file modes and a link
 #[cfg(unix)]

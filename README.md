@@ -55,7 +55,7 @@ The programs are then in `target/release/`.
 | A copy of the demo evidence ledger (a directory holding `evidence-ledger/`) and its signer's public key | `entropa-mockview verify LEDGER_DIR PUBLIC_KEY_HEX` | reads only the demo evidence ledger, never a Gate node's; does not see records cut from the end with their checkpoints |
 | An exported bundle (one JSON file) | `entropa-mockview verify-bundle FILE --log-key FINGERPRINT` | without `--log-key` the key is the one the bundle carries; no shipped command makes a bundle yet |
 | A release directory with its manifest (none published yet) | `entropa-release verify --dir DIR --manifest MANIFEST.json --pubkey HEX` | does not check the SBOM |
-| A public explorer in your browser | the Verify button | runs a script served by the same site; does not use pinned keys |
+| A public explorer in your browser | the Verify button | runs a script served by the same site and does not use pinned keys; to rely on a check without that site, run the offline verifier with a key you noted before |
 
 More on the demo ledger and bundle rows: `docs/public/VERIFYING.md`.
 
