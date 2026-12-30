@@ -51,7 +51,8 @@ pub use pins::{verify_bundle_with_witnesses, PinnedReport, WitnessPins, MAX_WITN
 pub use plain::plain_english;
 pub use platinum::{platinum_fields, PlatinumDecision};
 pub use raw::{
-    check_checkpoint_line, read_raw, read_raw_with, RawLedger, MAX_CHECKPOINT_LINE, MAX_RECORD_LINE,
+    check_checkpoint_line, read_raw, read_raw_live, read_raw_with, RawLedger, MAX_CHECKPOINT_LINE,
+    MAX_RECORD_LINE,
 };
 pub use store::{FileStore, LedgerStore, MemoryStore, WarmWriter};
 pub use vocab::{

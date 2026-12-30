@@ -24,7 +24,8 @@ not a check of the current ledger or gate.
 
 - `monitoring/` holds exported alert policies of that earlier service: server errors, a missed heartbeat, failed AI
   decisions, a detected rollback and high memory use. **Outdated** for the current parts: there is no monitoring of the gate's
-  decisions and no failure runbook for it.
+  decisions among them. For a node directory use `scripts/node-monitor.sh` (read-only, run by your own scheduler) and
+  `docs/RUNBOOK-FAILURES.md`.
 - Decisions about architecture, safety and product are recorded with the command that shows the outcome, not only the plan.
 
 ## Live-testing evidence practice (standing rule)

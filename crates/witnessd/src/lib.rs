@@ -11,6 +11,7 @@ use axum::extract::{DefaultBodyLimit, State as AxState};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
+use entropa_core::key_read::HeldLock;
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_witness::{
     log_id_for, LogConfig, State, StateStore, StoreError, Witness, WitnessError,
@@ -118,7 +119,7 @@ impl FileStateStore {
 
     /// Take the directory's exclusive lock (waiting for another process that holds it); released when the handle is
     /// dropped, on every path. A lock that cannot be taken refuses the write.
-    fn dir_lock(&self) -> Result<std::fs::File, StoreError> {
+    fn dir_lock(&self) -> Result<HeldLock, StoreError> {
         let at = self.dir.join(".lock");
         let f = entropa_core::key_read::open_lock(&at, || {
             std::fs::OpenOptions::new()
@@ -129,7 +130,7 @@ impl FileStateStore {
         })
         .map_err(|_| fail("cannot take the state lock"))?;
         f.lock().map_err(|_| fail("cannot take the state lock"))?;
-        Ok(f)
+        Ok(HeldLock::of(f))
     }
 
     fn step(&self, step: SyncStep) -> Result<(), StoreError> {

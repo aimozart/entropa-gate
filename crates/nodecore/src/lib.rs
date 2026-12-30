@@ -1,5 +1,7 @@
 //! NODECORE (a stage record (not published)): the ONE network-free implementation of "validate a request, sign it, append it with a signed checkpoint" and "re-read a ledger and check
 //! every signature". The request parser is strict: a duplicated key is refused in every schema (decision D1, the reviewer 2026-11-16). No network, no KMS, no clock except the default `ts`.
+pub mod node_files;
+
 use entropa_core::anchor::{sign_v2, AnyCheckpoint};
 use entropa_core::merkle::{leaf_hash, root as merkle_root, Hash};
 use entropa_core::transparency_log::{decode_record, encode_record, sign_checkpoint};

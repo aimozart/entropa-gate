@@ -1,0 +1,342 @@
+//! `check` and `anchor export` that run while a writer appends must not call a sound ledger wrong: they can read the records before
+//! an append and the checkpoints after it, or catch a line before its newline. Controls: a fault that STAYS is named with the same
+//! verdict as before, a wrong line that arrives while the reader waits is judged like any other, and reading changes no file.
+//! Keys are fixed synthetic test seeds (a repeated byte). Synthetic data only.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[cfg(unix)]
+use entropa_gate::{cli, node};
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+fn req(n: u32) -> String {
+    format!(
+        r#"{{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic question {n}","output":"SELECT {n}","run_id":"run-{n}","provider":"vertex","model_id":"m","input_tokens":{n},"output_tokens":4,"cost_micro_usd":9,"ts":{}}}"#,
+        1_700_000_000 + n
+    )
+}
+#[cfg(unix)]
+fn ledger(root: &Path, n: u32) -> PathBuf {
+    let d = root.join("node");
+    std::fs::create_dir_all(d.join("ledger")).unwrap();
+    let k = d.join("platinum.key");
+    std::fs::write(&k, format!("{}\n", "07".repeat(32))).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for i in 1..=n {
+        node::record(&d, &req(i)).unwrap();
+    }
+    d
+}
+#[cfg(unix)]
+fn run(args: &[&str]) -> (i32, String) {
+    let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = cli::run(&a, &mut std::io::empty(), &mut out, &mut err);
+    let first = |b: &[u8]| {
+        String::from_utf8_lossy(b)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+    (code, first(if out.is_empty() { &err } else { &out }))
+}
+#[cfg(unix)]
+fn check(d: &Path) -> (i32, String) {
+    run(&["check", "--dir", d.to_str().unwrap()])
+}
+#[cfg(unix)]
+fn file(d: &Path, name: &str) -> PathBuf {
+    d.join("ledger").join(name)
+}
+/// Take the last line (with its newline) off a ledger file and return it.
+#[cfg(unix)]
+fn take_last_line(d: &Path, name: &str) -> String {
+    let p = file(d, name);
+    let t = std::fs::read_to_string(&p).unwrap();
+    let at = t.trim_end_matches('\n').rfind('\n').map_or(0, |i| i + 1);
+    std::fs::write(&p, &t[..at]).unwrap();
+    t[at..].to_string()
+}
+#[cfg(unix)]
+fn append(d: &Path, name: &str, text: &str) {
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(file(d, name))
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+/// `check` while `text` is appended to `name` a short time after it began.
+#[cfg(unix)]
+fn check_while_arriving(d: &Path, name: &str, text: &str) -> (i32, String) {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(60));
+            append(d, name, text);
+        });
+        check(d)
+    })
+}
+#[cfg(unix)]
+fn both(d: &Path) -> (Vec<u8>, Vec<u8>) {
+    (
+        std::fs::read(file(d, "records.log")).unwrap(),
+        std::fs::read(file(d, "checkpoints.log")).unwrap(),
+    )
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl1_check_and_anchor_export_beside_a_live_writer_never_call_a_sound_ledger_wrong() {
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 1);
+    let stop = AtomicBool::new(false);
+    let (looks, wrong) = std::thread::scope(|s| {
+        let readers: Vec<_> = (0..3)
+            .map(|r| {
+                let (d, stop, root) = (&d, &stop, t.path());
+                s.spawn(move || {
+                    let (mut looks, mut wrong) = (0u32, Vec::new());
+                    while !stop.load(Ordering::SeqCst) {
+                        looks += 1;
+                        let got = if r == 0 {
+                            let out = root.join(format!("a{looks}.anchor"));
+                            run(&[
+                                "anchor",
+                                "export",
+                                "--dir",
+                                d.to_str().unwrap(),
+                                "--out",
+                                out.to_str().unwrap(),
+                            ])
+                        } else {
+                            check(d)
+                        };
+                        if got.0 != 0 {
+                            wrong.push(got.1);
+                        }
+                    }
+                    (looks, wrong)
+                })
+            })
+            .collect();
+        for i in 2..=300 {
+            node::record(&d, &req(i)).unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+        readers.into_iter().fold((0, Vec::new()), |mut a, r| {
+            let (l, w) = r.join().unwrap();
+            a.0 += l;
+            a.1.extend(w);
+            a
+        })
+    });
+    assert!(looks >= 3, "the readers did not run");
+    assert!(
+        wrong.is_empty(),
+        "{} of {looks} looks called a sound ledger wrong, e.g. {:?}",
+        wrong.len(),
+        wrong.first()
+    );
+    assert_eq!(check(&d).0, 0);
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl2_a_checkpoint_that_arrives_a_moment_after_its_record_is_waited_for() {
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 3);
+    let line = take_last_line(&d, "checkpoints.log");
+    let got = check_while_arriving(&d, "checkpoints.log", &line);
+    assert_eq!(got, (0, "verdict: ok_unanchored".into()));
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl3_a_line_that_gets_its_end_a_moment_later_is_waited_for() {
+    for name in ["records.log", "checkpoints.log"] {
+        let t = tempfile::tempdir().unwrap();
+        let d = ledger(t.path(), 3);
+        let line = take_last_line(&d, name);
+        let (a, b) = line.split_at(line.len() / 2);
+        append(&d, name, a);
+        let got = check_while_arriving(&d, name, b);
+        assert_eq!(got, (0, "verdict: ok_unanchored".into()), "{name}");
+    }
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl4_a_fault_that_stays_has_the_same_verdict_every_time_and_reading_changes_nothing() {
+    type Fault = (&'static str, fn(&Path), &'static str);
+    let faults: [Fault; 6] = [
+        (
+            "a record no checkpoint covers",
+            |d| drop(take_last_line(d, "checkpoints.log")),
+            "verdict: checkpoint_mismatch",
+        ),
+        (
+            "a checkpoint ahead of the records",
+            |d| drop(take_last_line(d, "records.log")),
+            "verdict: checkpoint_mismatch",
+        ),
+        (
+            "no record at all",
+            |d| std::fs::remove_file(file(d, "records.log")).unwrap(),
+            "verdict: checkpoint_mismatch",
+        ),
+        (
+            "no checkpoint at all",
+            |d| std::fs::remove_file(file(d, "checkpoints.log")).unwrap(),
+            "verdict: checkpoint_mismatch",
+        ),
+        (
+            "a cut record line",
+            |d| append(d, "records.log", "7265"),
+            "verdict: format_error",
+        ),
+        (
+            "a cut checkpoint line",
+            |d| append(d, "checkpoints.log", "{\"counter\""),
+            "verdict: format_error",
+        ),
+    ];
+    for (what, make, want) in faults {
+        let t = tempfile::tempdir().unwrap();
+        let d = ledger(t.path(), 3);
+        make(&d);
+        let read = |n| std::fs::read(file(&d, n)).ok();
+        let before = (read("records.log"), read("checkpoints.log"));
+        for _ in 0..2 {
+            assert_eq!(check(&d), (1, want.into()), "{what}");
+        }
+        assert_eq!(
+            (read("records.log"), read("checkpoints.log")),
+            before,
+            "{what}: reading changed a file"
+        );
+    }
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl5_a_wrong_line_that_arrives_while_the_reader_waits_is_judged_like_any_other() {
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 3);
+    let line = take_last_line(&d, "checkpoints.log");
+    let got = check_while_arriving(&d, "checkpoints.log", &forged(&line));
+    assert_eq!(got, (1, "verdict: signature_invalid".into()));
+}
+
+/// One more character of another kind in the root of a checkpoint line: its signature no longer fits.
+#[cfg(unix)]
+fn forged(line: &str) -> String {
+    let at = line.find("\"root\":\"").unwrap() + 8;
+    let digit = if &line[at..=at] == "0" { "1" } else { "0" };
+    format!("{}{digit}{}", &line[..at], &line[at + 1..])
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl6_a_fault_in_the_middle_is_an_alarm_every_time_while_a_writer_appends() {
+    type Fault = (
+        &'static str,
+        fn(&mut Vec<String>, &mut Vec<String>),
+        &'static str,
+    );
+    let faults: [Fault; 5] = [
+        (
+            "two sound records in the wrong order",
+            |r, _| r.swap(1, 2),
+            "verdict: checkpoint_mismatch",
+        ),
+        (
+            "a record that is gone",
+            |r, _| r[2].clear(),
+            "verdict: checkpoint_mismatch",
+        ),
+        (
+            "a checkpoint that is gone",
+            |_, c| c[2].clear(),
+            "verdict: checkpoint_mismatch",
+        ),
+        (
+            "a checkpoint cut in the middle",
+            |_, c| {
+                let half = c[2].len() / 2;
+                c[2].truncate(half);
+            },
+            "verdict: format_error",
+        ),
+        (
+            "a forged checkpoint",
+            |_, c| c[2] = forged(&c[2]),
+            "verdict: signature_invalid",
+        ),
+    ];
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 40);
+    let (records, checkpoints) = both(&d);
+    let lines = |b: &[u8]| -> Vec<String> {
+        String::from_utf8(b.to_vec())
+            .unwrap()
+            .lines()
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    for (what, make, want) in faults {
+        let (mut r, mut c) = (lines(&records), lines(&checkpoints));
+        make(&mut r, &mut c);
+        std::fs::write(file(&d, "records.log"), r[..5].concat()).unwrap();
+        std::fs::write(file(&d, "checkpoints.log"), c[..5].concat()).unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for i in 5..40 {
+                    append(&d, "records.log", &r[i]);
+                    std::thread::sleep(Duration::from_millis(5));
+                    append(&d, "checkpoints.log", &c[i]);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                stop.store(true, Ordering::SeqCst);
+            });
+            let mut looks = 0;
+            while looks == 0 || !stop.load(Ordering::SeqCst) {
+                assert_eq!(check(&d), (1, want.into()), "{what}");
+                looks += 1;
+            }
+        });
+    }
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl7_a_record_that_arrives_unsigned_while_the_reader_waits_is_not_passed_over() {
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 3);
+    // the checkpoint is there first; the record that arrives is another sound one, not the one the checkpoint covers
+    take_last_line(&d, "records.log");
+    let first = std::fs::read_to_string(file(&d, "records.log")).unwrap();
+    let other = format!("{}\n", first.lines().next().unwrap());
+    let got = check_while_arriving(&d, "records.log", &other);
+    assert_eq!(got, (1, "verdict: checkpoint_mismatch".into()));
+}

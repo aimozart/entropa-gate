@@ -2,7 +2,7 @@
 //! reads and the unchanged verifier checks) without replaying them: it keeps the Merkle frontier and the file lengths between writes. The checkpoint is signed BEFORE any byte is written;
 //! a kill between the record line and the checkpoint line is repaired at the next write; a persistent OS lock (released when a process dies) serialises writers.
 
-use entropa_core::key_read::open_lock;
+use entropa_core::key_read::{open_lock, HeldLock};
 use entropa_core::transparency_log::{encode_record, Checkpoint, TransparencyLog};
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_ledger::{encode_event, sign_event, EventFields};
@@ -78,7 +78,7 @@ impl IncrementalLedger {
         self.dir.join("evidence-ledger")
     }
 
-    fn lock(&self) -> Result<(std::fs::File, std::fs::File), String> {
+    fn lock(&self) -> Result<(HeldLock, HeldLock), String> {
         let d = self.ledger_dir();
         entropa_ledger::durable::create_dir_durably(&d).map_err(|e| io("create dir", e))?;
         let at = d.join(".append.lock");
@@ -99,6 +99,7 @@ impl IncrementalLedger {
                 Err(_) => return Err("the ledger is locked by another writer".into()),
             }
         }
+        let f = HeldLock::of(f);
         // the FileStore writer lock: while the node (or anything else) has the store open, wait a little, then refuse;
         // it is held until this append ends, so no FileStore writer can open the store in the middle of it.
         // Read and write access: Windows can lock only a handle opened for reading or writing.
@@ -130,7 +131,7 @@ impl IncrementalLedger {
                 }
             }
         }
-        Ok((f, store))
+        Ok((f, HeldLock::of(store)))
     }
 
     fn lens(&self) -> (u64, u64) {

@@ -549,3 +549,286 @@ fn c12_record_and_replay_say_in_one_line_that_a_record_was_set_aside() {
     );
     assert_eq!(verify(&n.dir).0, 0);
 }
+
+/// Makes the node's queue one that cannot be looked into, in every way there is, and calls `look` each time.
+// Unix only: file modes and a link
+#[cfg(unix)]
+fn closed_queues(n: &Node, look: &dyn Fn(&str)) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path, m| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let out = n.root.join("node/outbox");
+    let new = |p: PathBuf| {
+        std::fs::create_dir(&p).unwrap();
+        mode(&p, 0o700);
+        p
+    };
+    new(out.clone());
+    std::fs::write(out.join("00000001.json"), "{}").unwrap();
+    mode(&out, 0o000);
+    look("it cannot be opened");
+    mode(&out, 0o700);
+    let stuck = new(out.join("stuck"));
+    mode(&stuck, 0o000);
+    look("what is stuck cannot be opened");
+    mode(&stuck, 0o700);
+    std::fs::rename(&stuck, n.root.join("stuck-aside")).unwrap();
+    std::fs::write(&stuck, "x").unwrap();
+    look("what is stuck is a file");
+    std::fs::rename(&stuck, n.root.join("stuck-file")).unwrap();
+    let below = new(out.join("new"));
+    std::fs::write(below.join("00000002.json"), "{}").unwrap();
+    look("a folder in it");
+    std::fs::rename(&out, n.root.join("outbox-aside")).unwrap();
+    std::os::unix::fs::symlink(n.root.join("outbox-aside"), &out).unwrap();
+    look("a link");
+    std::fs::rename(&out, n.root.join("link-aside")).unwrap();
+    std::fs::write(&out, "x").unwrap();
+    look("a file");
+    std::fs::rename(&out, n.root.join("file-aside")).unwrap();
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c12_status_never_says_nothing_waits_where_it_could_not_look() {
+    let n = node();
+    let status = |dir: &str| gate(&["work", "status", "--dir", dir], "");
+    let none = (0, "pending=0 stuck=0\n".to_string(), String::new());
+    assert_eq!(status(&n.dir), none, "no outbox yet");
+    closed_queues(&n, &|what| {
+        let (rc, out, err) = status(&n.dir);
+        assert_eq!((rc, out.as_str()), (1, ""), "{what}: {err}");
+        assert!(err.contains("outbox"), "{what}: {err}");
+        assert!(!err.contains(&n.dir), "{what}: a path is echoed: {err}");
+    });
+    assert_eq!(status(&n.dir), none, "no outbox again");
+    let (rc, out, _) = status(&n.p("nowhere"));
+    assert_eq!((rc, out.as_str()), (1, ""), "a node that is not there");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c13_replay_never_says_nothing_was_waiting_where_it_could_not_look() {
+    let n = node();
+    closed_queues(&n, &|what| {
+        let (rc, out, err) = gate(&["work", "replay", "--dir", &n.dir], "");
+        assert_eq!((rc, out.as_str()), (1, ""), "{what}: {err}");
+        assert!(err.contains("outbox"), "{what}: {err}");
+        assert!(!err.contains(&n.dir), "{what}: a path is echoed: {err}");
+    });
+    let (rc, out, _) = gate(&["work", "replay", "--dir", &n.dir], "");
+    assert_eq!((rc, out.as_str()), (0, "appended 0\n"), "no outbox at all");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c14_a_record_does_not_go_ahead_of_events_it_cannot_see() {
+    use std::os::unix::fs::PermissionsExt;
+    let n = node();
+    let tok = n.token(1, "bob", &["red_commit"]);
+    let out = n.root.join("node/outbox");
+    let mode = |m| std::fs::set_permissions(&out, std::fs::Permissions::from_mode(m)).unwrap();
+    assert_eq!(record(&n, &tok, &red(C1)).0, 0);
+    let was = ledger_files_read_only(&n.root.join("node/work"));
+    let queued = record(&n, &tok, &red(C2));
+    ledger_files_restore(was);
+    assert_eq!(queued.0, 3, "{}", queued.2);
+    let third = red(&C1.replace('1', "3"));
+    let refused = |what: &str| {
+        let (rc, said, err) = record(&n, &tok, &third);
+        assert_eq!((rc, said.as_str()), (1, ""), "{what}: {err}");
+        assert!(err.contains("not recorded"), "{what}: {err}");
+        assert!(!err.contains(&n.dir), "{what}: a path is echoed: {err}");
+        assert!(verify(&n.dir).1.starts_with("OK records=1 "), "{what}");
+    };
+    for m in [0o000, 0o300, 0o100] {
+        mode(m);
+        refused(&format!("mode {m:o}"));
+    }
+    mode(0o700);
+    let aside = n.root.join("outbox-aside");
+    std::fs::rename(&out, &aside).unwrap();
+    std::fs::write(&out, "x").unwrap();
+    refused("a file");
+    std::fs::rename(&out, n.root.join("file-aside")).unwrap();
+    std::os::unix::fs::symlink(&aside, &out).unwrap();
+    refused("a link");
+    std::fs::rename(&out, n.root.join("link-aside")).unwrap();
+    std::fs::rename(&aside, &out).unwrap();
+    // it can be opened again: the older event goes first, and only then this one
+    let (rc, said, err) = record(&n, &tok, &third);
+    assert_eq!(rc, 0, "{err}");
+    assert!(said.contains(r#""index":2,"#), "{said}");
+    assert_eq!(err, "");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c15_a_folder_in_the_queue_does_not_stop_a_record_and_is_named() {
+    let n = node();
+    let tok = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &tok, &red(C1)).0, 0);
+    let was = ledger_files_read_only(&n.root.join("node/work"));
+    let queued = record(&n, &tok, &red(C2));
+    ledger_files_restore(was);
+    assert_eq!(queued.0, 3, "{}", queued.2);
+    let d = n.root.join("node/outbox/a\nb");
+    std::fs::create_dir(&d).unwrap();
+    std::fs::write(d.join("00000009.json"), "{}").unwrap();
+    // replay records what waits beside the folder, and still ends with an error
+    let (rc, out, err) = gate(&["work", "replay", "--dir", &n.dir], "");
+    assert_eq!((rc, out.as_str()), (1, "appended 1\n"), "{err}");
+    let named = |err: &str| err.lines().count() == 1 && err.contains(r"no replay looks into: a\nb");
+    assert!(named(&err), "{err}");
+    let (rc, out, err) = record(&n, &tok, &red(&C1.replace('1', "3")));
+    assert_eq!(rc, 0, "{err}");
+    assert!(out.contains(r#""index":2,"#), "{out}");
+    assert!(named(&err), "{err}");
+    let (rc, _, err) = gate(&["work", "status", "--dir", &n.dir], "");
+    assert!(rc == 1 && named(&err), "{err}");
+}
+
+/// Leaves one event waiting for each of `commits`, in that order.
+// Unix only: file modes
+#[cfg(unix)]
+fn leave_waiting(n: &Node, tok: &str, commits: &[&str]) {
+    let was = ledger_files_read_only(&n.root.join("node/work"));
+    let rc: Vec<i32> = commits.iter().map(|c| record(n, tok, &red(c)).0).collect();
+    ledger_files_restore(was);
+    assert_eq!(rc, vec![3; commits.len()]);
+}
+/// The names in `d`, sorted.
+#[cfg(unix)]
+fn names_in(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+/// The first digit of each recorded commit, in the ledger's order.
+#[cfg(unix)]
+fn recorded(n: &Node) -> String {
+    let w = entropa_gate::work::read_work(Path::new(&n.dir)).unwrap();
+    w.iter()
+        .map(|(_, m)| m.commit.as_ref().unwrap().chars().next().unwrap())
+        .collect()
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c16_no_event_waits_ahead_of_one_that_has_the_highest_number() {
+    let c = ["1", "2", "3"].map(|d| d.repeat(40));
+    for highest in [
+        "18446744073709551615.json",
+        "18446744073709551616.json",
+        "99999999999999999999999999.json",
+    ] {
+        let n = node();
+        let tok = n.token(1, "bob", &["red_commit"]);
+        assert_eq!(record(&n, &tok, &red(&c[0])).0, 0);
+        leave_waiting(&n, &tok, &[&c[1]]);
+        let out = n.root.join("node/outbox");
+        std::fs::rename(out.join("00000001.json"), out.join(highest)).unwrap();
+        let was = ledger_files_read_only(&n.root.join("node/work"));
+        let (rc, said, err) = record(&n, &tok, &red(&c[2]));
+        ledger_files_restore(was);
+        assert_eq!((rc, said.as_str()), (1, ""), "{highest}: {err}");
+        assert!(err.contains("not recorded"), "{highest}: {err}");
+        assert!(err.contains(highest), "{highest}: {err}");
+        assert_eq!(names_in(&out), [highest, "done"], "something was left");
+        // with the ledger open again the one that waits goes first
+        let (rc, _, err) = record(&n, &tok, &red(&c[2]));
+        assert_eq!(rc, 0, "{highest}: {err}");
+        assert_eq!(recorded(&n), "123", "{highest}");
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c17_a_file_that_no_replay_reads_is_named_and_stops_nothing() {
+    let c = ["1", "2", "3", "4"].map(|d| d.repeat(40));
+    for name in [
+        "00000002.JSON",
+        "00000002.json.tmp",
+        "00000002.json ",
+        "00000002",
+        ".writing",
+    ] {
+        let n = node();
+        let tok = n.token(1, "bob", &["red_commit"]);
+        assert_eq!(record(&n, &tok, &red(&c[0])).0, 0);
+        leave_waiting(&n, &tok, &[&c[1], &c[2]]);
+        let out = n.root.join("node/outbox");
+        std::fs::rename(out.join("00000002.json"), out.join(name)).unwrap();
+        let named = |err: &str| {
+            err.lines().count() == 1 && err.contains(&format!("no replay looks into: {name}"))
+        };
+        let (rc, said, err) = gate(&["work", "status", "--dir", &n.dir], "");
+        assert!(rc == 1 && said.is_empty() && named(&err), "{name}: {err}");
+        let (rc, said, err) = gate(&["work", "replay", "--dir", &n.dir], "");
+        assert_eq!((rc, said.as_str()), (1, "appended 1\n"), "{name}: {err}");
+        assert!(named(&err), "{name}: {err}");
+        let (rc, _, err) = record(&n, &tok, &red(&c[3]));
+        assert!(rc == 0 && named(&err), "{name}: {err}");
+        assert_eq!(recorded(&n), "124", "{name}");
+        assert!(out.join(name).is_file(), "{name} was moved");
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c18_an_entry_a_stopped_command_left_unfinished_is_counted_when_it_is_old() {
+    let n = node();
+    let out = n.root.join("node/outbox");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let status = || gate(&["work", "status", "--dir", &n.dir], "");
+    let write = |name: &str, minutes: u64| {
+        let f = std::fs::File::create(out.join(name)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60))
+            .unwrap();
+    };
+    // it may still be being written
+    write(".writing-1-0-1", 0);
+    write(".writing-2-0-1", 55);
+    let none = (0, "pending=0 stuck=0\n".to_string(), String::new());
+    assert_eq!(status(), none);
+    write(".writing-3-0-1", 65);
+    write(".writing-4-0-1", 60 * 24 * 400);
+    let (rc, said, err) = status();
+    assert_eq!((rc, err.as_str()), (0, ""));
+    assert_eq!(said, "pending=0 stuck=0\nunfinished 2\n");
+    let (rc, said, err) = gate(&["work", "replay", "--dir", &n.dir], "");
+    assert_eq!((rc, said.as_str(), err.as_str()), (0, "appended 0\n", ""));
+    assert_eq!(names_in(&out).len(), 4, "something was taken away");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn c19_waiting_events_go_in_the_order_of_their_numbers() {
+    let c = ["1", "2", "3", "4", "5"].map(|d| d.repeat(40));
+    let n = node();
+    let tok = n.token(1, "bob", &["red_commit"]);
+    assert_eq!(record(&n, &tok, &red(&c[0])).0, 0);
+    leave_waiting(&n, &tok, &[&c[1], &c[2]]);
+    let out = n.root.join("node/outbox");
+    let named = |from: &str, to: &str| std::fs::rename(out.join(from), out.join(to)).unwrap();
+    named("00000001.json", "9999998.json");
+    named("00000002.json", "99999999.json");
+    // the next number is the first one with nine digits
+    leave_waiting(&n, &tok, &[&c[3]]);
+    assert!(out.join("100000000.json").is_file());
+    assert_eq!(record(&n, &tok, &red(&c[4])).0, 0);
+    assert_eq!(recorded(&n), "12345");
+}

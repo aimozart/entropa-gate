@@ -14,6 +14,7 @@ use entropa_approvals::{
     append_event, decode as decode_approval, replay, ActionClass, Actor, Body, Directory,
     RejectReason, Role, SignedEvent, State,
 };
+use entropa_core::key_read::HeldLock;
 use entropa_core::merkle::{leaf_hash, root as merkle_root};
 use entropa_core::transparency_log::{decode_record, TransparencyLog};
 use entropa_core::Probe;
@@ -303,7 +304,7 @@ const SET_WAITS_FOR_SET: std::time::Duration = std::time::Duration::from_secs(10
 
 /// The lock every revocation-list set holds (an operating-system lock on `.revocations.lock`, released when the process ends).
 /// Waits for it for `at_most`.
-fn revocations_lock(dir: &Path, at_most: std::time::Duration) -> Res<std::fs::File> {
+fn revocations_lock(dir: &Path, at_most: std::time::Duration) -> Res<HeldLock> {
     let fail = || GateError::Io("cannot take the revocation lock".into());
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true).create_new(true);
@@ -317,7 +318,7 @@ fn revocations_lock(dir: &Path, at_most: std::time::Duration) -> Res<std::fs::Fi
     let start = std::time::Instant::now();
     loop {
         match f.try_lock() {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(HeldLock::of(f)),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < at_most => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -607,7 +608,12 @@ pub fn record_work(
     let mut ledger = WorkLedger::default();
     if ledger.replay_outbox(dir).is_err() {
         drop(ledger);
-        queue(dir, &pending)?;
+        queue(dir, &pending).map_err(|e| match e {
+            WorkError::Io(why) => WorkError::Io(format!(
+                "the event was not recorded: older events may wait in the outbox, and it takes no more: {why} ('work status' says more)"
+            )),
+            e => e,
+        })?;
         return Err(WorkError::Queued);
     }
     // the receipt is the one the append made under the writer lock, never a later re-read
@@ -696,18 +702,13 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
             return Err(fail());
         }
     }
-    let highest = |d: &Path| -> u64 {
-        std::fs::read_dir(d)
-            .map(|it| {
-                it.filter_map(Result::ok)
-                    .filter_map(|e| {
-                        let name = e.file_name().into_string().ok()?;
-                        name.strip_suffix(".json")?.parse::<u64>().ok()
-                    })
-                    .max()
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0)
+    // the entry in `d` with the highest number
+    let highest = |d: &Path| -> Option<String> {
+        let names = std::fs::read_dir(d).ok()?.filter_map(Result::ok);
+        names
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| number(n).is_some())
+            .max_by(|a, b| number(a).cmp(&number(b)))
     };
     // the entry is written whole under a name no replay lists, then linked under its final name: a replay never sees it
     // half written (an entry being written read as malformed would be set aside and the event lost)
@@ -735,7 +736,24 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
         let _ = std::fs::remove_file(&tmp);
         return Err(fail());
     }
-    let mut next = highest(&out).max(highest(&out.join("done"))) + 1;
+    // a number after every one there is, so that no event waits ahead of an older one; past the last number there is none
+    let last = [highest(&out), highest(&out.join("done"))]
+        .into_iter()
+        .flatten()
+        .max_by(|a, b| number(a).cmp(&number(b)));
+    let after = |name: &str| {
+        name.strip_suffix(".json")?
+            .parse::<u64>()
+            .ok()?
+            .checked_add(1)
+    };
+    let Some(mut next) = last.as_deref().map_or(Some(1), after) else {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(WorkError::Io(format!(
+            "no number is left after {}",
+            last.unwrap_or_default()
+        )));
+    };
     for _ in 0..1000 {
         let p = out.join(format!("{next:08}.json"));
         // a link is made only where no entry exists yet
@@ -750,7 +768,10 @@ fn queue(dir: &Path, pending: &Value) -> Result<(), WorkError> {
                 let _ = std::fs::remove_file(&tmp);
                 return Ok(());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => next += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match next.checked_add(1) {
+                Some(n) => next = n,
+                None => break,
+            },
             Err(_) => break,
         }
     }
@@ -1174,23 +1195,81 @@ pub struct OutboxStatus {
     pub pending: usize,
     /// Entries set aside: file name and reason (`malformed`), sorted by name.
     pub stuck: Vec<(String, &'static str)>,
+    /// Entries a stopped command left half written (`.writing-*`, older than an hour). No replay reads them.
+    pub unfinished: usize,
 }
 
-/// The outbox's waiting events and the entries set aside (see [`OutboxStatus`]).
+/// The outbox's waiting events and the entries set aside (see [`OutboxStatus`]). An outbox that cannot be looked into counts as
+/// empty here; [`look_into_outbox`] says so instead.
 pub fn outbox_status(dir: &Path) -> OutboxStatus {
-    let mut stuck: Vec<(String, &'static str)> = std::fs::read_dir(dir.join("outbox/stuck"))
-        .map(|it| {
-            it.filter_map(Result::ok)
-                .filter_map(|e| e.file_name().into_string().ok())
-                .map(|n| (n, "malformed"))
-                .collect()
-        })
-        .unwrap_or_default();
-    stuck.sort();
-    OutboxStatus {
-        pending: pending_files(dir).len(),
-        stuck,
+    look_into_outbox(dir).unwrap_or(OutboxStatus {
+        pending: 0,
+        stuck: Vec::new(),
+        unfinished: 0,
+    })
+}
+
+/// The outbox's waiting events and the entries set aside, or why they cannot be told: the outbox or `stuck/` cannot be opened or is
+/// not a plain directory, or the outbox holds something of its own that no replay looks into (a directory, or a file that is not
+/// named `<name>.json`). No outbox at all is an empty one.
+pub fn look_into_outbox(dir: &Path) -> Result<OutboxStatus, WorkError> {
+    if !dir.is_dir() {
+        return Err(WorkError::Io("cannot read the node directory".into()));
     }
+    let (mut pending, mut unfinished, mut unread) = (0, 0, Vec::new());
+    for e in entries(&dir.join("outbox"))? {
+        let name = e.file_name();
+        let file = e.file_type().is_ok_and(|t| t.is_file());
+        if Path::new(&name).extension().is_some_and(|x| x == "json") {
+            pending += 1;
+        } else if file && name.to_string_lossy().starts_with(".writing-") {
+            unfinished += usize::from(is_old(&e));
+        } else if name != "done" && name != "stuck" {
+            unread.push(name);
+        }
+    }
+    unread.sort();
+    if let Some(name) = unread.first() {
+        // the name is somebody else's text: shown escaped
+        return Err(WorkError::Io(format!(
+            "the outbox holds something that no replay looks into: {}",
+            name.to_string_lossy().escape_debug()
+        )));
+    }
+    let mut stuck: Vec<(String, &'static str)> = entries(&dir.join("outbox/stuck"))?
+        .iter()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), "malformed"))
+        .collect();
+    stuck.sort();
+    Ok(OutboxStatus {
+        pending,
+        stuck,
+        unfinished,
+    })
+}
+
+/// Whether an entry was last written more than an hour ago (or is dated as far ahead): nobody is writing it any more. One that went
+/// away meanwhile was finished.
+fn is_old(e: &std::fs::DirEntry) -> bool {
+    e.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+        t.elapsed().unwrap_or_else(|ahead| ahead.duration()) > std::time::Duration::from_secs(3600)
+    })
+}
+
+/// What lies in `d`, one of the outbox's directories; nothing when there is no `d`, an error when it cannot be told.
+fn entries(d: &Path) -> Result<Vec<std::fs::DirEntry>, WorkError> {
+    let unread = |_| WorkError::Io("cannot read the outbox".into());
+    match std::fs::symlink_metadata(d) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unread(e)),
+        Ok(m) if !m.file_type().is_dir() => {
+            return Err(WorkError::Io("the outbox is not a plain directory".into()))
+        }
+        Ok(_) => {}
+    }
+    std::fs::read_dir(d)
+        .and_then(Iterator::collect)
+        .map_err(unread)
 }
 
 /// Whether a pending entry has every part an append needs, in the shape its event needs, and nothing the node does not write.
@@ -1212,11 +1291,23 @@ pub fn outbox_pending(dir: &Path) -> usize {
     pending_files(dir).len()
 }
 
+/// The number an outbox entry is named by, `<digits>.json`, in a form that sorts as numbers do, however many digits it has.
+fn number(name: &str) -> Option<(usize, &str)> {
+    let digits = name.strip_suffix(".json")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    Some((digits.len(), digits))
+}
+
 /// Append every event waiting in the outbox, in order; returns how many were appended. An event is moved to `outbox/done/` only after
 /// its record and checkpoint are written; a failed append leaves it (and every later one) waiting. An event the ledger already holds
 /// under a checkpoint (its move to `done/` failed after the append) is not appended again, only moved; one whose record a stop left
 /// without a checkpoint is appended again. An entry that can never be appended (not JSON,
-/// or not the shape of a work event) is moved to `outbox/stuck/`, named by [`outbox_status`], and the later events go on.
+/// or not the shape of a work event) is moved to `outbox/stuck/`, named by [`outbox_status`], and the later events go on. An outbox
+/// that cannot be read is an error, never "nothing waited"; what lies in it that no replay looks into is told by
+/// [`look_into_outbox`].
 pub fn replay_outbox(dir: &Path, _now: u64) -> Result<usize, WorkError> {
     WorkLedger::default().replay_outbox(dir)
 }
@@ -1236,7 +1327,16 @@ impl WorkLedger {
             }
         }
         let mut n = 0;
-        for p in pending_files(dir) {
+        let mut waiting: Vec<PathBuf> = entries(&out)?.iter().map(|e| e.path()).collect();
+        waiting.retain(|p| p.extension().is_some_and(|x| x == "json"));
+        // by number, then by name; a name without a number goes after all that have one
+        waiting.sort_by(|a, b| {
+            let name = |p: &'_ Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+            let (x, y) = (name(a).unwrap_or_default(), name(b).unwrap_or_default());
+            let (n, m) = (number(&x), number(&y));
+            (n.is_none(), n).cmp(&(m.is_none(), m)).then(x.cmp(&y))
+        });
+        for p in waiting {
             // an entry anyone but the node user could have written is not replayed (it stays where it is)
             if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file())
                 && !owner_only_writable(dir, &p)

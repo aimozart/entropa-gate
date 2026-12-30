@@ -3,16 +3,20 @@
 use crate::{GateError, Res};
 use entropa_core::key_read::KeyRead;
 use entropa_core::Probe;
+use entropa_nodecore::node_files::node_without_key;
 use std::path::Path;
 
 fn io<T>(m: &str) -> Res<T> {
     Err(GateError::Io(m.to_string()))
 }
 
+/// The key file's name in the data directory.
+const KEY: &str = "platinum.key";
+
 /// Create the data directory (0700), the key file (0600) and the ledger store. Refuses to run twice, and where files of a node lie
 /// without their key: a new key beside them could not sign or verify what is there. When it fails, the key it made is gone again.
 pub fn init(dir: &Path) -> Res<()> {
-    let key = dir.join("platinum.key");
+    let key = dir.join(KEY);
     if key.exists() {
         return io("already initialised");
     }
@@ -22,18 +26,13 @@ pub fn init(dir: &Path) -> Res<()> {
     private_dir(dir)?;
     let mut seed = [0u8; 32];
     getrandom::getrandom(&mut seed).map_err(|_| GateError::Io("no random source".into()))?;
-    let mut f = new_private_file(&key)?;
-    let made = std::io::Write::write_all(&mut f, format!("{}\n", hex::encode(seed)).as_bytes())
-        .map_err(|_| GateError::Io("cannot write the key file".into()))
-        .and_then(|()| {
-            std::fs::create_dir_all(dir.join("ledger"))
-                .map_err(|_| GateError::Io("cannot create the store".into()))
-        });
-    if made.is_err() {
-        // `new_private_file` never opens a file that was there: this one is this call's own, and nothing was signed with it
+    // whole or not there at all, also when this is stopped half way; never written over a key that is there
+    new_private_file(dir, KEY, format!("{}\n", hex::encode(seed)).as_bytes())?;
+    std::fs::create_dir_all(dir.join("ledger")).map_err(|_| {
+        // this key is this call's own, and nothing was signed with it
         let _ = std::fs::remove_file(&key);
-    }
-    made
+        GateError::Io("cannot create the store".into())
+    })
 }
 
 /// Unix: create the data directory with mode 0700.
@@ -55,21 +54,22 @@ fn private_dir(_dir: &Path) -> Res<()> {
     io("key files are not supported on this platform yet (no owner-only access check)")
 }
 
-/// Unix: create a new key file with mode 0600 (refuses an existing file).
+/// Unix: make the key file with mode 0600, durably (absent or whole after a crash, its name synced), refusing an existing file.
 #[cfg(unix)]
-fn new_private_file(path: &Path) -> Res<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|_| GateError::Io("cannot create the key file".into()))
+fn new_private_file(dir: &Path, name: &str, bytes: &[u8]) -> Res<()> {
+    entropa_ledger::durable::create_new_durably(dir, name, bytes, 0o600).map_err(|e| {
+        GateError::Io(match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                "cannot create the key file (it may already exist)".into()
+            }
+            _ => "cannot write the key file".into(),
+        })
+    })
 }
 
 /// Other platforms: no key file is created (fail closed).
 #[cfg(not(unix))]
-fn new_private_file(_path: &Path) -> Res<std::fs::File> {
+fn new_private_file(_dir: &Path, _name: &str, _bytes: &[u8]) -> Res<()> {
     io("key files are not supported on this platform yet (no owner-only access check)")
 }
 
@@ -86,33 +86,6 @@ fn key_file_private(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-/// What a node keeps beside its key.
-const NODE_FILES: [&str; 11] = [
-    "ledger",
-    "work",
-    "approvals",
-    "outbox",
-    "node.pub",
-    "work-trust.json",
-    "work-revocations.bin",
-    "work-revocations.newest",
-    "approvals-directory.json",
-    "evidence-ledger",
-    "council-ledger",
-];
-
-/// What to say where files of a node lie without a key file: in `dir`, or in its subfolder `node`. `None` where no node is in sight.
-fn node_without_key(dir: &Path) -> Option<&'static str> {
-    let there = |p: &str| dir.join(p).symlink_metadata().is_ok();
-    if there("node/platinum.key") || there("node/ledger") {
-        Some("no key file here, but there is a node in the subfolder `node` (a restored backup lies there): name that folder")
-    } else if NODE_FILES.iter().any(|f| there(f)) {
-        Some("no key file, but files of a node are here: put the node's own key file back, or restore a backup")
-    } else {
-        None
-    }
-}
-
 /// What to say when `dir` holds no key file. `init` is named only where it would work.
 fn no_key_text(dir: &Path) -> &'static str {
     node_without_key(dir).unwrap_or("no key file (run init first)")
@@ -120,7 +93,7 @@ fn no_key_text(dir: &Path) -> &'static str {
 
 /// Load the signer from the key file in `dir`. Fails closed: a key file that group or others can read is refused.
 pub(crate) fn load(dir: &Path) -> Res<Probe> {
-    let p = dir.join("platinum.key");
+    let p = dir.join(KEY);
     // opened once: checked on the open file and read from it (never checked by path and read again by path)
     let seed = match entropa_core::key_read::read_checked(&p, key_file_private) {
         KeyRead::Text(t) => t,

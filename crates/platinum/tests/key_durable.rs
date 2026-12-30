@@ -106,3 +106,21 @@ fn kd4_an_existing_key_file_is_still_never_overwritten() {
     assert!(keys_add(&d, Ledger::Decisions).is_err());
     assert_eq!(std::fs::read(d.join("decisions.key")).unwrap(), k);
 }
+
+// Unix only: init makes key files, and other platforms accept none yet.
+#[cfg(unix)]
+#[test]
+fn kd5_an_init_that_fails_at_any_step_leaves_no_key() {
+    let d = dir("kd5-whole");
+    let before = seam::count();
+    init(&d).unwrap();
+    let steps = seam::count() - before;
+    assert!(steps >= 4, "the folder, two keys and the store: {steps}");
+    for n in 0..steps {
+        let d = dir("kd5");
+        seam::fail_after(n);
+        assert!(init(&d).is_err(), "step {n}");
+        let left = if d.exists() { names(&d) } else { vec![] };
+        assert!(left.iter().all(|n| !n.contains("key")), "{n}: {left:?}");
+    }
+}
