@@ -827,7 +827,8 @@ const SIGNS: [char; 8] = [';', '=', '&', ',', ':', '/', '?', '#'];
 
 /// The pieces of `text` that can each be one encoded text. One rule for every place: it is cut at every one of [`SIGNS`] and at white
 /// space, and each piece is taken with and without what follows its first dot. Base64 may hold `/`, and `=` at its end, so what lies
-/// between two of the other signs is also taken from its first `=` on, and from each of its first slashes on. No encoding has a `=`
+/// between two of the other signs is also taken from its first `=` on, and from each of its first slashes on, up to each of the slashes
+/// that follow and up to its first dot. No encoding has a `=`
 /// before its end: a name and its value together are words, not a token, and are read with the whole leaf.
 fn pieces(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -836,12 +837,22 @@ fn pieces(text: &str) -> Vec<&str> {
         for whole in [Some(s), s.split_once('=').map(|(_, value)| value)] {
             let Some(whole) = whole else { continue };
             out.push(whole);
-            out.extend(
-                whole
-                    .match_indices('/')
-                    .take(MAX_TAILS)
-                    .map(|(i, _)| &whole[i + 1..]),
-            );
+            let slashes: Vec<usize> = whole.match_indices('/').map(|(i, _)| i).collect();
+            let starts = slashes.iter().take(MAX_TAILS).map(|i| i + 1);
+            for from in std::iter::once(0).chain(starts) {
+                let rest = &whole[from..];
+                out.push(rest);
+                // what follows may belong to another piece: it also ends before a dot, and at each of the next slashes but the
+                // first, which leaves no slash in it
+                let dot = rest
+                    .find('.')
+                    .filter(|i| rest[..*i].contains('/'))
+                    .map(|i| from + i);
+                let next = slashes.iter().copied().filter(|i| *i > from).skip(1);
+                let stop = rest.find('.').map_or(whole.len(), |i| from + i);
+                let ends = next.take_while(|i| *i < stop).take(MAX_TAILS).chain(dot);
+                out.extend(ends.map(|to| &whole[from..to]));
+            }
         }
     }
     for s in text.split(sign) {
@@ -913,6 +924,11 @@ fn parts_of(leaf: &str, kind: Parts) -> Vec<(String, bool)> {
             }
         }
     }
+    if kind == Parts::Label {
+        if let Some(plain) = unescaped(leaf) {
+            add(&plain, true);
+        }
+    }
     for place in places {
         // cut with its escapes undone: a sign may be escaped itself, and what is escaped twice is undone in each piece
         let text = unescaped(place).unwrap_or_else(|| place.to_string());
@@ -937,7 +953,7 @@ fn unescaped(part: &str) -> Option<String> {
     }
     (out != b).then(|| String::from_utf8_lossy(&out).into_owned())
 }
-/// From how many slashes on the rest is decoded whole.
+/// From how many slashes on, and up to how many after each, what lies between is decoded whole.
 const MAX_TAILS: usize = 8;
 
 struct Scan {
