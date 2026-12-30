@@ -36,4 +36,4 @@ entropa-mockview verify-bundle FILE --log-key FINGERPRINT --witness-pins PINS
 
 ## Timing
 
-- A 1,000-record ledger verifies in about a quarter of a second; a 10,000-record ledger in about two and a half seconds. [evidence: docs/evidence/ls2small/real-1k.txt, docs/evidence/ls2tar/real-10k.txt]
+- On one developer machine, a 1,000-record ledger verifies in about a quarter of a second; a 10,000-record ledger in about two and a half seconds. [evidence: docs/evidence/ls2small/real-1k.txt, docs/evidence/ls2tar/real-10k.txt]

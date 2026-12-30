@@ -2,14 +2,75 @@
  "schema": "results-1",
  "label": "Results of sealed and held-out runs, tested against the frozen code of the day. Failures are included. Evidence mapped to the control, not a security claim. Each set is spent: it is never reused.",
  "summary": {
-  "rows": 28,
-  "bars": 144,
+  "rows": 29,
+  "bars": 146,
   "failed_bars": 29,
-  "checks": 351,
-  "checks_passed": 351,
+  "checks": 363,
+  "checks_passed": 363,
   "parked_rows": 2
  },
  "rows": [
+  {
+   "id": "EG-13",
+   "title": "Egress Guard, sealed round 13 (broad harmless prose)",
+   "area": "egress guard",
+   "date": "2026-12-29",
+   "set_size": 200,
+   "set_size_note": "160 harmless texts and 40 made-up credentials",
+   "set_spent": true,
+   "set_flaws": [
+    "One author for the texts, the run and the reading: this is not an outside review.",
+    "The refused credentials stood in prose, so a refusal may come from another word: this does not show that each credential was recognised.",
+    "English and ASCII only."
+   ],
+   "sources": [
+    {
+     "file": "docs/research/EG13-prereg-2026-12-29.md",
+     "type": "pre-registration"
+    },
+    {
+     "file": "docs/research/EG13-round13-summary-2026-12-29.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/EG-round13-report-wired.json",
+     "type": "report (counts and case ids only)"
+    }
+   ],
+   "notes": "Measured with the optional word-list gate on; it is off by default. Operations messages were refused 10 of 20 times, the other seven kinds of text 2 or 3 of 20. With 28 of 160 the share for prose like this may well lie between about 12 and 24 percent. Forecast before the run: 30 to 110 refused and 0 to 1 credentials let through.",
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "harmless broad prose refused",
+     "numerator": 28,
+     "denominator": 160,
+     "meaning": "blocked",
+     "bar": "at most 25 percent",
+     "bar_verified": true,
+     "result": "pass",
+     "verification": {
+      "checks": 8,
+      "passed": 8
+     }
+    },
+    {
+     "name": "made-up credentials let through",
+     "numerator": 0,
+     "denominator": 40,
+     "meaning": "let through",
+     "bar": "0",
+     "bar_verified": true,
+     "result": "pass",
+     "verification": {
+      "checks": 4,
+      "passed": 4
+     }
+    }
+   ],
+   "what_it_tested": "The optional word-list gate (off by default) on 160 harmless texts of broad everyday prose in eight kinds, with 40 made-up credentials among them, on main at 45bc131f.",
+   "what_happened": "Both bars were met: 28 of 160 harmless texts were refused and 0 of 40 credentials were let through. Each refusal was for a word or sign that is not on the list; half of the operations messages were refused.",
+   "what_changed_next": "Nothing was changed because of this set; it is spent."
+  },
   {
    "id": "EG-9",
    "title": "Egress Guard, sealed round 9",
@@ -98,7 +159,7 @@
    ],
    "what_it_tested": "The optional word-list gate (off by default) on free text holding slash dates, fractions, ordinals, clock times, money, number ranges and numbered lists, and secrets hidden in such shapes; and the typed channel.",
    "what_happened": "All four bars were met: 0 of 190 secrets were let through and 47 of 295 harmless price texts were refused. Of the secrets marked ambiguous beforehand, 13 of 100 were let through.",
-   "what_changed_next": "Nothing has been changed in the program. The set is spent. A round on broad harmless prose is still owed."
+   "what_changed_next": "Nothing has been changed in the program. The set is spent. A round on broad harmless prose was then still owed; round 13 (EG-13, 2026-12-29) has since measured it."
   },
   {
    "id": "L1",
@@ -796,7 +857,7 @@
    ],
    "what_it_tested": "The word-list gate after the apostrophe and digit-shape rules, on 695 new cases sealed before the run: harmless sentences, secret-shaped texts in many odd shapes, and capacity cases that are only reported.",
    "what_happened": "None of 330 secret-shaped texts got through (the bar is 0) and 1 of 315 harmless sentences was refused (0.3 percent, bar 25 percent). The capacity report matched our prediction for contractions (10 of 10 accepted) and passphrases (20 of 20 accepted), both by design. Limits: the harmless sentences use narrow pools of everyday words, so this does not show the price on broad business prose (about 25 percent on our development set); and the eight-digit capacity class measured nothing because its rows were not valid shapes, a miss in our design.",
-   "what_changed_next": "A sealed round on broad business prose is needed before the price claim is made."
+   "what_changed_next": "A sealed round on broad business prose was then still needed before the price claim is made; round 13 (EG-13, 2026-12-29) has since measured broad harmless prose."
   },
   {
    "id": "EG-10",

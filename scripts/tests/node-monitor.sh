@@ -72,6 +72,13 @@ printf '#!/bin/sh\n[ "$1" != work ] || { [ "$2" != verify ] || echo "$*" >> "%s/
 o=$(GATE="$W/notes" sh "$M" "$d" --anchor "$W/a.anchor" --work-seen "3:$H" $ANY 2>&1); r=$?
 [ $r = 0 ] && grep -q -- "--size 3 --root $H" "$W/asked" && grep -qE '^ok +work .*behind=2' <<<"$o" && ok "38 the work ledger is held against what was kept elsewhere" || bad "38 --work-seen: exit $r: $(grep ' work ' <<<"$o")"
 o=$(GATE="$W/notes" sh "$M" "$d" --anchor "$W/a.anchor" $ANY 2>&1); grep -qE '^ok +work .*nothing kept elsewhere' <<<"$o" && ok "39 without it the line says so" || bad "39 without --work-seen: $(grep ' work ' <<<"$o")"
+# what the line shows can be noted and given back as it is, in both forms of the line
+sed "s/root=00/root=$H/" "$W/notes" > "$W/rooted"; chmod 755 "$W/rooted"
+for kept in "" "--work-seen 3:$H"; do
+  # shellcheck disable=SC2086
+  o=$(GATE="$W/rooted" sh "$M" "$d" --anchor "$W/a.anchor" $kept $ANY 2>&1); back=$(sed -n 's/^ok  *work records=\([0-9]*\) root=\([0-9a-f]\{64\}\)[; ].*/\1:\2/p' <<<"$o")
+  [ "$back" = "5:$H" ] && GATE="$W/rooted" sh "$M" "$d" --anchor "$W/a.anchor" --work-seen "$back" $ANY 2>&1 | grep -qE '^ok +work .*behind=0' && ok "39b the size and root to keep are in the line (${kept:-nothing kept})" || bad "39b (${kept:-nothing kept}): $(grep ' work ' <<<"$o")"
+done
 # a node that never decides, said by the operator: only then are 0 decisions ok
 "$GATE" init --dir "$W/none" >/dev/null || bad "setup"
 want "40 no decisions, as the operator said, is ok" 0 '^ok +integrity .*no decisions, as you said' "$W/none" --no-decisions $ANY

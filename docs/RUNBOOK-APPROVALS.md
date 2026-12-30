@@ -33,7 +33,7 @@ steps below then end at step 3 or 6, and the ledger is not to be repaired but in
    cat checkpoints.keep >| checkpoints.log
    ```
 
-5. Read what was set aside, before anything else is recorded: `xxd -r -p records.log.set-aside | tr -cd '[:print:]'`. `request_id`
+5. Read what was set aside, before anything else is recorded: `LC_ALL=C awk '{ s = ""; for (i = 1; i < length($0); i += 2) { n = 16 * index(h, substr($0, i, 1)) + index(h, substr($0, i + 1, 1)) - 17; if (n > 31 && n != 127) s = s sprintf("%c", n) } print s }' h=0123456789abcdef records.log.set-aside`. `request_id`
    stands near the start and `type` at the end, behind the long signature.
 6. **If it is a `deny` or a `consume`, have its signer send it again first** (`entropa-gate work approve`), and let nobody act on that
    request until it is recorded: until then the ledger does not know that the request was refused, or that its approval was used. Treat

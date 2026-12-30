@@ -34,5 +34,6 @@ Remove: sh ~/.local/share/entropa-gate/uninstall.sh   (the INSTALLED copy, in th
         it removes only what was installed; your keys and ledgers stay)
 
 Limits: the ML-DSA mode uses a verifier from this same tarball, so it cannot protect against a hostile download; a verified signature shows
-who signed which bytes, not that the code is safe or independently reviewed; reproducibility was measured on one machine; Linux x86_64 only
+who signed which bytes, not that the code is safe or independently reviewed; reproducibility was shown on two machines, once,
+with the same compiler and linker packages (docs/REPRODUCIBILITY.md in the repository); Linux x86_64 only
 (glibc, statically linked; tested on one distribution).

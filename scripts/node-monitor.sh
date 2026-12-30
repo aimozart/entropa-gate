@@ -6,8 +6,8 @@
 # One line for each thing: 'ok', 'warn' or 'alarm', a name, and words. Exit code: 0 all ok, 1 a warning, 2 an alarm, 3 wrong use.
 # What could not be looked at is an alarm, never ok. Run it from your own scheduler and act on the exit code (what to do:
 # docs/RUNBOOK-FAILURES.md). Give it an anchor that was kept on another machine: without one a ledger rewritten by whoever holds
-# the key looks sound. The same for a work ledger: RECORDS:ROOT are the records= and root= that 'entropa-gate work verify' printed at
-# an earlier time, noted on another machine. --no-decisions says that this node never records a decision, so 0 of them is ok. It needs to run as the user of the node, because the check reads the node's key file.
+# the key looks sound. The same for a work ledger: RECORDS:ROOT are the records= and root= that the line 'work' (or
+# 'entropa-gate work verify') showed at an earlier time, noted on another machine. --no-decisions says that this node never records a decision, so 0 of them is ok. It needs to run as the user of the node, because the check reads the node's key file.
 # VERIFIED here are the decision ledger (ledger) and the work ledger (work) only. evidence-ledger, council-ledger and approvals are NOT:
 # of these it sees files that were set aside, and in the first two whether what a witness signed fits the checkpoints as they stand there.
 # For nodes of entropa-gate, and of entropa-platinum with the one shared key (platinum.key). One with a key for each ledger
@@ -80,10 +80,12 @@ if [ "$aside" = 0 ]; then say ok set-aside "0 files"; else say warn set-aside "$
 if [ -e "$dir/work" ]; then
   set --; [ -z "$work_seen" ] || set -- --size "${work_seen%%:*}" --root "${work_seen#*:}"
   out=$(timeout "$limit" "$GATE" work verify --dir "$dir" "$@" 2>&1 < /dev/null); rc=$?; n=$(field records "$out")
+  # the size and root to note on another machine for --work-seen
+  now="records=$n$(printf '%s\n' "$out" | sed -n 's/^OK .* root=\([0-9a-f]\{64\}\)\( .*\)\{0,1\}$/ root=\1/p' | head -1)"
   if [ $rc = 124 ]; then say alarm work "the check did not end within the time limit of $limit s"
   elif [ $rc != 0 ] || [ -z "$n" ]; then say alarm work "exit $rc: $(printf '%s\n' "$out" | tail -1)"
-  elif [ -z "$work_seen" ]; then say ok work "records=$n; compared with nothing kept elsewhere"
-  else say ok work "records=$n behind=$((n - ${work_seen%%:*})) records"; fi
+  elif [ -z "$work_seen" ]; then say ok work "$now; compared with nothing kept elsewhere"
+  else say ok work "$now behind=$((n - ${work_seen%%:*})) records"; fi
 fi
 if [ -e "$dir/work" ] || [ -e "$dir/outbox" ]; then
   out=$(timeout "$limit" "$GATE" work status --dir "$dir" 2>&1 < /dev/null); rc=$?; p=$(field pending "$out"); s=$(field stuck "$out")

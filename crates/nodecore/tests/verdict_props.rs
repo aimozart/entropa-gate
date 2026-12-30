@@ -5,7 +5,9 @@
 //!
 //! What the random changes of `vp1` reach: lines missing, doubled, moved, damaged, or taken from another of the known ledgers. They
 //! never sign anything, so however many they are, no wrong line that is well signed comes out of them. Those are `vp3`: ledgers
-//! signed here, right but for one thing, which must be refused for exactly that thing.
+//! signed here, right but for one thing, which must be refused for exactly that thing. A wrong value is not only one far from the
+//! right one: every value that has near neighbours (one letter fewer or more, another case, one bit, one up or down, empty) is
+//! tried with those too. `vp5` changes each value of a signed line to its neighbours and leaves the signature as it is.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_core::anchor::{sign_v2, sign_v3, AnyCheckpoint};
 use entropa_core::merkle::{leaf_hash, root, Hash};
@@ -462,6 +464,90 @@ enum Wrong {
     HeaderLog,
     HeaderRole,
 }
+/// The neighbours of a text: one letter fewer at either end, one more, another case, one bit, nothing, and blanks.
+fn near_texts(s: &str) -> Vec<String> {
+    let bit = |at: usize, bit: u8| {
+        let mut b = s.as_bytes().to_vec();
+        if let Some(c) = b.get_mut(at) {
+            *c ^= bit;
+        }
+        String::from_utf8(b).unwrap()
+    };
+    let (first, last) = (0, s.len().saturating_sub(1));
+    let mut all = vec![
+        s[..last].to_string(),
+        s.get(1..).unwrap_or_default().to_string(),
+        s[..s.len() / 2].to_string(),
+        format!("{s}s"),
+        format!("{s}0"),
+        format!("{s} "),
+        format!(" {s}"),
+        format!("{s}{s}"),
+        bit(first, 0x20),
+        bit(last, 0x20),
+        s.to_uppercase(),
+        bit(first, 1),
+        bit(last, 1),
+        bit(s.len() / 2, 1),
+        String::new(),
+    ];
+    all.retain(|t| t != s);
+    all
+}
+/// The neighbours of a number: one up, one down, one bit low and high, nothing.
+fn near_numbers(n: u64) -> Vec<u64> {
+    let mut all = vec![n + 1, n.saturating_sub(1), n ^ 2, n ^ (1 << 32), 0];
+    all.retain(|m| *m != n);
+    all
+}
+/// The neighbours of a hash: one bit at the start, in the middle and at the end, and all zero.
+fn near_hashes(h: Hash) -> Vec<Hash> {
+    let bit = |at: usize, bit: u8| {
+        let mut h = h;
+        h[at] ^= bit;
+        h
+    };
+    let mut all = vec![
+        bit(0, 1),
+        bit(0, 0x80),
+        bit(15, 1),
+        bit(31, 1),
+        bit(31, 0x80),
+        [0; 32],
+    ];
+    all.retain(|o| *o != h);
+    all
+}
+
+/// How far a wrong value is from the right one: the far one, or the neighbour with this number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Far,
+    Near(usize),
+}
+impl By {
+    /// The far value, or the neighbour. None: there is no such neighbour.
+    fn of<T>(self, far: T, near: impl FnOnce() -> Vec<T>) -> Option<T> {
+        match self {
+            By::Far => Some(far),
+            By::Near(k) => near().into_iter().nth(k),
+        }
+    }
+}
+/// Which neighbours a shape is tried with.
+#[derive(Clone, Copy)]
+enum Neighbours {
+    None,
+    One(usize),
+    All,
+}
+/// Only what a signer signs: a role that is not one has no signed bytes (see `vp5` for those).
+fn near_roles(role: &str) -> Vec<String> {
+    let mut all = near_texts(role);
+    all.retain(|r| entropa_core::anchor::role_ok(r));
+    all
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
     Time,
@@ -545,7 +631,7 @@ impl Shape {
             }
             // the last one still covers every record, so nothing else is wrong
             Older => all
-                .filter(|i| *i > 0 && i + 1 < n && self.sizes[i - 1] > 1)
+                .filter(|i| *i > 0 && i + 1 < n && self.sizes[i - 1] > 0)
                 .collect(),
             Counter | Link => all.filter(|i| version(*i) > 1).collect(),
             BackToV1 => all.filter(|i| after(*i) > 1).collect(),
@@ -563,6 +649,8 @@ struct Signed {
     /// Records as they are stored: right ones, and for each kind of wrong record one for each place.
     good: Vec<Vec<u8>>,
     bad: Vec<(Wrong, Vec<Vec<u8>>)>,
+    /// The neighbours of those that have some, for each place.
+    near: Vec<(Wrong, Vec<Vec<Vec<u8>>>)>,
 }
 const MOST: usize = 6;
 fn signed() -> &'static Signed {
@@ -579,7 +667,51 @@ fn signed() -> &'static Signed {
         let each = |make: &dyn Fn(usize) -> Vec<u8>| (0..=MOST).map(make).collect();
         let right = |i: usize| evidence(i).kind.as_str();
         let decided = decision(0).kind.as_str();
+        let lists = |make: &dyn Fn(usize) -> Vec<Vec<u8>>| (0..=MOST).map(make).collect();
+        // a label: the neighbours of the right one, and every other kind, the accepted ones among them
+        let labels = |i: usize| {
+            let mut all = near_texts(right(i));
+            all.extend(Kind::ALL.iter().map(|k| k.as_str().to_string()));
+            all.retain(|l| l != right(i));
+            all.iter().map(|l| record(&ours, &evidence(i), l)).collect()
+        };
+        // an event of every other kind that is not accepted and can be written with these fields
+        let kinds = |i: usize| {
+            let mut f = decision(i);
+            let others = Kind::ALL.iter().filter(|k| !k.is_evidence() && k.as_str() != decided);
+            others
+                .filter_map(|k| {
+                    f.kind = *k;
+                    let text = encode_event(&sign_event(&ours, &f).ok()?).ok()?;
+                    Some(encode_record(&text, Some(k.as_str())).unwrap())
+                })
+                .collect()
+        };
+        // an event whose kind is a neighbour of a kind
+        let kind_texts = |i: usize| {
+            let (event, kind) = (text(&ours, &evidence(i)), right(i));
+            let from = format!(r#""kind":"{kind}""#);
+            assert_eq!(event.matches(&from).count(), 1);
+            let to = |k: String| encode_record(&event.replace(&from, &format!(r#""kind":"{k}""#)), Some(&k));
+            near_texts(kind).into_iter().map(|k| to(k).unwrap()).collect()
+        };
+        let bytes = |i: usize| {
+            let r = record(&ours, &evidence(i), right(i));
+            let with = |at: usize| {
+                let mut r = r.clone();
+                r[at] ^= 1;
+                r
+            };
+            // one byte fewer; another format; another length
+            vec![r[..r.len() - 1].to_vec(), with(0), with(4)]
+        };
         Signed {
+            near: vec![
+                (RecordLabel, lists(&labels)),
+                (RecordKind, lists(&kinds)),
+                (RecordText, lists(&kind_texts)),
+                (RecordBytes, lists(&bytes)),
+            ],
             good: each(&|i| record(&ours, &evidence(i), right(i))),
             bad: vec![
                 (RecordKey, each(&|i| record(&other, &evidence(i), right(i)))),
@@ -597,32 +729,83 @@ fn signed() -> &'static Signed {
 
 /// The ledger of this shape, signed line by line, with `wrong` at its place.
 fn make(shape: &Shape, wrong: Option<(Wrong, usize)>) -> Files {
+    make_by(shape, wrong, By::Far, None).unwrap()
+}
+/// The same with the wrong value as near as `by` says (None: it has no such neighbour), and with `instead` in place of a record.
+fn make_by(
+    shape: &Shape,
+    wrong: Option<(Wrong, usize)>,
+    by_much: By,
+    instead: Option<(usize, &Vec<u8>)>,
+) -> Option<Files> {
     let s = signed();
+    // only a wrong thing that reads `by_much` has neighbours; `used` says that this one did
+    let used = Cell::new(by_much == By::Far);
     let here = |w: Wrong, i: usize| wrong == Some((w, i));
     let anywhere = |w: Wrong| wrong.is_some_and(|(x, _)| x == w);
     let n = shape.sizes[shape.sizes.len() - 1];
-    let bad = wrong.and_then(|(w, at)| s.bad.iter().find(|(b, _)| *b == w).map(|(_, r)| (at, r)));
+    let bad = wrong.and_then(|(w, at)| {
+        s.bad
+            .iter()
+            .find(|(b, _)| *b == w)
+            .map(|(_, r)| (at, &r[at]))
+    });
+    let bad = match (by_much, wrong) {
+        (By::Near(k), Some((w, at))) if bad.is_some() => {
+            used.set(true);
+            Some((at, s.near.iter().find(|(b, _)| *b == w)?.1[at].get(k)?))
+        }
+        _ => bad,
+    };
+    let bad = instead.or(bad);
     let records: Vec<&Vec<u8>> = (0..n + usize::from(anywhere(NotCovered)))
         .map(|i| match bad {
-            Some((at, bad)) if at == i => &bad[i],
+            Some((at, bad)) if at == i => bad,
             _ => &s.good[i],
         })
         .collect();
     let leaves: Vec<Hash> = records.iter().map(|r| leaf_hash(r)).collect();
     let (mut counter, mut prev) = (0, [0u8; 32]);
     let mut lines = Vec::new();
+    // of no record: the hash of nothing
+    let root_of = |n: usize| root(&leaves[..n]).unwrap_or_else(|| leaf_hash(&[]));
+    // the neighbours of a root: also the roots of one record fewer and one more
+    let roots = |over: Hash, size: usize| {
+        let mut all = near_hashes(over);
+        all.extend(size.checked_sub(1).map(root_of));
+        all.extend((size < leaves.len()).then(|| root_of(size + 1)));
+        all.retain(|r| *r != over);
+        all
+    };
+    // the neighbours of a link: also the checkpoint before the one before
+    let mut before_prev = [0u8; 32];
+    let links = |link: Hash, before: Hash| {
+        let mut all = near_hashes(link);
+        all.push(before);
+        all.retain(|l| *l != link);
+        all
+    };
+    // the wrong value if this is the place for it, else the right one
+    macro_rules! wrong_or {
+        ($here:expr, $right:expr, $far:expr, $near:expr) => {
+            if $here {
+                used.set(true);
+                by_much.of($far, || $near)?
+            } else {
+                $right
+            }
+        };
+    }
     for (i, size) in shape.sizes.iter().enumerate() {
-        let size = if here(Older, i) {
-            shape.sizes[i - 1] - 1
-        } else {
-            *size
-        };
-        let over = if here(OtherRoot, i) {
-            leaf_hash(b"other")
-        } else {
-            // of no record: the hash of nothing
-            root(&leaves[..size]).unwrap_or_else(|| leaf_hash(&[]))
-        };
+        let before = if i == 0 { 0 } else { shape.sizes[i - 1] };
+        let size = wrong_or!(here(Older, i), *size, before - 1, vec![0]);
+        let over = root_of(size);
+        let over = wrong_or!(
+            here(OtherRoot, i),
+            over,
+            leaf_hash(b"other"),
+            roots(over, size)
+        );
         let ts = 1_800_000_100 + i as u64;
         let version = match wrong {
             Some((BackToV1, at)) if at == i => 1,
@@ -631,49 +814,77 @@ fn make(shape: &Shape, wrong: Option<(Wrong, usize)>) -> Files {
         };
         let by_other = here(SignedByOther, i) || here(SignedByOtherNamesThis, i);
         let by = if by_other { &s.other } else { &s.ours };
-        let named = if here(SignedByOther, i) || here(NamesOther, i) {
+        let named = if here(SignedByOther, i) {
             &s.other
         } else {
             &s.ours
-        };
-        let number = counter + 1 + u64::from(here(Counter, i));
-        let link = if here(Link, i) { [0x77; 32] } else { prev };
-        let log = if here(OtherLog, i) { [0x4d; 32] } else { LOG };
-        let role = if here(OtherRole, i) {
-            "decisions"
-        } else {
-            "evidence"
-        };
+        }
+        .pubkey_hex();
+        let named = wrong_or!(
+            here(NamesOther, i),
+            named,
+            s.other.pubkey_hex(),
+            near_keys(&named)
+        );
+        let number = counter + 1;
+        let number = wrong_or!(here(Counter, i), number, number + 1, near_numbers(number));
+        let link = wrong_or!(here(Link, i), prev, [0x77; 32], links(prev, before_prev));
+        let log = wrong_or!(here(OtherLog, i), LOG, [0x4d; 32], near_hashes(LOG));
+        let role = "evidence".to_string();
+        let role = wrong_or!(
+            here(OtherRole, i),
+            role,
+            "decisions".into(),
+            near_roles(&role)
+        );
         // the signature is for these values: the line's own, but for the one that is to differ
         let part = |p: Part| here(SignatureFor(p), i);
-        let another = |p: Part, h: Hash| if part(p) { [0x55; 32] } else { h };
-        let s_role = if part(Part::Role) { "decisions" } else { role };
-        let s_number = number + u64::from(part(Part::Counter));
-        let s_size = size + usize::from(part(Part::Size));
-        let s_ts = ts + u64::from(part(Part::Time));
-        let (s_over, s_link) = (another(Part::Root, over), another(Part::Link, link));
+        let sizes = || {
+            near_numbers(size as u64)
+                .iter()
+                .map(|n| *n as usize)
+                .collect()
+        };
+        let s_role = wrong_or!(
+            part(Part::Role),
+            role.clone(),
+            "decisions".into(),
+            near_roles(&role)
+        );
+        let s_number = wrong_or!(
+            part(Part::Counter),
+            number,
+            number + 1,
+            near_numbers(number)
+        );
+        let s_size = wrong_or!(part(Part::Size), size, size + 1, sizes());
+        let s_ts = wrong_or!(part(Part::Time), ts, ts + 1, near_numbers(ts));
+        let s_over = wrong_or!(part(Part::Root), over, [0x55; 32], roots(over, size));
+        let s_link = wrong_or!(part(Part::Link), link, [0x55; 32], links(link, before_prev));
+        let s_log = wrong_or!(part(Part::Log), log, [0x55; 32], near_hashes(log));
         let line = match version {
             1 => {
                 let mut c: Checkpoint = sign_checkpoint(by, &s_over, s_size, s_ts).unwrap();
                 (c.root, c.size, c.timestamp) = (over, size, ts);
-                c.proposer_pubkey = named.pubkey_hex();
+                c.proposer_pubkey = named;
                 serde_json::to_string(&c)
             }
             2 => {
                 let mut c = sign_v2(by, s_number, &s_link, &s_over, s_size, s_ts).unwrap();
                 (c.root, c.size, c.timestamp, c.counter, c.prev) = (over, size, ts, number, link);
-                c.proposer_pubkey = named.pubkey_hex();
-                (counter, prev) = (number, c.chain_digest());
+                c.proposer_pubkey = named;
+                (counter, before_prev, prev) = (number, prev, c.chain_digest());
                 serde_json::to_string(&c)
             }
             _ => {
-                let s_log = another(Part::Log, log);
-                let mut c =
-                    sign_v3(by, &s_log, s_role, s_number, &s_link, &s_over, s_size, s_ts).unwrap();
+                let mut c = sign_v3(
+                    by, &s_log, &s_role, s_number, &s_link, &s_over, s_size, s_ts,
+                )
+                .unwrap();
                 (c.root, c.size, c.timestamp, c.counter, c.prev) = (over, size, ts, number, link);
-                (c.log_id, c.role) = (log, role.to_string());
-                c.proposer_pubkey = named.pubkey_hex();
-                (counter, prev) = (number, c.chain_digest());
+                (c.log_id, c.role) = (log, role);
+                c.proposer_pubkey = named;
+                (counter, before_prev, prev) = (number, prev, c.chain_digest());
                 serde_json::to_string(&c)
             }
         };
@@ -683,13 +894,15 @@ fn make(shape: &Shape, wrong: Option<(Wrong, usize)>) -> Files {
         lines.clear();
     }
     let kept = records.len() - usize::from(anywhere(RecordGone));
-    let named = if anywhere(HeaderLog) { [0x4d; 32] } else { LOG };
-    let role = if anywhere(HeaderRole) {
-        "decisions"
-    } else {
-        "evidence"
-    };
-    Files {
+    let named = wrong_or!(anywhere(HeaderLog), LOG, [0x4d; 32], near_hashes(LOG));
+    let role = "evidence".to_string();
+    let role = wrong_or!(
+        anywhere(HeaderRole),
+        role,
+        "decisions".into(),
+        near_roles(&role)
+    );
+    let files = Files {
         lines: [
             records[..kept]
                 .iter()
@@ -698,8 +911,19 @@ fn make(shape: &Shape, wrong: Option<(Wrong, usize)>) -> Files {
             lines,
             Vec::new(),
         ],
-        header: (shape.has_v3() && !anywhere(NoHeader)).then(|| header(named, role)),
+        header: (shape.has_v3() && !anywhere(NoHeader)).then(|| header(named, &role)),
+    };
+    used.get().then_some(files)
+}
+/// The neighbours of a key that are still written as a key is.
+fn near_keys(key: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for at in [0, key.len() / 2, key.len() - 1] {
+        let mut k = key.as_bytes().to_vec();
+        k[at] = if k[at] == b'0' { b'1' } else { b'0' };
+        all.push(String::from_utf8(k).unwrap());
     }
+    all
 }
 
 /// Whether these files are refused by both readers, for this reason; what they said when not.
@@ -721,7 +945,8 @@ fn vp3_a_ledger_with_one_well_signed_thing_wrong_is_refused_for_that_thing() {
             })
         });
     let reached = std::cell::RefCell::new([0u32; WRONG.len()]);
-    let check = |shape: &Shape| -> Result<(), String> {
+    let near = std::cell::RefCell::new([0u32; WRONG.len()]);
+    let check = |shape: &Shape, neighbours: Neighbours| -> Result<(), String> {
         let ok = format!(
             "OK records={} checkpoints={}",
             shape.sizes[shape.sizes.len() - 1],
@@ -738,6 +963,20 @@ fn vp3_a_ledger_with_one_well_signed_thing_wrong_is_refused_for_that_thing() {
                 refused_for(&f, &why.replace("{i}", &i.to_string()))
                     .map_err(|said| format!("{wrong:?} at {i}: {said}"))?;
                 reached.borrow_mut()[k] += 1;
+                // and the neighbours of the right value
+                let of_this = match neighbours {
+                    Neighbours::None => 0..0,
+                    Neighbours::One(n) => n % 23..n % 23 + 1,
+                    Neighbours::All => 0..usize::MAX,
+                };
+                for n in of_this {
+                    let Some(f) = make_by(shape, Some((*wrong, i)), By::Near(n), None) else {
+                        break;
+                    };
+                    refused_for(&f, &why.replace("{i}", &i.to_string()))
+                        .map_err(|said| format!("{wrong:?} at {i}, neighbour {n}: {said}"))?;
+                    near.borrow_mut()[k] += 1;
+                }
             }
         }
         Ok(())
@@ -748,8 +987,32 @@ fn vp3_a_ledger_with_one_well_signed_thing_wrong_is_refused_for_that_thing() {
         v1: 2,
         v2: 2,
     };
-    check(&full).unwrap();
+    check(&full, Neighbours::None).unwrap();
     assert!(reached.borrow().iter().all(|n| *n > 0), "{reached:?}");
+    // the neighbours, each at every place of a shorter one that still has all three kinds and two v3 ones
+    let short = Shape {
+        sizes: vec![1, 2, 3, 3],
+        v1: 1,
+        v2: 1,
+    };
+    check(&short, Neighbours::All).unwrap();
+    // every wrong value that has neighbours was tried with them; the others are a thing that is there or not
+    for ((wrong, _), n) in WRONG.iter().zip(near.borrow().iter()) {
+        let there_or_not = matches!(
+            wrong,
+            RecordKey
+                | RecordNoLabel
+                | NotCovered
+                | RecordGone
+                | NoCheckpoint
+                | SignedByOther
+                | SignedByOtherNamesThis
+                | BackToV1
+                | BackToV2
+                | NoHeader
+        );
+        assert_eq!(*n > 0, !there_or_not, "{wrong:?}: {n} neighbours");
+    }
     // and these, whose fault is easily made up for by another one: a first checkpoint over no record, of each version; and a v1
     // checkpoint that is the last one, after a v2 one and with no v3 one anywhere
     for (sizes, v1, v2) in [
@@ -758,7 +1021,7 @@ fn vp3_a_ledger_with_one_well_signed_thing_wrong_is_refused_for_that_thing() {
         (vec![0, 1, 2], 0, 0),
         (vec![1, 2], 0, 2),
     ] {
-        check(&Shape { sizes, v1, v2 }).unwrap();
+        check(&Shape { sizes, v1, v2 }, Neighbours::All).unwrap();
     }
     let config = Config::default();
     let mut runner = TestRunner::new(Config {
@@ -767,12 +1030,15 @@ fn vp3_a_ledger_with_one_well_signed_thing_wrong_is_refused_for_that_thing() {
         ..config
     });
     runner
-        .run(&shape, |s| check(&s).map_err(TestCaseError::fail))
+        .run(&(shape, any::<usize>()), |(s, n)| {
+            check(&s, Neighbours::One(n)).map_err(TestCaseError::fail)
+        })
         .unwrap();
     println!(
-        "{} shapes, each wrong thing at so many places: {:?}",
-        runner.config().cases + 1,
-        reached.borrow()
+        "{} shapes, each wrong thing at so many places: {:?}, with so many neighbours: {:?}",
+        runner.config().cases + 6,
+        reached.borrow(),
+        near.borrow()
     );
 }
 
@@ -949,4 +1215,102 @@ fn vp4_a_right_ledger_written_in_another_text_is_refused() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Every value inside `v`, by its path.
+fn values(v: &Value, path: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => m
+            .iter()
+            .for_each(|(k, v)| values(v, &format!("{path}/{k}"), out)),
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .for_each(|(k, v)| values(v, &format!("{path}/{k}"), out)),
+        _ => out.push(path.to_string()),
+    }
+}
+/// The neighbours of a value, and the same value as another type.
+fn near_values(v: &Value) -> Vec<Value> {
+    let mut all: Vec<Value> = match v {
+        Value::String(s) => near_texts(s).into_iter().map(Value::from).collect(),
+        Value::Number(n) => {
+            let n = n.as_u64().unwrap();
+            let mut all: Vec<Value> = near_numbers(n).into_iter().map(Value::from).collect();
+            all.extend([Value::from(n.to_string()), Value::from(n as f64)]);
+            all
+        }
+        Value::Bool(b) => vec![Value::from(!b), Value::from(b.to_string())],
+        _ => vec![Value::from(""), Value::from(0)],
+    };
+    if !v.is_null() {
+        all.push(Value::Null);
+    }
+    all
+}
+
+/// Each value of a signed event, a checkpoint and the header changed to each of its neighbours, the signature left as it is. What
+/// comes after the changed line is signed for it, so nothing else is wrong. Refused, whatever the reason: a changed value may be no
+/// value at all, or only another text of the same one.
+#[test]
+fn vp5_a_value_changed_to_a_neighbour_is_refused() {
+    let mut taken = Vec::new();
+    let mut tried = [0u32; 3];
+    let mut look = |kind: usize, what: String, f: &Files| {
+        tried[kind] += 1;
+        if let Ok(said) = verdict(f) {
+            taken.push(format!("{what}: {said}"));
+        }
+    };
+    for (v1, v2) in [(2, 0), (0, 2), (0, 0)] {
+        let shape = Shape {
+            sizes: vec![1, 2],
+            v1,
+            v2,
+        };
+        let right = make(&shape, None);
+        assert!(verdict(&right).is_ok());
+        let mut texts = vec![(1, String::from_utf8(right.lines[1][1].clone()).unwrap())];
+        texts.extend(right.header.clone().map(|h| (2, h)));
+        let (event, label) =
+            entropa_core::transparency_log::decode_record(&signed().good[1]).unwrap();
+        texts.push((0, event));
+        for (kind, text) in texts {
+            let line: Value = serde_json::from_str(&text).unwrap();
+            let mut paths = Vec::new();
+            values(&line, "", &mut paths);
+            for path in paths {
+                for to in near_values(line.pointer(&path).unwrap()) {
+                    let mut changed = line.clone();
+                    *changed.pointer_mut(&path).unwrap() = to.clone();
+                    let what = format!("{path} of {kind} (v1 {v1}, v2 {v2}) as {to:.40}");
+                    let mut f = right.clone();
+                    match kind {
+                        0 => {
+                            // the label goes with the kind, so that a wrong kind is not refused for its label
+                            let label = match (path.as_str(), to.as_str()) {
+                                ("/kind", Some(kind)) => Some(kind),
+                                _ => label.as_deref(),
+                            };
+                            let r = encode_record(&changed.to_string(), label).unwrap();
+                            f = make_by(&shape, None, By::Far, Some((1, &r))).unwrap();
+                        }
+                        1 => f.lines[1][1] = format!("{changed}\n").into_bytes(),
+                        _ => f.header = Some(changed.to_string()),
+                    }
+                    look(kind, what, &f);
+                }
+            }
+            // control: written again with nothing changed, it is the same event
+            if kind == 0 {
+                assert_eq!(line.to_string(), text);
+            }
+        }
+    }
+    println!(
+        "changed values: {} in events, {} in checkpoints, {} in headers",
+        tried[0], tried[1], tried[2]
+    );
+    assert!(taken.is_empty(), "{taken:#?}");
+    assert!(tried.iter().all(|n| *n > 20), "{tried:?}");
 }

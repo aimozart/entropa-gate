@@ -15,8 +15,9 @@ GATE=/path/to/entropa-gate sh scripts/node-monitor.sh NODE_DIR --anchor ANCHOR -
 - It reads the whole ledger each time. Set the interval well above the seconds it prints.
 - `ANCHOR` is the file of `entropa-gate anchor export --dir NODE_DIR --out ANCHOR --signed`. Export one regularly, under a new name each
   time, and keep it on another machine; give the monitor the newest. Without one, a ledger that the key holder rewrote looks sound.
-- An anchor covers the decision ledger only. For a work ledger, note `records=` and `root=` of `entropa-gate work verify --dir NODE_DIR` on the other
-  machine, and give them as `--work-seen RECORDS:ROOT`.
+- An anchor covers the decision ledger only. For a work ledger, note `records=` and `root=` of the monitor's `work` line on the other
+  machine, and give them as `--work-seen RECORDS:ROOT`. Note them only when two runs, one after the other, give the same pair: while
+  an event is being recorded the two can belong to different sizes, and comparing with such a pair raises a false alarm.
 - It verifies the decision ledger and the work ledger. `evidence-ledger`, `council-ledger` and `approvals` it does **not** verify: it only names files
   set aside in them, and holds the first two against what a witness signed. Verify those with the program that writes them.
 - The limits (`--disk-warn 70`, `--disk-alarm 85`, `--max-behind`, `--max-quiet`, `--max-unwitnessed 0`) are starting points: set them from your own node.
@@ -37,7 +38,7 @@ The word after `exit 1:` is the finding.
 | word | what it means | then |
 |---|---|---|
 | `format_error` | a line is cut or is not a ledger line | after a crash or a full disk: the next `record` saves a cut last line aside and goes on (**drill**). Anywhere else: as below |
-| `checkpoint_mismatch` | records and checkpoints do not fit | after a crash one record without its checkpoint is usual: the next `record` saves it aside (**drill**). Anything else: as below |
+| `checkpoint_mismatch` | records and checkpoints do not fit | after a crash one record without its checkpoint is usual: the next `record` saves it aside (**drill**). With more than one every append is refused: see **More than one record without a checkpoint**. Anything else: as below |
 | `signature_invalid`, `key_changed_unlogged` | something was not signed by this node's key | as below |
 | `fork_detected`, `rewritten_since_anchor`, `rolled_back` | the ledger is not the one the anchor was taken from | as below; if you restored an old backup, that is the reason |
 | `anchor_missing` | an anchor was asked for and none was given | give the newest one |
@@ -45,6 +46,30 @@ The word after `exit 1:` is the finding.
 
 **As below:** treat it as a change by somebody. Find the newest backup that checks against your newest anchor and restore it into a NEW
 directory (`docs/RUNBOOK-KEYS.md`) (**drill**). Records made after that backup are only in the copy. If the key may have been read, rotate it too.
+
+### More than one record without a checkpoint
+The program writes a checkpoint after each record, so a stop leaves one record without a checkpoint at most. When there are more, every append
+is refused and the ledger stays as it is (**drill**). The message gives two numbers: the records there are, and how many the last checkpoint
+covers. First stop the writers and copy the directory, as for every alarm. Then find out which of the three it is:
+
+1. **The checkpoints were lost.** So it is when an anchor, a backup, a root you noted, or an answer a caller got names a `size` above the
+   covered number: records that were acknowledged have no checkpoint now. Restore the newest backup that checks against your newest anchor,
+   as in **As below** (**drill**). Never go on with this ledger.
+2. **An older program wrote here and its appends failed.** Programs built before 17 December 2026 (the early node build 0.2.0 is one) left a record
+   behind each time the checkpoint could not be written: a full disk, a wrong owner. So it is when the last writer was such a program, its callers
+   were told of errors, there is one record for each of those errors, and nothing names a `size` above the covered number. Put right what
+   stopped it. Look at each record (the command below): the old program signs whatever stands there, without reading it. Is every one a call you
+   know? Then let the **old** program write one more record, whose checkpoint covers them all, verify with the new program, and only then
+   change to the new one. The failed calls are in the ledger from then on; do not send them again. (Tried by hand with the build of 0.2.0: three
+   failed appends, then one more; both programs verify the result. No drill: the old program is not in this repository.)
+3. **You cannot tell.** Keep the whole directory as it is; it is the evidence. Note the covered number and the `root` of the last line of
+   `checkpoints.log`, if there is one, on another machine. Start a new node in a new directory (`entropa-gate init --dir NEW_DIR`) and record there
+   (**drill**). The new node has its own key: what checks the old one by its key must be told of the new.
+
+The records after the covered number (`C`), one after the other, each a JSON event with its time `ts` and its hashes:
+```
+tail -n +$((C + 1)) COPY/ledger/records.log | LC_ALL=C awk '{ s = ""; for (i = 1; i < length($0); i += 2) { n = 16 * index(h, substr($0, i, 1)) + index(h, substr($0, i + 1, 1)) - 17; if (n > 31 && n != 127) s = s sprintf("%c", n) } print s }' h=0123456789abcdef -
+```
 
 `the check did not end within the time limit`: raise `--time-limit` if the ledger has grown, otherwise look at the disk.
 `exit 126` or `exit 127`: the program itself was not found or cannot run. The ledger was not looked at.

@@ -20,7 +20,7 @@ clause texts were not checked for this page, and it is not a statement of confor
 | Design | partly: a written threat model, with what is not defended | [evidence: docs/public/THREAT-MODEL.md] |
 | Development | partly: dependency and build checks; no outside review | [evidence: scripts/check.sh, docs/REPRODUCIBILITY.md] |
 | Deployment | partly: install scripts tested in throwaway places; no signed release | [evidence: scripts/tests/pkg1-install.sh, packaging/pkg1, docs/public/RUN-IN-CONTAINER.md] |
-| Operation and maintenance | **mostly no**: health and error alerts for a hosted service only; no monitoring of decisions, no failure runbook for the gate | [evidence: monitoring, docs/runbooks] |
+| Operation and maintenance | **mostly no**: a monitor script and a failure runbook for a node directory, run by the operator; no live monitoring by us; the alert policies are for an earlier hosted service | [evidence: scripts/node-monitor.sh, docs/RUNBOOK-FAILURES.md, monitoring] |
 
 ## NIST AI RMF
 
