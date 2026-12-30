@@ -564,12 +564,25 @@ async fn nm12_a_fault_that_stays_is_answered_at_once_and_as_before() {
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
 
-// a build with every feature holds the switch on purpose: this runs where the workspace is tested with its default features, as
-// scripts/check.sh does
-#[cfg(not(feature = "faults"))]
+/// A program built with every feature, as one of the two test runs of scripts/check.sh builds it, holds the fault points on purpose:
+/// there the switch must do what it says.
 #[test]
 fn nm14_a_program_as_it_is_built_does_not_know_the_switch_of_the_crash_tests() {
     let d = node("nm14");
+    if entropa_nodecore::FAULTS_BUILT_IN {
+        let mut c = command(&["log", d.to_str().unwrap()]);
+        c.env("ENTROPA_FAULT", "sign-fails@1");
+        let (code, out, err) = run_with(c, &request(1, "nl_query"));
+        assert!(
+            code != 0 && err.contains("a test's fault"),
+            "{code} {out} {err}"
+        );
+        for f in ["records.log", "checkpoints.log"] {
+            let text = std::fs::read(d.join("ledger").join(f)).unwrap_or_default();
+            assert!(text.is_empty(), "{f} was written");
+        }
+        return;
+    }
     for fault in ["sign-fails@1", "sign-waits@1", "after-record@1"] {
         let start = std::time::Instant::now();
         let mut c = command(&["log", d.to_str().unwrap()]);

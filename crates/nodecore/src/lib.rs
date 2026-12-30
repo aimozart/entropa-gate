@@ -167,6 +167,10 @@ impl CheckpointSigner for Dyn<'_> {
     }
 }
 
+/// Whether the fault points of the crash tests are built in: for the tests of the programs. No release build holds them.
+#[doc(hidden)]
+pub const FAULTS_BUILT_IN: bool = cfg!(feature = "faults");
+
 /// Tests only: `ENTROPA_FAULT=sign-fails@<n>` lets the n-th signature of the process fail, as a key in a cloud does that gives no
 /// answer; `sign-waits@<n>` lets it wait first, for `ENTROPA_FAULT_WAIT_MS` milliseconds (3000 when that is not set).
 #[cfg(feature = "faults")]

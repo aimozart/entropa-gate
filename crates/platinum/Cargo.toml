@@ -39,9 +39,5 @@ entropa-ledger = { path = "../ledger", features = ["sync-seam"] }
 entropa-witnessd = { path = "../witnessd" }
 tower = { version = "0.5", features = ["util"] }
 
-[features]
-# crash tests only: the fault points of entropa-nodecore, turned on by hand; never a default, refused in release builds
-faults = ["entropa-nodecore/faults"]
-
 [lints]
 workspace = true
