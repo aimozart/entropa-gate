@@ -38,7 +38,7 @@ The word after `exit 1:` is the finding.
 | word | what it means | then |
 |---|---|---|
 | `format_error` | a line is cut or is not a ledger line | after a crash or a full disk: the next `record` saves a cut last line aside and goes on (**drill**). Anywhere else: as below |
-| `checkpoint_mismatch` | records and checkpoints do not fit | after a crash one record without its checkpoint is usual: the next `record` saves it aside (**drill**). With more than one every append is refused: see **More than one record without a checkpoint**. Anything else: as below |
+| `checkpoint_mismatch` | records and checkpoints do not fit | after a crash one record without its checkpoint is usual, and `check` then says so on stderr (`the last record has no checkpoint yet`) after waiting 5 seconds for a writer: the next `record` saves it aside (**drill**). With more than one every append is refused: see **More than one record without a checkpoint**. Anything else: as below |
 | `signature_invalid`, `key_changed_unlogged` | something was not signed by this node's key | as below; if it is the last checkpoint, every append is refused too: see **A last checkpoint this node did not sign** |
 | `fork_detected`, `rewritten_since_anchor`, `rolled_back` | the ledger is not the one the anchor was taken from | as below; if you restored an old backup, that is the reason |
 | `anchor_missing` | an anchor was asked for and none was given | give the newest one |
@@ -96,7 +96,8 @@ A node may sign several ledgers with one key, so a ledger in the wrong folder ha
 looks whether the last record is one that ledger may hold. If not, the append is refused and the ledger stays as it is; a verify
 of that ledger fails too. The message names the kind of the last record. Usually a restore put a ledger into the folder of another one: stop
 the writers, copy the directory, and put each ledger back into its own folder. If nobody restored anything, do as in **As below**.
-Only the last record is looked at here. The approvals ledger has its own check and is not part of this one.
+Only the last record is looked at here. The approvals ledger has a check of its own: before an approval event is added, every record there must
+be one (`record N is not an approval event, so nothing was recorded`).
 
 ### A ledger with version 2 records
 `this ledger holds version 2 records, or was being changed to them`: this program, `entropa-platinum` for one, reads such a ledger but writes version 1
@@ -109,6 +110,9 @@ Do not remove `ledger.id` or `.lock` to get past this: the last record still say
 ledger. First compare the number of records with your newest anchor, or with a witness. If none is missing, give the same `names` command again; it
 finishes the change. If records are missing, do as in **As below**.
 
+`this node is not set up for work records`, from `entropa-gate names --ledger work`: run `entropa-gate work configure` first. It writes the
+public key that `work verify` reads. If it answers `already configured`, one of its two files is missing: give it `--replace`.
+
 `N event(s) wait in the outbox`, from `entropa-gate names --ledger work`: they were made for version 1 records and go in first. Run
 `entropa-gate work replay --dir NODE_DIR`. If it refuses the same event every time, nothing else can record it either, and it keeps every later
 event and the change waiting. The replay says why; put that right if it can be. If not, move the file with the lowest number out of
@@ -116,8 +120,19 @@ event and the change waiting. The replay says why; put that right if it can be. 
 not in the ledger: `work status` goes on naming it, and what it says has to be recorded again. After the change, `names` and `word` no longer
 wait for the outbox, and an event that waited gets the names in force when it is recorded.
 
+`the ledger header is not valid`: the small file `ledger.id` in the ledger's folder is wrong, and because of it nothing opens; it says nothing about
+the records. Find out who wrote it. A ledger with version 2 records has the one text of the next paragraph there. One with version 3 checkpoints
+has its log id there: take the file from the newest backup. A ledger with neither needs no such file: move it aside, and verify.
+
 `its header (ledger.id) ... is gone or says something else`: somebody took the header away, or a copy left it out. Look for the reason first. The header of every
 such ledger is the same one text, `{"format":4,"records":2}`, without a line end; put that file back and record again. Reading needs no header.
+
+`something that is not this program's stands at .lock.swap`: the change puts a new lock folder there for a moment. An empty folder or an empty file of
+that name is left by a stopped change, and the program clears it. Anything else somebody put there: look at it, move it out of the ledger's
+folder, and give the command again.
+
+`the lock of this ledger ... is a link`: the program makes `.lock` itself and never as a link. Find out who put it there, move the link away, and
+give the command again; the program makes its lock anew.
 
 Copy such a ledger folder whole (`cp -a`, or `scripts/node-backup.sh`): `cp ledger/*` leaves out `.lock`, which keeps programs built before
 28 December 2026 out. If one of them has written to such a copy, verify says `a version 1 record after a version 2 record`. Do not take lines out by
@@ -160,7 +175,8 @@ Look whether the witness answers, then the network. On a node that asks its witn
 A program that reports two different statements for one size (an equivocation), or a changed witness key: keep both statements, ask the
 operator of the witness, and count on neither until it is explained.
 
-- `alarm witness` with `the ledger went back`: a witness signed more records than the ledger holds. The ledger was cut, or an older copy was put in
+- `alarm witness` with `the ledger went back`: a witness signed more records than the ledger holds. An export of the node program says it on
+  stderr too (`N witness statement(s) are about more records than the M of this ledger`), without checking who signed them, and goes on. The ledger was cut, or an older copy was put in
   its place, by hand or from a backup; an anchor older than the cut does not show it. Do **For every alarm**, and look for the longer ledger.
 - `alarm witness` with `another root`: the witness signed other records than these at the same length. Whoever holds the key wrote the ledger
   again, or the witness file belongs to another node. As for `went back`; ask the operator of the witness for the statement they keep.
@@ -168,6 +184,10 @@ operator of the witness, and count on neither until it is explained.
   `witness-statements.jsonl` as they are: they are the evidence, and taking them away only hides the difference.
   When an export says that the line is signed with `not the key of a witness this node kept`, somebody may have added it: find out who
   can write to the ledger folder, and compare the line with the witnesses you know before you believe it or set it aside.
+  When an export says `N line(s) in witness-statements.jsonl name this ledger with another root than it has and were not checked`, 200 false lines
+  stand before them, and somebody put them there. Copy the whole file to another place first: it is evidence. Find out who can write to the folder.
+  Then take the first 200 lines that hold this ledger's `log_id` with another root than the ledger has at that `size` out of the file in the ledger
+  folder (the program has checked those: none is rightly signed), and export again: it checks the next 200, and names a true statement when there is one.
 - `warn witness` with `no checkpoint over N records`: a checkpoint that a witness signed is not in the ledger any more. Checkpoints are never
   taken out by the program. As for `went back`.
 - `warn witness` with `without a root`: an early version of the program kept no root, and the next larger ledger that witness signs writes one. If the line stays, or

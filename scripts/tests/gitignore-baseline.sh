@@ -8,7 +8,8 @@ ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 for p in .env .env.local .env.production id_rsa id_ed25519 server.pem server.key cert.p12 cert.pfx keystore.jks .aws/credentials \
          credentials.json service-account.json service-account-prod.json .claude/settings.local.json .claude/hook-audit.jsonl \
-         terraform.tfstate terraform.tfstate.backup .terraform/x secrets/x .npmrc .netrc node_modules/x target/x .DS_Store debug.log vault.gpg; do
+         terraform.tfstate terraform.tfstate.backup .terraform/x secrets/x .npmrc .netrc node_modules/x target/x .DS_Store debug.log vault.gpg tools/__pycache__/x.cpython-312.pyc \
+         x/__pycache__/y x.pyc; do
   if git check-ignore -q "$p"; then ok "ignored: $p"; else bad "NOT ignored: $p"; fi
 done
 if git ls-files --error-unmatch .env.example >/dev/null 2>&1; then ok ".env.example is tracked"; else bad ".env.example is not tracked"; fi

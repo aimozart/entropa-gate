@@ -23,6 +23,31 @@ pub struct RawLedger {
     pub checkpoints: Vec<AnyCheckpoint>,
 }
 
+impl RawLedger {
+    /// Whether exactly one whole record stands after the last checkpoint, and that checkpoint's root is the root of the records
+    /// before it: what a writer leaves between its two writes, and one that was stopped there. No signature is checked here.
+    pub fn last_record_waits(&self) -> bool {
+        last_record_waits(&self.leaves, &self.checkpoints)
+    }
+}
+
+fn last_record_waits(leaves: &[Hash], checkpoints: &[AnyCheckpoint]) -> bool {
+    let Some((_, before)) = leaves.split_last() else {
+        return false;
+    };
+    match checkpoints.last() {
+        None => before.is_empty(),
+        Some(cp) => {
+            let root = match cp {
+                AnyCheckpoint::V1(c) => c.root,
+                AnyCheckpoint::V2(c) => c.root,
+                AnyCheckpoint::V3(c) => c.root,
+            };
+            covered(cp) == before.len() && entropa_core::merkle::root(before) == Some(root)
+        }
+    }
+}
+
 fn corrupt(what: &str) -> LedgerError {
     LedgerError::Corrupt(what.to_string())
 }
@@ -33,6 +58,11 @@ const LIVE_WAIT: Duration = Duration::from_millis(5);
 const LIVE_IDLE_WAITS: u32 = 40;
 /// or after this many looks in all, while lines go on arriving.
 const LIVE_LOOKS: u32 = 400;
+/// Where all that is missing is the checkpoint of the last record, a writer may be waiting for a slow disk: this many looks with
+/// nothing added (5 s),
+const SIGNING_IDLE_WAITS: u32 = 1_000;
+/// or this many in all.
+const SIGNING_LOOKS: u32 = 1_400;
 
 /// The lines of one ledger file, each read with a hard length limit. A missing file has no lines. The file stays open, so a later
 /// [`Lines::read_more`] goes on where the last one stopped and hands out every line once.
@@ -250,7 +280,8 @@ pub fn read_raw_with(
 
 /// Like [`read_raw_with`], for a ledger that a writer may be appending to. A record is written before the checkpoint over it, so a
 /// reader can meet a line that is not finished, or one file ahead of the other. While that is so, this reader goes ON reading where it
-/// stopped in both files, until they meet or a short time has passed (40 looks 5 ms apart with nothing added, 400 looks in all). It reads no line
+/// stopped in both files, until they meet or a short time has passed (40 looks 5 ms apart with nothing added, 400 looks in all; 1,000 and
+/// 1,400 while only the last record's checkpoint is missing, see [`RawLedger::last_record_waits`]). It reads no line
 /// twice (each record goes to `on_record` once), leaves out nothing it has read, and decides nothing: a fault that stays is in the
 /// result, or is the same error, as with `read_raw_with`.
 pub fn read_raw_live(
@@ -280,6 +311,8 @@ fn read(
     let mut signed = Lines::new(dir.join("checkpoints.log"), MAX_CHECKPOINT_LINE);
     let mut idle = 0;
     let mut looks = 0;
+    // whether only the last checkpoint is missing, once it was asked and nothing came since
+    let mut waits = None;
     loop {
         looks += 1;
         let mut added = records.read_more(|l| {
@@ -303,7 +336,14 @@ fn read(
         }
         let cut = records.cut() || signed.cut();
         let level = checkpoints.last().map_or(0, covered) == leaves.len();
-        if !live || (level && !cut) || looks >= LIVE_LOOKS || idle >= LIVE_IDLE_WAITS {
+        if added {
+            waits = None;
+        }
+        let mut over = looks >= LIVE_LOOKS || idle >= LIVE_IDLE_WAITS;
+        if live && over && !cut && looks < SIGNING_LOOKS && idle < SIGNING_IDLE_WAITS {
+            over = !*waits.get_or_insert_with(|| last_record_waits(&leaves, &checkpoints));
+        }
+        if !live || (level && !cut) || over {
             if cut {
                 return Err(corrupt("file ends with a partial line"));
             }

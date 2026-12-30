@@ -168,10 +168,19 @@ fn work_is_ready(dir: &Path, body: &BodyV2) -> Res<()> {
             )));
         }
     }
-    if matches!(body, BodyV2::Names(_))
-        && work::writers(dir)?
-            .iter()
-            .any(|w| !ACTORS_V2.contains(&w.as_str()) && !entropa_ledger::is_own_word(w))
+    if !matches!(body, BodyV2::Names(_)) {
+        return Ok(());
+    }
+    if !work::is_configured(dir) {
+        return Err(GateError::Invalid(
+            "this node is not set up for work records, and a ledger made now could not be verified: set it up first, with `entropa-gate work \
+             configure` (leave out --subject where a writer is to get an own word, and add it with --replace once the word is defined)"
+                .into(),
+        ));
+    }
+    if work::writers(dir)?
+        .iter()
+        .any(|w| !ACTORS_V2.contains(&w.as_str()) && !entropa_ledger::is_own_word(w))
     {
         return Err(GateError::Invalid(
             "a subject of this node writes as a handle that version 2 does not have, and could record nothing after the change: give it another one \

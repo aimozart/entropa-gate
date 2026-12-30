@@ -52,6 +52,8 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p entropa-winsec -p entropa-core -p entropa-gate --no-fail-fast -- --nocapture 2>&1 | tee test.log
+      - name: the unit tests of the ledger (its lock and its files work another way here; it is built already for the tests above)
+        run: cargo test --locked -p entropa-ledger --lib
       - name: skips are only the listed ones
         if: always()
         run: scripts/tests/ci-platforms.sh --check-skips windows test.log

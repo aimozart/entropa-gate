@@ -19,6 +19,9 @@ service-account*.json
 secrets/
 .aws/
 .config/
+# compiled Python: it holds the path of the folder it was compiled in
+__pycache__/
+*.pyc
 # editor and OS files
 .DS_Store
 *.swp

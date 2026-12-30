@@ -873,3 +873,78 @@ fn n12_names_in_force_already_still_put_the_lock_folder_back() {
     }
     assert!(verify(&d).1.starts_with("OK records=2 "));
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn n13_a_wrong_header_is_named() {
+    let t = tempfile::tempdir().unwrap();
+    let (d, token, _) = a_work_node(t.path(), Handle::BuilderAgent);
+    assert_eq!(record(&d, REQUEST).0, 0);
+    assert_eq!(finding(&d, &token, 0).0, 0);
+    // the right text but for one space, half of it, and none
+    for header in [r#"{"format":4, "records":2}"#, r#"{"format":4,"#, ""] {
+        for ledger in ["ledger", "work"] {
+            std::fs::write(d.join(ledger).join("ledger.id"), header).unwrap();
+        }
+        for (code, out, err) in [
+            verify(&d),
+            run(&d, &["work", "verify"], &[], ""),
+            run(&d, &["status"], &[], ""),
+            record(&d, REQUEST),
+            names(&d, &NAMES),
+            work_names(&d),
+        ] {
+            assert_ne!(code, 0, "{out}");
+            assert!(err.contains("ledger.id"), "{header}: {err}");
+        }
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn k8_a_work_ledger_is_named_only_on_a_node_that_is_set_up_for_work() {
+    let t = tempfile::tempdir().unwrap();
+    let d = a_node(t.path());
+    let issuer = t.path().join("issuer.pub");
+    std::fs::write(&issuer, Probe::spawn().pubkey_hex()).unwrap();
+    let last = ["--auditors-read-v2"];
+    let name_it = |last: &[&str]| names(&d, &[&WORK[..], &NAMES, last].concat());
+    let refused = |what: &str| {
+        let before = all(&d);
+        for last in [&[][..], &last] {
+            let (code, out, err) = name_it(last);
+            assert_eq!((code, out.as_str()), (1, ""), "{what}: {err}");
+            assert!(err.contains("entropa-gate work configure"), "{what}: {err}");
+        }
+        assert_eq!(all(&d), before, "{what}: something was written");
+    };
+    refused("never set up");
+    // the decision ledger needs no such thing
+    assert_eq!(names(&d, &[&NAMES[..], &last].concat()).0, 0);
+    // set up without a writer, so that the first one can be an own word
+    let more = [
+        "--issuer",
+        issuer.to_str().unwrap(),
+        "--audience",
+        "synthetic",
+    ];
+    let (code, _, err) = run(&d, &["work", "configure"], &more, "");
+    assert_eq!(code, 0, "{err}");
+    for half in ["node.pub", "work-trust.json"] {
+        let (at, aside) = (d.join(half), t.path().join("aside"));
+        std::fs::rename(&at, &aside).unwrap();
+        refused(half);
+        std::fs::rename(&aside, &at).unwrap();
+    }
+    let (code, _, err) = name_it(&last);
+    assert_eq!(code, 0, "{err}");
+    let actor = ["--list", "actor", "--word", "x-night-bot", "--forever"];
+    assert_eq!(word(&d, &[&WORK[..], &actor].concat()).0, 0);
+    let (code, _, err) = writes_as(t.path(), &d, "x-night-bot");
+    assert_eq!(code, 0, "{err}");
+    let (code, out, _) = run(&d, &["work", "verify"], &[], "");
+    assert_eq!(code, 0);
+    assert!(out.starts_with("OK records=2 checkpoints=2 root="), "{out}");
+}

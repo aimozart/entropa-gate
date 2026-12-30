@@ -59,6 +59,7 @@ scripts/tests/mutants-verdict.sh
 scripts/tests/fuzz-locks-agree.sh
 scripts/tests/build-admin-ui-retry.sh
 scripts/tests/gitignore-baseline.sh
+scripts/tests/public-guard-names.sh
 scripts/tests/governance-checks.sh
 scripts/preflight-if-vendored.sh
 scripts/tests/public-gitignore.sh

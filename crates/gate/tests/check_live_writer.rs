@@ -340,3 +340,168 @@ fn cl7_a_record_that_arrives_unsigned_while_the_reader_waits_is_not_passed_over(
     let got = check_while_arriving(&d, "records.log", &other);
     assert_eq!(got, (1, "verdict: checkpoint_mismatch".into()));
 }
+
+/// All that `check` says, verdict and reasons, and how long it took.
+#[cfg(unix)]
+fn check_in_full(d: &Path) -> (i32, String, String, Duration) {
+    let a: Vec<String> = ["check", "--dir", d.to_str().unwrap()]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let began = std::time::Instant::now();
+    let code = cli::run(&a, &mut std::io::empty(), &mut out, &mut err);
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    (code, text(out), text(err), began.elapsed())
+}
+#[cfg(unix)]
+const NO_CHECKPOINT_YET: &str = "the last record has no checkpoint yet";
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl8_a_writer_that_pauses_between_a_record_and_its_checkpoint_is_waited_for() {
+    // 1: the very first record of a ledger, which has no checkpoint before it
+    for (records, pause) in [(3, 300), (3, 3_000), (1, 300)] {
+        let t = tempfile::tempdir().unwrap();
+        let d = ledger(t.path(), records);
+        let line = take_last_line(&d, "checkpoints.log");
+        let after = |text: String| {
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(pause));
+                    append(&d, "checkpoints.log", &text);
+                });
+                check(&d)
+            })
+        };
+        // a wrong checkpoint that comes as late is judged like any other
+        let wrong = after(forged(&line));
+        assert_eq!(
+            wrong,
+            (1, "verdict: signature_invalid".into()),
+            "{pause} ms"
+        );
+        take_last_line(&d, "checkpoints.log");
+        let got = after(line);
+        assert_eq!(got, (0, "verdict: ok_unanchored".into()), "{pause} ms");
+    }
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl9_only_one_sound_record_without_its_checkpoint_is_waited_for_longer_and_named() {
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 4);
+    let sound = both(&d);
+    let restore = || {
+        std::fs::write(file(&d, "records.log"), &sound.0).unwrap();
+        std::fs::write(file(&d, "checkpoints.log"), &sound.1).unwrap();
+    };
+    take_last_line(&d, "checkpoints.log");
+    let (code, out, err, one) = check_in_full(&d);
+    assert_eq!(code, 1);
+    assert!(out.starts_with("verdict: checkpoint_mismatch\n"), "{out}");
+    assert!(err.contains(NO_CHECKPOINT_YET), "{err}");
+    let a = t.path().join("a.anchor");
+    let args = ["anchor", "export", "--dir", d.to_str().unwrap(), "--out"];
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let args = [args, vec![a.to_str().unwrap().to_string()]].concat();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(
+        cli::run(&args, &mut std::io::empty(), &mut out, &mut err),
+        1
+    );
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains(NO_CHECKPOINT_YET) && !a.exists(), "{err}");
+    type Fault<'a> = (&'a str, &'a dyn Fn());
+    let faults: [Fault; 5] = [
+        ("no checkpoint at all", &|| {
+            std::fs::write(file(&d, "checkpoints.log"), "").unwrap();
+        }),
+        ("two records without a checkpoint", &|| {
+            take_last_line(&d, "checkpoints.log");
+            take_last_line(&d, "checkpoints.log");
+        }),
+        ("a changed order before it", &|| {
+            take_last_line(&d, "checkpoints.log");
+            let text = String::from_utf8(sound.0.clone()).unwrap();
+            let mut l: Vec<&str> = text.split_inclusive('\n').collect();
+            l.swap(0, 1);
+            std::fs::write(file(&d, "records.log"), l.concat()).unwrap();
+        }),
+        ("a checkpoint ahead", &|| {
+            take_last_line(&d, "records.log");
+        }),
+        ("a last record of somebody else", &|| {
+            take_last_line(&d, "checkpoints.log");
+            take_last_line(&d, "records.log");
+            append(&d, "records.log", "7265\n");
+        }),
+    ];
+    for (what, make) in faults {
+        restore();
+        make();
+        let (code, out, err, took) = check_in_full(&d);
+        assert_eq!(code, 1, "{what}");
+        assert!(out.starts_with("verdict: checkpoint_mismatch\n"), "{what}");
+        assert!(!err.contains(NO_CHECKPOINT_YET), "{what}: {err}");
+        if !what.contains("somebody else") {
+            assert!(took < one, "{what}: waited {took:?}, one record {one:?}");
+        }
+    }
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl10_a_first_record_without_a_checkpoint_is_not_called_sound_against_an_anchor() {
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 2);
+    let a = t.path().join("a.anchor");
+    let (d_, a_) = (d.to_str().unwrap(), a.to_str().unwrap());
+    assert_eq!(run(&["anchor", "export", "--dir", d_, "--out", a_]).0, 0);
+    take_last_line(&d, "records.log");
+    std::fs::write(file(&d, "checkpoints.log"), "").unwrap();
+    let args: Vec<String> = ["check", "--dir", d_, "--anchor", a_]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = cli::run(&args, &mut std::io::empty(), &mut out, &mut err);
+    let (out, err) = (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    );
+    assert_eq!(code, 1);
+    assert!(out.starts_with("verdict: checkpoint_mismatch\n"), "{out}");
+    assert!(!err.contains(NO_CHECKPOINT_YET), "{err}");
+    // without the anchor there is nothing that says more was there
+    let (_, _, err, _) = check_in_full(&d);
+    assert!(err.contains(NO_CHECKPOINT_YET), "{err}");
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl11_a_ledger_cut_back_behind_an_anchor_is_not_called_sound_before_its_last_record() {
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 4);
+    let a = t.path().join("a.anchor");
+    let (d_, a_) = (d.to_str().unwrap(), a.to_str().unwrap());
+    assert_eq!(run(&["anchor", "export", "--dir", d_, "--out", a_]).0, 0);
+    take_last_line(&d, "records.log");
+    take_last_line(&d, "checkpoints.log");
+    take_last_line(&d, "checkpoints.log");
+    let args: Vec<String> = ["check", "--dir", d_, "--anchor", a_]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = cli::run(&args, &mut std::io::empty(), &mut out, &mut err);
+    let err = String::from_utf8(err).unwrap();
+    assert_eq!(code, 1);
+    assert!(out.starts_with(b"verdict: checkpoint_mismatch\n"));
+    assert!(!err.contains(NO_CHECKPOINT_YET), "{err}");
+}

@@ -274,7 +274,7 @@ fn request_body(
 /// Keep `replies` in the ledger at `ledger` (the live one, or a copy): each statement is appended to the kept statements
 /// and its witness's state is set to it, but a witness's state never moves backwards (the state is read again here, so a
 /// reply asked for outside the writer is judged against what was kept meanwhile): a reply for a smaller size than kept is
-/// stale and dropped; the same size and root is kept already (nothing appended); the same size with another root is the
+/// stale and dropped; the same size and root is kept already (nothing appended; a root the state had not is set); the same size with another root is the
 /// witness contradicting itself, refused and logged ("witness equivocation"); a reply under another key than the one kept
 /// is refused. One result per reply.
 pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
@@ -304,7 +304,15 @@ pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
                         eprintln!("witness equivocation: {} size {}", r.base, r.size);
                         return Err(format!("witness equivocation at size {}", r.size));
                     }
-                    return Ok(());
+                    if root.is_some() {
+                        return Ok(());
+                    }
+                    // kept by an early version without its root: the witness has now said it, for these records
+                    state.insert(
+                        r.base.clone(),
+                        (r.pubkey.clone(), r.size, Some(r.root.clone())),
+                    );
+                    return save_state(&state_path, &state);
                 }
             }
             // the line is synced, and a new statements file has its name made durable, before the state moves on
@@ -320,7 +328,7 @@ pub fn write_back(ledger: &Path, replies: &[WitnessReply]) -> Vec<Res<()>> {
             };
             writeln!(f, "{start}{}", r.statement)
                 .map_err(|_| "cannot save the statement".to_string())?;
-            entropa_ledger::durable::finish_append(ledger, &f, was_empty)
+            entropa_ledger::durable::finish_append(&stmts_path, &f, was_empty)
                 .map_err(|_| "cannot save the statement".to_string())?;
             state.insert(
                 r.base.clone(),
@@ -346,6 +354,9 @@ pub(crate) const STATEMENTS_FILE: &str = "witness-statements.jsonl";
 
 /// The most statements an export shows.
 const MAX_SHOWN: usize = 200;
+/// The most signatures an export checks on lines that name this log and another root than it has. No honest file holds one. With more
+/// such lines there is no export: one of those left could be a true statement against the ledger.
+const MAX_CHECKED: usize = 200;
 
 /// What a ledger's statements file holds.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -370,7 +381,8 @@ impl Statements {
 
     /// Holds every statement against the root the ledger in `store`, signed with the key `pubkey`, has at the statement's size. One
     /// about this ledger, rightly signed, with another root is an error. A line with another root that is not rightly signed, or is
-    /// about another ledger, proves nothing: how many there are is returned. One about more records than there are is not looked at.
+    /// about another ledger, proves nothing: how many there are is returned. How many are about more records than there are is said on
+    /// stderr. Lines about this ledger that are left after [`MAX_CHECKED`] signatures are an error: nobody has looked whether one is true.
     /// `ledger` is the ledger's folder: the error says so when the key that signed is not one the witness state there holds.
     pub(crate) fn hold_against(
         &self,
@@ -386,13 +398,17 @@ impl Statements {
         let signed = store.any_checkpoints();
         let last = signed.last();
         let mut leaves = Vec::new();
-        let mut not_for_this = 0;
+        let (mut not_for_this, mut ahead, mut checked, mut left_out) = (0, 0, 0, 0);
         for s in &self.shown {
             let (Some(size), Some(root)) = (s["size"].as_u64(), s["root"].as_str()) else {
                 continue;
             };
             let n = usize::try_from(size).unwrap_or(usize::MAX);
-            if n == 0 || n > store.len() {
+            if n == 0 {
+                continue;
+            }
+            if n > store.len() {
+                ahead += 1;
                 continue;
             }
             // the program writes a checkpoint over every size; another size is worked out from the records
@@ -414,15 +430,24 @@ impl Statements {
             }
             let key = s["witness_pubkey"].as_str().unwrap_or_default();
             let line = s["statement"].as_str().unwrap_or_default();
-            let about_this = verify_statement(line, key).is_ok_and(|st| {
-                st.fields.log_id == log_id_for(pubkey)
-                    && match last {
-                        Some(AnyCheckpoint::V3(c)) => st.ledger.as_ref().is_some_and(|l| {
-                            l.ledger_id == hex::encode(c.log_id) && l.role == c.role
-                        }),
-                        _ => st.ledger.is_none(),
-                    }
-            });
+            // what a line says about itself is enough to know that it is about another log, whoever signed it
+            let names_this = serde_json::from_str::<Value>(line)
+                .is_ok_and(|l| l["log_id"].as_str() == Some(log_id_for(pubkey).as_str()));
+            if names_this && checked == MAX_CHECKED {
+                left_out += 1;
+                continue;
+            }
+            checked += usize::from(names_this);
+            let about_this = names_this
+                && verify_statement(line, key).is_ok_and(|st| {
+                    st.fields.log_id == log_id_for(pubkey)
+                        && match last {
+                            Some(AnyCheckpoint::V3(c)) => st.ledger.as_ref().is_some_and(|l| {
+                                l.ledger_id == hex::encode(c.log_id) && l.role == c.role
+                            }),
+                            _ => st.ledger.is_none(),
+                        }
+                });
             if about_this {
                 let kept = load_state(&ledger.join("witness-state.json"))?;
                 if kept.values().any(|(k, _, _)| k == key) {
@@ -436,6 +461,20 @@ impl Statements {
                 ));
             }
             not_for_this += 1;
+        }
+        if ahead > 0 {
+            eprintln!(
+                "{ahead} witness statement(s) are about more records than the {} of this ledger: if a kept witness signed one, records are \
+                 missing (docs/RUNBOOK-FAILURES.md, \"alarm witness\")",
+                store.len()
+            );
+        }
+        if left_out > 0 {
+            return Err(format!(
+                "{left_out} line(s) in {STATEMENTS_FILE} name this ledger with another root than it has and were not checked: the \
+                 {MAX_CHECKED} such lines before them have no right signature, so somebody added them, and one of those left may be a true \
+                 statement against this ledger. Keep a copy of the file, then look at them (docs/RUNBOOK-FAILURES.md, \"alarm witness\")"
+            ));
         }
         Ok(not_for_this)
     }
