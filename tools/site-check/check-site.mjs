@@ -106,7 +106,7 @@ function keyOf(pubkey) {
 export function checkLedger(records, checkpoints, pubkey) {
   const key = keyOf(pubkey), signed = (sig, msg) => verify(null, msg, key, hex(sig, 3309));
   if (!records.length || records.length !== checkpoints.length) throw new Differs("there is not one checkpoint for each record");
-  const peaks = [], releases = [], rows = []; let prev = "0".repeat(64), time = 0, late = null;
+  const peaks = [], releases = [], rows = []; const keyId = blake3(hex(pubkey)).toString("hex").slice(0, 16); let prev = "0".repeat(64), time = 0, late = null, named = false;
   records.forEach((h, i) => {
     // the checkpoint first: only what our key has signed may say that it is newer than this program
     const b = hex(h), leaf = blake3([0], b); let node = [leaf, 1];
@@ -123,18 +123,29 @@ export function checkLedger(records, checkpoints, pubkey) {
     if (b[0] !== 2 || b.length < 5 + n + 5) no("not in the form of a record");
     const text = b.subarray(5, 5 + n).toString("utf8"); let d; try { d = JSON.parse(text); } catch { no("not in the form of a record"); }
     if (d === null || typeof d !== "object" || Array.isArray(d)) no("not in the form of a record");
-    if (d.v !== 1) throw new Unchecked(`record ${i} has version ${JSON.stringify(d.v)?.slice(0, 20)}: take the newest copy of this program`);
+    if (d.v !== 1 && d.v !== 2) throw new Unchecked(`record ${i} has version ${JSON.stringify(d.v)?.slice(0, 20)}: take the newest copy of this program`);
     if (canon(d) !== text) no("not in its exact form");
     const { sig, ...rest } = d, c = Buffer.from(canon(rest)), w = d.work;
-    if (typeof sig !== "string" || !signed(sig, blake3("entropa-explorer-event-v1\0", u32(c.length), c))) no("the signature does not verify");
-    if (d.kind !== "work.event" || !b.subarray(5 + n).equals(Buffer.from("\x01\0\0\0\x0awork.event", "latin1"))) no("not an entry of the work ledger");
+    if (typeof sig !== "string" || !signed(sig, blake3(d.v === 2 ? "entropa-event-v2\0" : "entropa-explorer-event-v1\0", u32(c.length), c))) no("the signature does not verify");
+    // version 2 has two kinds more: the key holder names the ledger, and defines words of their own
+    const owner = d.v === 2 && (d.kind === "owner.names" || d.kind === "owner.word"), kind = Buffer.from(String(d.kind));
+    if (!(owner || d.kind === "work.event") || d.v === 2 && (d.type !== "entropa.event" || d.key_id !== keyId) || !b.subarray(5 + n).equals(Buffer.concat([Buffer.from([1]), u32(kind.length), kind]))) no("not an entry of the work ledger");
+    if (named && d.v === 1) no("a version 1 record after a version 2 record");
+    if (d.v === 2 && !named && d.kind !== "owner.names") no("a version 2 record before the names");
+    if (d.v === 2) named = true;
+    if (owner) {
+      if (!nat(d.ts)) no("its time is not a time");
+      const row = { i, t: d.ts, e: d.kind, l: leaf.toString("hex"), ...(d.kind === "owner.names" ? { tenant: d.tenant, handle: d.handle, synthetic: d.synthetic } : { word: d.word }) };
+      for (const k of ["tenant_text", "handle_text", "text"]) if (d[k]) row[k] = d[k];
+      if (late) row.late = 1; rows.push(canon(JSON.parse(JSON.stringify(row)))); time = d.ts; return;
+    }
     if (!nat(d.ts) || !w || blake3("entropa-work-subject-v1\0", canon(w)).toString("hex") !== d.subject_hash) no("its own hash differs");
     if (w.event === "site_released") releases.push({ n: i, sha256: w.sha256, time: d.ts });
     // the row that the page shows for this record
     const name = w.event === "finding" ? /^(late-.*)-begin$/.exec(w.id ?? "") : null; if (name) late = name[1];
     const row = { i, t: d.ts, by: w.subject, e: w.event, l: leaf.toString("hex") };
     for (const [from, to] of [["pr", "pr"], ["id", "id"], ["severity", "sev"], ["commit", "c"], ["sha256", "h"]]) if (w[from]) row[to] = w[from];
-    if (w.counts?.length) row.n = w.counts; if (late) row.late = 1; if (late && w.id === `${late}-end`) late = null;
+    if (w.counts?.length) row.n = w.counts; if (d.v === 2 && d.actor !== `${w.subject}-agent`) row.a = d.actor; if (late) row.late = 1; if (late && w.id === `${late}-end`) late = null;
     rows.push(canon(JSON.parse(JSON.stringify(row)))); time = d.ts;
   });
   return { releases, rows, time, size: records.length };

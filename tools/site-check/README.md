@@ -23,4 +23,7 @@ A release that was taken back in the hosting console is not recorded, so the pro
 On Scryon the ledger's own files change with each record: its parts and its list of
 records are checked against the signed records instead; the index of file lists is not checked, and the program does not read it. Whoever holds our signing key can sign a new release.
 
+Records of version 1 and version 2 are read. In version 2 the holder of the key names the ledger and defines words of their own; whether each
+record keeps to the names and words in force is not looked at here (`entropa-gate work verify` does that), only that our key signed them.
+
 Tests: `node --test check-site.test.mjs` (a made-up ledger with a throwaway key; nothing is fetched).
