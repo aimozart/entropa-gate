@@ -10,6 +10,7 @@ mod bundle;
 mod council;
 pub mod durable;
 mod event;
+mod event_v2;
 mod evidence;
 // the crash-test fault points must never reach a shipped build: a release build (no debug assertions) refuses to compile with them
 #[cfg(all(feature = "faults", not(debug_assertions)))]
@@ -43,18 +44,27 @@ pub use event::{
     decode_event, encode_event, event_canonical_bytes, event_digest, sign_event, verify_event,
     work_shape, AgentMeta, Event, EventFields, EvidenceMeta, WorkMeta,
 };
+pub use event_v2::{
+    decode_any, decode_event_v2, event_digest_v2, is_description, is_own_word, is_owner_name,
+    is_version_2, verify_any, AnyEvent, BodyV2, DecisionV2, EventV2, LedgerKind, ModelV2, OwnText,
+    OwnerNames, OwnerRules, OwnerWord, Whose, WordList, WorkV2, ACTORS_V2, EVENT_TYPE_V2,
+    LABELS_V2, MAX_NAMES, MAX_OWN_WORDS, MAX_WORD_DEFINITIONS, OTHER_KEY_ID, OWNER_NAMES,
+    OWNER_WORD, PROVIDERS_V2, REASONS_V2, REFUSED_NAMES,
+};
 pub use evidence::{evidence_fields, EvidenceRecord};
 #[cfg(feature = "engine")]
 pub use generator::{Generator, RunSummary};
 pub use keys::Keys;
 pub use pins::{verify_bundle_with_witnesses, PinnedReport, WitnessPins, MAX_WITNESS_PINS};
-pub use plain::plain_english;
+pub use plain::{marked, plain_english, plain_v2};
 pub use platinum::{platinum_fields, PlatinumDecision};
 pub use raw::{
     check_checkpoint_line, read_raw, read_raw_live, read_raw_with, RawLedger, MAX_CHECKPOINT_LINE,
     MAX_RECORD_LINE,
 };
-pub use store::{too_many_uncovered, FileStore, LedgerStore, MemoryStore, WarmWriter};
+pub use store::{
+    too_many_uncovered, FileStore, LedgerStore, MemoryStore, WarmWriter, HOLDS_VERSION_2,
+};
 pub use vocab::{
     ControlCode, Decision, Handle, Kind, LabelCode, Provider, ReasonCode, RoleCode, Severity,
     Tenant, WorkCode,

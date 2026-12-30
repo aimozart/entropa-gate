@@ -23,6 +23,21 @@ fn fe1_a_signed_event_meets_the_oracles() {
 }
 
 #[test]
+fn fe4_every_version_2_event_and_its_damaged_forms_meet_the_oracles() {
+    let v: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("vectors/event_v2.json")).unwrap();
+    for c in &v {
+        let t = c["text"].as_str().unwrap();
+        check_event(t);
+        assert!(entropa_ledger::decode_any(t).is_ok(), "{}", c["name"]);
+        for i in 0..t.len() {
+            check_event(&t[..i]);
+            check_event(&format!("{}{}", &t[..i], &t[i + 1..]));
+        }
+    }
+}
+
+#[test]
 fn fe2_boundary_values_meet_the_oracles() {
     let p = payload();
     let v: serde_json::Value = serde_json::from_str(&p).unwrap();

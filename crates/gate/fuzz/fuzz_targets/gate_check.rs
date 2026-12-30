@@ -52,6 +52,8 @@ fn check_request(text: &str) {
             Err(e) => panic!("accepted request fields do not encode: {e:?}"),
         };
         assert_eq!(entropa_ledger::decode_event(&enc).expect("an encoded event decodes"), ev);
+        let any = entropa_ledger::decode_any(&enc).expect("the reader of both versions decodes it");
+        assert_eq!(any, entropa_ledger::AnyEvent::V1(Box::new(ev)));
     }
 }
 

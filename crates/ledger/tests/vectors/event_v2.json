@@ -1,0 +1,50 @@
+[
+ {
+  "name": "names",
+  "canonical": "{\"handle\":\"loan-bot\",\"handle_text\":\"Says \\\"yes\\\" or \\\"no\\\" \\\\ <b>&\",\"key_id\":\"0123456789abcdef\",\"kind\":\"owner.names\",\"ledger\":\"decisions\",\"synthetic\":false,\"tenant\":\"acme-bank\",\"tenant_text\":\"A made-up bank, ISO 27001 since 2024\",\"ts\":1800000000,\"type\":\"entropa.event\",\"v\":2}",
+  "digest": "f0be8092d7a0a99e803d1bce11755c000d18cd37277f34cac1542960d3936edf",
+  "text": "{\"handle\":\"loan-bot\",\"handle_text\":\"Says \\\"yes\\\" or \\\"no\\\" \\\\ <b>&\",\"key_id\":\"0123456789abcdef\",\"kind\":\"owner.names\",\"ledger\":\"decisions\",\"sig\":\"abababababababababababababababab\",\"synthetic\":false,\"tenant\":\"acme-bank\",\"tenant_text\":\"A made-up bank, ISO 27001 since 2024\",\"ts\":1800000000,\"type\":\"entropa.event\",\"v\":2}"
+ },
+ {
+  "name": "names_not_set",
+  "canonical": "{\"handle\":null,\"handle_text\":null,\"key_id\":\"0123456789abcdef\",\"kind\":\"owner.names\",\"ledger\":\"work\",\"synthetic\":true,\"tenant\":null,\"tenant_text\":null,\"ts\":0,\"type\":\"entropa.event\",\"v\":2}",
+  "digest": "fcab49a45b1c8ac2d24c828c3bbffc1ef2d1013e82f7327347f87f59d283fde4",
+  "text": "{\"handle\":null,\"handle_text\":null,\"key_id\":\"0123456789abcdef\",\"kind\":\"owner.names\",\"ledger\":\"work\",\"sig\":\"abababababababababababababababab\",\"synthetic\":true,\"tenant\":null,\"tenant_text\":null,\"ts\":0,\"type\":\"entropa.event\",\"v\":2}"
+ },
+ {
+  "name": "word",
+  "canonical": "{\"key_id\":\"0123456789abcdef\",\"kind\":\"owner.word\",\"list\":\"label\",\"text\":\"Loan application checked by the assistant before a person decides\",\"ts\":1800000001,\"type\":\"entropa.event\",\"v\":2,\"word\":\"x-loan-review\"}",
+  "digest": "6a086420398bf790eb6aedcf605bcacc98e210444028f1463e8d9d62d18b9faa",
+  "text": "{\"key_id\":\"0123456789abcdef\",\"kind\":\"owner.word\",\"list\":\"label\",\"sig\":\"abababababababababababababababab\",\"text\":\"Loan application checked by the assistant before a person decides\",\"ts\":1800000001,\"type\":\"entropa.event\",\"v\":2,\"word\":\"x-loan-review\"}"
+ },
+ {
+  "name": "word_without_text",
+  "canonical": "{\"key_id\":\"0123456789abcdef\",\"kind\":\"owner.word\",\"list\":\"actor\",\"text\":null,\"ts\":1800000001,\"type\":\"entropa.event\",\"v\":2,\"word\":\"x-night-bot\"}",
+  "digest": "d8428b576b9fbbb78baa2d98b7f376e6c0da55764f3585cf34f2731dd8ed072a",
+  "text": "{\"key_id\":\"0123456789abcdef\",\"kind\":\"owner.word\",\"list\":\"actor\",\"sig\":\"abababababababababababababababab\",\"text\":null,\"ts\":1800000001,\"type\":\"entropa.event\",\"v\":2,\"word\":\"x-night-bot\"}"
+ },
+ {
+  "name": "decision",
+  "canonical": "{\"agent\":{\"cost_micro_usd\":7,\"input_tokens\":0,\"model_id\":\"m-1.0\",\"output_tokens\":9007199254740991,\"provider\":\"openai\"},\"decision\":\"hold\",\"handle\":\"loan-bot\",\"key_id\":\"0123456789abcdef\",\"kind\":\"platinum.decision\",\"label\":\"x-loan-review\",\"reason\":\"user_request\",\"subject_hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"synthetic\":false,\"tenant\":\"acme-bank\",\"ts\":1800000002,\"type\":\"entropa.event\",\"v\":2}",
+  "digest": "3923efadc2e6874ee83b846e7de55b856f2cf4f8a20be49ee948c07772472063",
+  "text": "{\"agent\":{\"cost_micro_usd\":7,\"input_tokens\":0,\"model_id\":\"m-1.0\",\"output_tokens\":9007199254740991,\"provider\":\"openai\"},\"decision\":\"hold\",\"handle\":\"loan-bot\",\"key_id\":\"0123456789abcdef\",\"kind\":\"platinum.decision\",\"label\":\"x-loan-review\",\"reason\":\"user_request\",\"sig\":\"abababababababababababababababab\",\"subject_hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"synthetic\":false,\"tenant\":\"acme-bank\",\"ts\":1800000002,\"type\":\"entropa.event\",\"v\":2}"
+ },
+ {
+  "name": "decision_built_in",
+  "canonical": "{\"agent\":{\"cost_micro_usd\":7,\"input_tokens\":0,\"model_id\":\"m-1.0\",\"output_tokens\":9007199254740991,\"provider\":\"bedrock\"},\"decision\":\"hold\",\"handle\":null,\"key_id\":\"0123456789abcdef\",\"kind\":\"platinum.decision\",\"label\":\"chat\",\"reason\":\"none\",\"subject_hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"synthetic\":true,\"tenant\":null,\"ts\":9007199254740991,\"type\":\"entropa.event\",\"v\":2}",
+  "digest": "7fe17d745f1611a47fa416c0a724248a30289d0a9e19f59bddf4b7f31e6b987f",
+  "text": "{\"agent\":{\"cost_micro_usd\":7,\"input_tokens\":0,\"model_id\":\"m-1.0\",\"output_tokens\":9007199254740991,\"provider\":\"bedrock\"},\"decision\":\"hold\",\"handle\":null,\"key_id\":\"0123456789abcdef\",\"kind\":\"platinum.decision\",\"label\":\"chat\",\"reason\":\"none\",\"sig\":\"abababababababababababababababab\",\"subject_hash\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"synthetic\":true,\"tenant\":null,\"ts\":9007199254740991,\"type\":\"entropa.event\",\"v\":2}"
+ },
+ {
+  "name": "work",
+  "canonical": "{\"actor\":\"x-night-bot\",\"agent\":null,\"decision\":\"info\",\"handle\":\"loan-bot\",\"key_id\":\"0123456789abcdef\",\"kind\":\"work.event\",\"label\":\"code_change\",\"reason\":\"none\",\"subject_hash\":\"3ff7567de3b8bd428967152828e25ba01fb5c2a799f7ac91b821ce4f5cdd397e\",\"synthetic\":false,\"tenant\":\"acme-bank\",\"ts\":1800000003,\"type\":\"entropa.event\",\"v\":2,\"work\":{\"commit\":null,\"counts\":[],\"event\":\"finding\",\"id\":\"f-1\",\"other_commit\":null,\"other_sha256\":null,\"pr\":null,\"severity\":\"low\",\"sha256\":null,\"subject\":\"bot-1\",\"token_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+  "digest": "fa558a0642912efb033f8b988232605bd980d5ccca8dd5a70a48067403158a68",
+  "text": "{\"actor\":\"x-night-bot\",\"agent\":null,\"decision\":\"info\",\"handle\":\"loan-bot\",\"key_id\":\"0123456789abcdef\",\"kind\":\"work.event\",\"label\":\"code_change\",\"reason\":\"none\",\"sig\":\"abababababababababababababababab\",\"subject_hash\":\"3ff7567de3b8bd428967152828e25ba01fb5c2a799f7ac91b821ce4f5cdd397e\",\"synthetic\":false,\"tenant\":\"acme-bank\",\"ts\":1800000003,\"type\":\"entropa.event\",\"v\":2,\"work\":{\"commit\":null,\"counts\":[],\"event\":\"finding\",\"id\":\"f-1\",\"other_commit\":null,\"other_sha256\":null,\"pr\":null,\"severity\":\"low\",\"sha256\":null,\"subject\":\"bot-1\",\"token_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"
+ },
+ {
+  "name": "work_full",
+  "canonical": "{\"actor\":\"builder-agent\",\"agent\":null,\"decision\":\"info\",\"handle\":null,\"key_id\":\"0123456789abcdef\",\"kind\":\"work.event\",\"label\":\"code_change\",\"reason\":\"none\",\"subject_hash\":\"2d5b67c7386db04f008b8c1726df274e05db28e72f616807e21120dd667093bc\",\"synthetic\":true,\"tenant\":null,\"ts\":1800000004,\"type\":\"entropa.event\",\"v\":2,\"work\":{\"commit\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"counts\":[12,0],\"event\":\"green_commit\",\"id\":null,\"other_commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"other_sha256\":null,\"pr\":null,\"severity\":null,\"sha256\":null,\"subject\":\"bot-1\",\"token_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+  "digest": "6d7b50e68db519c0edcac24d12fcb6f0ca6c69e7bc6de2579cb8deecdccc0d16",
+  "text": "{\"actor\":\"builder-agent\",\"agent\":null,\"decision\":\"info\",\"handle\":null,\"key_id\":\"0123456789abcdef\",\"kind\":\"work.event\",\"label\":\"code_change\",\"reason\":\"none\",\"sig\":\"abababababababababababababababab\",\"subject_hash\":\"2d5b67c7386db04f008b8c1726df274e05db28e72f616807e21120dd667093bc\",\"synthetic\":true,\"tenant\":null,\"ts\":1800000004,\"type\":\"entropa.event\",\"v\":2,\"work\":{\"commit\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"counts\":[12,0],\"event\":\"green_commit\",\"id\":null,\"other_commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"other_sha256\":null,\"pr\":null,\"severity\":null,\"sha256\":null,\"subject\":\"bot-1\",\"token_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"
+ }
+]

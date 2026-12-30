@@ -4,7 +4,9 @@ use crate::keys;
 use crate::opts::{self, Spec};
 use entropa_core::anchor::{assess, Anchor, AnyCheckpoint, Verdict};
 use entropa_core::transparency_log::decode_record;
-use entropa_ledger::{read_raw_live, verify_event, Kind, LedgerError};
+use entropa_ledger::{
+    read_raw_live, verify_any, Kind, LedgerError, LedgerKind, OwnerRules, OTHER_KEY_ID,
+};
 use entropa_witness::anchor_file::{
     decode_anchor_for, encode_anchor, AnchorFileError, MAX_ANCHOR_BYTES,
 };
@@ -68,9 +70,10 @@ fn judge(
 ) -> Result<Judged, String> {
     let mut not_ours: Option<String> = None;
     let mut at = 0u64;
+    let mut rules = OwnerRules::new(Some(LedgerKind::Decisions));
     let raw = match read_raw_live(&dir.join("ledger"), &mut |bytes| {
         if not_ours.is_none() {
-            not_ours = not_a_decision(bytes, pubkey)
+            not_ours = not_a_decision(bytes, pubkey, &mut rules)
                 .map(|why| format!("record {at} (counted from 0): {why}"));
         }
         at += 1;
@@ -107,20 +110,24 @@ fn judge(
     })
 }
 
-/// Why `record` is not a decision this node signed; `None` when it is one.
-fn not_a_decision(record: &[u8], pubkey: &str) -> Option<&'static str> {
+/// Why `record`, the next one of the ledger, is not a decision this node signed or an owner's record that fits there; `None` when it is.
+fn not_a_decision(record: &[u8], pubkey: &str, rules: &mut OwnerRules) -> Option<&'static str> {
     let Ok((payload, label)) = decode_record(record) else {
         return Some("it does not decode");
     };
-    match verify_event(&payload, pubkey) {
-        Err(LedgerError::Verify(_)) => Some("its own signature is not of this node's key"),
-        Err(_) => Some("it does not decode"),
-        Ok(ev) if ev.fields.kind != Kind::PlatinumDecision => Some("it is not a decision"),
-        Ok(ev) if label.as_deref() != Some(ev.fields.kind.as_str()) => {
-            Some("its label is not that of a decision")
-        }
-        Ok(_) => None,
+    let ev = match verify_any(&payload, pubkey) {
+        Err(LedgerError::Verify(m)) if m == OTHER_KEY_ID => return Some(OTHER_KEY_ID),
+        Err(LedgerError::Verify(_)) => return Some("its own signature is not of this node's key"),
+        Err(_) => return Some("it does not decode"),
+        Ok(ev) => ev,
+    };
+    if let Err(why) = rules.next(&ev) {
+        return Some(why);
     }
+    if !ev.fits(|k| k == Kind::PlatinumDecision) {
+        return Some("it is not a decision");
+    }
+    (label.as_deref() != Some(ev.kind())).then_some("its label is not that of a decision")
 }
 
 /// The checkpoint versions present, oldest first, joined by `+` (`v1`, `v2`, `v1+v2`, `v2+v3`, ..); `none` when the ledger has no checkpoint.

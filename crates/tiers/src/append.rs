@@ -162,6 +162,15 @@ impl IncrementalLedger {
             None => None,
         };
         let covered = last.as_ref().map_or(0, |c| c.size);
+        // this writer writes version 1 records only, and none may stand after a version 2 record
+        let last_record = covered.checked_sub(1).and_then(|i| rec_text.lines().nth(i));
+        if entropa_ledger::header::says_records_2(&d).map_err(|e| format!("{e:?}"))?
+            || last_record
+                .and_then(|l| hex::decode(l).ok())
+                .is_some_and(|r| entropa_ledger::is_version_2(&r))
+        {
+            return Err(entropa_ledger::HOLDS_VERSION_2.into());
+        }
         // the last checkpoint must sign exactly the records it covers, with this writer's key: an edit to the records, a
         // checkpoint by another key or a damaged signature is refused here, before anything is signed over it
         let mut tlog = TransparencyLog::new();

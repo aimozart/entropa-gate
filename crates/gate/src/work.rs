@@ -19,7 +19,7 @@ use entropa_core::merkle::{leaf_hash, root as merkle_root};
 use entropa_core::transparency_log::{decode_record, TransparencyLog};
 use entropa_core::Probe;
 use entropa_ledger::{
-    decode_event, work_fields, EventFields, FileStore, Handle, Kind, LedgerError, LedgerStore,
+    decode_any, work_fields, EventFields, FileStore, Handle, Kind, LedgerError, LedgerStore,
     Severity, WorkCode, WorkMeta,
 };
 use entropa_nodecore::{
@@ -1084,9 +1084,10 @@ fn pending_files(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// The identity of a work event: who wrote it, when, and the whole work block. Two records with the same identity are one event.
-fn event_key(handle: Handle, ts: u64, meta: &WorkMeta) -> String {
-    format!("{}|{ts}|{}", handle.as_str(), work_json(meta))
+/// The identity of a work event: who wrote it, when, and the whole work block. Two records with the same identity are one event, also
+/// when one is of version 1 and the other of version 2.
+fn event_key(writer: &str, ts: u64, meta: &WorkMeta) -> String {
+    format!("{writer}|{ts}|{}", work_json(meta))
 }
 
 /// Which records count as holding an event when it is looked for before an append.
@@ -1140,13 +1141,13 @@ impl OpenLedger {
                 .store
                 .record(i)
                 .and_then(|rec| decode_record(&rec).ok())
-                .and_then(|(payload, _)| decode_event(&payload).ok());
+                .and_then(|(payload, _)| decode_any(&payload).ok());
             let Some(ev) = ev else {
                 l.undecodable = Some(i);
                 break;
             };
-            if let Some(w) = &ev.fields.work {
-                let key = event_key(ev.fields.handle, ev.fields.ts, w);
+            if let Some((writer, w)) = ev.work() {
+                let key = event_key(writer, ev.ts(), w);
                 l.events.entry(key).or_insert(i);
             }
         }
@@ -1223,7 +1224,7 @@ fn append_pending(
         .and_then(Handle::parse)
         .ok_or_else(malformed)?;
     let ts = v["ts"].as_u64().ok_or_else(malformed)?;
-    let key = event_key(handle, ts, &meta);
+    let key = event_key(handle.as_str(), ts, &meta);
     let fields = work_fields(meta, handle, key_id, ts).map_err(|_| malformed())?;
     let open = match &mut ledger.open {
         Some(o) => o,
@@ -1589,9 +1590,12 @@ fn open_verified_work(dir: &Path) -> Res<(String, Option<FileStore>)> {
             for i in 0..s.len() {
                 let rec = s.record(i).ok_or_else(undecodable)?;
                 let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
-                let ev = decode_event(&payload).map_err(|_| undecodable())?;
-                let w = ev.fields.work.as_ref().ok_or_else(undecodable)?;
-                if !seen.insert(event_key(ev.fields.handle, ev.fields.ts, w)) {
+                let ev = decode_any(&payload).map_err(|_| undecodable())?;
+                // every record fits this ledger (verified above): one without a work block is the owner's
+                let Some((writer, w)) = ev.work() else {
+                    continue;
+                };
+                if !seen.insert(event_key(writer, ev.ts(), w)) {
                     return Err(GateError::Verify(format!(
                         "record {i}: the same work event is recorded twice"
                     )));
@@ -1623,8 +1627,17 @@ pub fn verify_extends(dir: &Path, size: u64, root_hex: &str) -> Res<String> {
     }
 }
 
-/// The work records, in ledger order, after a full verification.
+/// [`work_events`] by writers of the built-in list; refused when one record is by a writer the owner named.
 pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
+    let own = || GateError::Verify("a work record is by a writer the owner named".into());
+    work_events(dir)?
+        .into_iter()
+        .map(|(w, meta)| Ok((Handle::parse(&w).ok_or_else(own)?, meta)))
+        .collect()
+}
+
+/// Who wrote each work record, and its work block, in ledger order, after a full verification. The owner's records are left out.
+pub fn work_events(dir: &Path) -> Res<Vec<(String, WorkMeta)>> {
     let (_, store) = open_verified_work(dir)?;
     let Some(store) = store else {
         return Ok(vec![]);
@@ -1634,9 +1647,10 @@ pub fn read_work(dir: &Path) -> Res<Vec<(Handle, WorkMeta)>> {
     for i in 0..store.len() {
         let rec = store.record(i).ok_or_else(undecodable)?;
         let (payload, _) = decode_record(&rec).map_err(|_| undecodable())?;
-        let ev = decode_event(&payload).map_err(|_| undecodable())?;
-        let w = ev.fields.work.ok_or_else(undecodable)?;
-        out.push((ev.fields.handle, w));
+        let ev = decode_any(&payload).map_err(|_| undecodable())?;
+        if let Some((writer, w)) = ev.work() {
+            out.push((writer.to_string(), w.clone()));
+        }
     }
     Ok(out)
 }
