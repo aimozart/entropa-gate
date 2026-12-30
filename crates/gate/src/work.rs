@@ -179,7 +179,7 @@ pub(crate) fn configure_writers(
     replace: bool,
 ) -> Res<()> {
     if !replace
-        && ["work-trust.json", "node.pub"]
+        && CONFIGURED
             .iter()
             .any(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
     {
@@ -229,6 +229,14 @@ pub(crate) fn writer_known(dir: &Path, writer: &str) -> Result<(), &'static str>
         (false, false) => Ok(()),
     }
 }
+
+/// Whether both files [`configure`] writes are there.
+pub(crate) fn is_configured(dir: &Path) -> bool {
+    CONFIGURED
+        .iter()
+        .all(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
+}
+const CONFIGURED: [&str; 2] = ["work-trust.json", "node.pub"];
 
 /// The writers this node's trust file names; none while it was never configured.
 pub(crate) fn writers(dir: &Path) -> Res<Vec<String>> {
@@ -1690,9 +1698,7 @@ fn open_verified_work(dir: &Path) -> Res<(String, Option<FileStore>)> {
     let pubkey = node_pub(dir)?;
     let (line, store) =
         open_verified(dir, WORK, |k| k == Kind::WorkEvent, &pubkey).map_err(|e| match e {
-            NodeError::Store(StoreStage::Open, _) => GateError::Verify(
-                "the ledger does not match its checkpoints or is malformed".into(),
-            ),
+            NodeError::Store(StoreStage::Open, m) => crate::node::does_not_open(&m),
             NodeError::Verify(m) => GateError::Verify(m),
             other => GateError::Io(other.to_string()),
         })?;
@@ -2206,18 +2212,27 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
     }
     let directory = load_directory(dir).map_err(|_| WorkError::Refused("not_configured"))?;
     let mut log = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    // no checkpoint is signed over a record that is no approval event: another ledger's files may have been put here
+    let mut events = Vec::with_capacity(log.len());
+    for i in 0..log.len() {
+        let event = log
+            .record(i)
+            .and_then(|r| decode_record(r).ok())
+            .and_then(|(p, _)| decode_approval(&p).ok());
+        events.push(event.ok_or_else(|| {
+            WorkError::Io(format!(
+                "the approvals ledger: record {i} is not an approval event, so nothing was recorded (docs/RUNBOOK-FAILURES.md, \
+                 \"Another ledger's files in the folder\")"
+            ))
+        })?);
+    }
     // a decision or consume is dated by its signer; it is recorded only when that time is not more than the clock skew
     // behind this node's clock, nor behind the newest event already recorded or this node's clock, whichever is earlier
     // (replay bounds the time only from above; an event dated up to the skew ahead must not lift the bar above the clock's)
     if !matches!(e.event.body, Body::Request { .. }) {
         // when both bounds are broken the log bound is named: it holds even when this node's clock is set back
         let floor = |t: u64| t.saturating_sub(entropa_approvals::MAX_SKEW_SECS);
-        let newest = (0..log.len())
-            .filter_map(|i| log.record(i))
-            .filter_map(|r| decode_record(r).ok())
-            .filter_map(|(p, _)| decode_approval(&p).ok())
-            .map(|s| s.event.ts)
-            .max();
+        let newest = events.iter().map(|s| s.event.ts).max();
         if newest.is_some_and(|t| e.event.ts < floor(t.min(now))) {
             return Err(WorkError::Refused("time_before_log"));
         }
@@ -2236,16 +2251,12 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
         }
     );
     if attested {
-        let class = (0..log.len())
-            .filter_map(|i| log.record(i))
-            .filter_map(|r| decode_record(r).ok())
-            .filter_map(|(p, _)| decode_approval(&p).ok())
-            .find_map(|s| match s.event.body {
-                Body::Request { action_class, .. } if s.event.request_id == e.event.request_id => {
-                    Some(action_class)
-                }
-                _ => None,
-            });
+        let class = events.iter().find_map(|s| match s.event.body {
+            Body::Request { action_class, .. } if s.event.request_id == e.event.request_id => {
+                Some(action_class)
+            }
+            _ => None,
+        });
         if !class.is_some_and(|c| ATTESTED_CLASSES.contains(&c)) {
             return Err(WorkError::Refused("attestation_not_permitted"));
         }

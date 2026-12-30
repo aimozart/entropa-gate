@@ -3,7 +3,7 @@
 use crate::keys::load;
 use crate::{owner, GateError, Res};
 use entropa_core::Probe;
-use entropa_ledger::header::says_records_2;
+use entropa_ledger::header::{says_records_2, HEADER_NOT_VALID};
 use entropa_ledger::{
     FileStore, Kind, LedgerError, LedgerKind, LedgerStore, OwnerNames, HOLDS_VERSION_2,
 };
@@ -57,6 +57,9 @@ fn map(e: NodeError) -> GateError {
         NodeError::Invalid(m) => GateError::Invalid(m),
         NodeError::Io(m) => GateError::Io(m),
         NodeError::Verify(m) => GateError::Verify(m),
+        NodeError::Store(StoreStage::Open, m) if m.contains(HEADER_NOT_VALID) => {
+            GateError::Io(format!("the ledger does not open: {HEADER_NOT_VALID}"))
+        }
         NodeError::Store(StoreStage::Open, _) => GateError::Io("the ledger does not open".into()),
         NodeError::Store(StoreStage::Append, _) => GateError::Io("cannot append".into()),
         NodeError::Store(StoreStage::Checkpoint, _) => {
@@ -123,11 +126,20 @@ pub fn verify(dir: &Path) -> Res<String> {
 pub(crate) fn verified(dir: &Path) -> Res<(String, Option<FileStore>)> {
     let pubkey = load(dir)?.pubkey_hex();
     open_verified(dir, "ledger", is_decision, &pubkey).map_err(|e| match e {
-        NodeError::Store(StoreStage::Open, _) => {
-            GateError::Verify("the ledger does not match its checkpoints or is malformed".into())
-        }
+        NodeError::Store(StoreStage::Open, m) => does_not_open(&m),
         other => map(other),
     })
+}
+
+/// What a verify says of a ledger that does not open. `why` is the store's own reason; only a wrong header is named, since what is
+/// wrong there is one small file and not the records.
+pub(crate) fn does_not_open(why: &str) -> GateError {
+    let said = if why.contains(HEADER_NOT_VALID) {
+        HEADER_NOT_VALID
+    } else {
+        "the ledger does not match its checkpoints or is malformed"
+    };
+    GateError::Verify(said.into())
 }
 
 /// The fingerprint of the node's log key, the key its ledger is checked against: the first 16 hex digits of BLAKE3 over the

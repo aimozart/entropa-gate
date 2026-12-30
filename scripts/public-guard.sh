@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # PUBLIC GUARD: fails if a repository's tracked files contain agentic-process material. Used before every push to a public repo and in each public repo's CI.
 # Usage: public-guard.sh [DIR]   (DIR defaults to the current directory; checks files tracked by git in DIR, or all files if DIR is not a git repo)
-# Two tests: (1) FILE NAMES that are harness/process files; (2) CONTENT that references them. This script and its CI workflow are exempt from the content test.
+# Two tests: (1) FILE NAMES that are harness/process files, or compiled Python (it holds the path of the folder it was made in); (2) CONTENT that references them. This script and its CI workflow are exempt from the content test.
 set -u
 DIR="${1:-.}"; cd "$DIR" || exit 2
-NAMES='(^|/)(CLAUDE|AGENTS|GEMINI)\.md$|(^|/)\.claude(/|$)|(^|/)(SESSION_STATE|MILESTONES[0-9]*|BRIEFING|HIRE-DRAFT)\.md$|(^|/)BUILD-QUEUE|ORDER-TEMPLATE|(^|/)prompts-out(/|$)|(^|/)instructions-notes|(^|/)AI-LOG\.md$|(^|/)DECISION_OUTCOMES\.md$|(^|/)STAGES\.md$|PLAN_TEMPLATE|(^|/)docs/prompts(/|$)|(^|/)memory/MEMORY\.md$'
+NAMES='(^|/)(CLAUDE|AGENTS|GEMINI)\.md$|(^|/)\.claude(/|$)|(^|/)(SESSION_STATE|MILESTONES[0-9]*|BRIEFING|HIRE-DRAFT)\.md$|(^|/)BUILD-QUEUE|ORDER-TEMPLATE|(^|/)prompts-out(/|$)|(^|/)instructions-notes|(^|/)AI-LOG\.md$|(^|/)DECISION_OUTCOMES\.md$|(^|/)STAGES\.md$|PLAN_TEMPLATE|(^|/)docs/prompts(/|$)|(^|/)memory/MEMORY\.md$|(^|/)__pycache__(/|$)|\.pyc$'
 CONTENT='CLAUDE\.md|AGENTS\.md|SESSION_STATE|MILESTONES[0-9]*\.md|BUILD-QUEUE|ORDER-TEMPLATE|prompts-out|stage orders?|context[- ]persistence|long-term memory (method|system) of|decision outcome log'
 EXEMPT='(^|/)(public-guard\.sh|no-process-files\.yml|\.gitignore)$'
 if git rev-parse --git-dir >/dev/null 2>&1; then files=$(git ls-files); else files=$(find . -type f -not -path './.git/*' | sed 's|^\./||'); fi

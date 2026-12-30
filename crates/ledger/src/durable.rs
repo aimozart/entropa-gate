@@ -55,14 +55,17 @@ pub enum AppendError {
     DirSync,
 }
 
-/// After writing to a file opened by [`open_append`]: sync its data, and when it was empty (its name may be new) sync the
-/// directory `dir`. If that directory sync fails, the file is cut back to empty (so the next append syncs the directory again)
+/// After writing to the file `at`, opened by [`open_append`] as `f`: sync its data, and when it was empty (its name may be new) sync
+/// its directory. If that directory sync fails, the file is cut back to empty (so the next append syncs the directory again)
 /// and the append is refused.
-pub fn finish_append(dir: &Path, f: &File, was_empty: bool) -> Result<(), AppendError> {
+pub fn finish_append(at: &Path, f: &File, was_empty: bool) -> Result<(), AppendError> {
     sync_data(f).map_err(AppendError::Io)?;
-    if was_empty && sync_dir(dir).is_err() {
-        f.set_len(0)
-            .and_then(|()| sync_data(f))
+    if was_empty && sync_dir(at.parent().unwrap_or(Path::new("."))).is_err() {
+        // Windows cuts no file through a handle that may only append, so it is opened again for writing
+        OpenOptions::new()
+            .write(true)
+            .open(at)
+            .and_then(|f| f.set_len(0).and_then(|()| sync_data(&f)))
             .map_err(AppendError::Io)?;
         return Err(AppendError::DirSync);
     }

@@ -27,8 +27,12 @@ pub struct LedgerId {
     pub role: String,
 }
 
+/// Said of a header that is none of the texts there can be.
+pub const HEADER_NOT_VALID: &str = "the ledger header is not valid: the file ledger.id is wrong, and nothing is said of the records \
+     (docs/RUNBOOK-FAILURES.md, `the ledger header is not valid`)";
+
 fn bad() -> LedgerError {
-    LedgerError::Corrupt("the ledger header is not valid".into())
+    LedgerError::Corrupt(HEADER_NOT_VALID.into())
 }
 
 /// Whether the header of the ledger in `dir` says that it holds version 2 records ([`RECORDS_2_HEADER`]).

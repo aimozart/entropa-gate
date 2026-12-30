@@ -177,6 +177,7 @@ fn wr4_a_kept_size_without_a_root_is_asked_for_again() {
     v[&url].as_object_mut().unwrap().remove("root").unwrap();
     std::fs::write(&state, v.to_string()).unwrap();
     assert_eq!(sync(&d, &url), Ok(()), "the same records");
+    std::fs::write(&state, v.to_string()).unwrap();
     exchange(&d, &node("wr4-other", 40, 3));
     let e = sync(&d, &url).expect_err("the witness refuses it");
     assert!(e.contains("witness refused (HTTP 409)"), "{e}");
@@ -250,4 +251,198 @@ fn wr6_a_statement_under_a_key_the_node_never_kept_is_refused_and_not_called_a_w
     std::fs::write(d.join("ledger/witness-state.json"), "{}").unwrap();
     let e = export_decisions_with(&d, &pk).expect_err("another root");
     assert!(e.contains(says), "{e}");
+}
+
+/// The export as the program prints it: its JSON and what it says beside it.
+fn exported(d: &Path) -> (serde_json::Value, String) {
+    std::fs::write(d.join("decisions.key"), "7e".repeat(32)).unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
+        .arg("export-decisions")
+        .arg(d)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert!(o.status.success(), "{said}");
+    (serde_json::from_slice(&o.stdout).unwrap(), said)
+}
+
+/// The node holds the proof itself that its ledger was longer: the export goes on, and says so.
+// Unix only: loads a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn wr7_an_export_says_that_a_statement_is_about_more_records_than_there_are() {
+    let (url, _) = witness(&key().pubkey_hex(), &tmp("wr7-w"));
+    let d = node("wr7", 0, 3);
+    sync(&d, &url).unwrap();
+    let (whole, said) = exported(&d);
+    assert_eq!(said, "", "control");
+    for f in ["records.log", "checkpoints.log"] {
+        let p = d.join("ledger").join(f);
+        let text = std::fs::read_to_string(&p).unwrap();
+        let two: String = text.split_inclusive('\n').take(2).collect();
+        std::fs::write(&p, two).unwrap();
+    }
+    let (cut, said) = exported(&d);
+    assert!(
+        said.contains("1 witness statement(s) are about more records than the 2 of this ledger"),
+        "{said}"
+    );
+    assert!(said.contains("alarm witness"), "{said}");
+    let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&cut), keys(&whole), "the export itself is as it was");
+}
+
+/// Checking a signature takes a millisecond, and anybody who can write to the folder can add lines: only so many are checked, and the
+/// rest is counted by name. A line that names another log is never about this one, whoever signed it, and needs no check.
+// Unix only: loads a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn wr8_only_so_many_signatures_are_checked_and_the_rest_is_said() {
+    let (url, _) = witness(&key().pubkey_hex(), &tmp("wr8-w"));
+    let d = node("wr8", 0, 3);
+    sync(&d, &url).unwrap();
+    let file = d.join("ledger/witness-statements.jsonl");
+    let right = std::fs::read_to_string(&file).unwrap();
+    let st: serde_json::Value = serde_json::from_str(right.trim()).unwrap();
+    let forged = right.replace(st["root"].as_str().unwrap(), &"ab".repeat(32));
+    let foreign = forged.replace(st["log_id"].as_str().unwrap(), &"cd".repeat(32));
+    assert_ne!(foreign, forged);
+    let not_for_this = |text: String| {
+        std::fs::write(&file, text).unwrap();
+        let (v, said) = exported(&d);
+        (v["witnesses_not_for_this_ledger"].as_u64().unwrap(), said)
+    };
+    let (n, said) = not_for_this(format!("{right}{}", foreign.repeat(300)));
+    assert_eq!((n, said.as_str()), (300, ""));
+    let (n, said) = not_for_this(format!("{right}{}", forged.repeat(200)));
+    assert_eq!((n, said.as_str()), (200, ""));
+    std::fs::write(
+        &file,
+        format!("{}{}{right}", forged.repeat(207), foreign.repeat(5)),
+    )
+    .unwrap();
+    let said = refused(&d);
+    assert!(
+        said.contains(
+            "7 line(s) in witness-statements.jsonl name this ledger with another root than it has and were not checked"
+        ),
+        "{said}"
+    );
+}
+
+/// The export refused by the program: what it says, with nothing on its output.
+#[cfg(unix)]
+fn refused(d: &Path) -> String {
+    std::fs::write(d.join("decisions.key"), "7e".repeat(32)).unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_entropa-platinum"))
+        .arg("export-decisions")
+        .arg(d)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(1), "{said}");
+    assert!(o.stdout.is_empty(), "an export was given: {said}");
+    said
+}
+
+/// The answer of the server to an export of the decisions.
+#[cfg(unix)]
+fn served(d: &Path) -> (u16, String) {
+    use tower::ServiceExt;
+    std::fs::write(d.join("decisions.key"), "7e".repeat(32)).unwrap();
+    let of = |l| entropa_platinum::shared_signer_for(d, l);
+    let app = entropa_platinum::serve::router_with(
+        d.to_path_buf(),
+        of(entropa_platinum::Ledger::Decisions),
+        of(entropa_platinum::Ledger::Evidence),
+        of(entropa_platinum::Ledger::Council),
+    );
+    let ask = axum::http::Request::get("/v1/export")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let r = app.oneshot(ask).await.unwrap();
+        let status = r.status().as_u16();
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    })
+}
+
+/// A true statement against the ledger is not passed over because forged lines stand before it: when no signature is checked any more
+/// and a line that names this log with another root is left, there is no export, from the program and from the server alike.
+// Unix only: loads a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn wr8c_a_true_statement_behind_forged_lines_stops_the_export() {
+    let (url, _) = witness(&key().pubkey_hex(), &tmp("wr8c-w"));
+    let d = node("wr8c", 0, 3);
+    sync(&d, &url).unwrap();
+    let file = d.join("ledger/witness-statements.jsonl");
+    let right = std::fs::read_to_string(&file).unwrap();
+    let st: serde_json::Value = serde_json::from_str(right.trim()).unwrap();
+    let forged = right.replace(st["root"].as_str().unwrap(), &"ab".repeat(32));
+    // control: over the records the witness saw, 200 forged lines stop nothing
+    std::fs::write(&file, format!("{}{right}", forged.repeat(200))).unwrap();
+    assert_eq!(exported(&d).0["witnesses_not_for_this_ledger"], 200);
+    assert_eq!(served(&d).0, 200);
+    // now these are not the records the witness saw
+    exchange(&d, &node("wr8c-other", 40, 3));
+    for (before, says) in [
+        (199, SAYS),
+        (200, "1 line(s) in witness-statements.jsonl"),
+        (201, "2 line(s) in witness-statements.jsonl"),
+    ] {
+        std::fs::write(&file, format!("{}{right}", forged.repeat(before))).unwrap();
+        let there = kept(&d);
+        let said = refused(&d);
+        assert!(said.contains(says), "{before}: {said}");
+        assert!(said.contains("alarm witness"), "{before}: {said}");
+        let (status, body) = served(&d);
+        assert_eq!(status, 409, "{before}: {body}");
+        assert!(body.contains(says), "{before}: {body}");
+        assert_eq!(kept(&d), there, "the evidence is not touched");
+    }
+}
+
+/// Lines about another log do not use up the signatures to be checked, wherever they stand.
+// Unix only: loads a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn wr8b_lines_about_another_log_use_up_no_signature_check() {
+    let (url, _) = witness(&key().pubkey_hex(), &tmp("wr8b-w"));
+    let d = node("wr8b", 0, 3);
+    sync(&d, &url).unwrap();
+    let file = d.join("ledger/witness-statements.jsonl");
+    let right = std::fs::read_to_string(&file).unwrap();
+    let st: serde_json::Value = serde_json::from_str(right.trim()).unwrap();
+    let forged = right.replace(st["root"].as_str().unwrap(), &"ab".repeat(32));
+    let foreign = forged.replace(st["log_id"].as_str().unwrap(), &"cd".repeat(32));
+    std::fs::write(
+        &file,
+        format!("{}{}{right}", foreign.repeat(150), forged.repeat(200)),
+    )
+    .unwrap();
+    let (v, said) = exported(&d);
+    assert_eq!(v["witnesses_not_for_this_ledger"], 350);
+    assert_eq!(said, "");
+}
+
+/// The witness has answered for the same size: its root is kept from then on, and the next sync has nothing to ask.
+#[test]
+fn wr9_a_root_that_was_missing_is_kept_by_the_next_sync() {
+    let (url, _) = witness(&key().pubkey_hex(), &tmp("wr9-w"));
+    let d = node("wr9", 0, 3);
+    sync(&d, &url).unwrap();
+    let state = d.join("ledger/witness-state.json");
+    let whole = kept(&d);
+    let mut v: serde_json::Value = serde_json::from_slice(&whole[0]).unwrap();
+    v[&url].as_object_mut().unwrap().remove("root").unwrap();
+    std::fs::write(&state, v.to_string()).unwrap();
+    sync(&d, &url).unwrap();
+    assert_eq!(kept(&d), whole, "the root is back, and no line is added");
+    exchange(&d, &node("wr9-other", 40, 3));
+    let e = sync(&d, &url).expect_err("another history");
+    assert!(e.contains(SAYS), "{e}");
 }

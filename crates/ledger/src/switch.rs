@@ -10,13 +10,42 @@ use std::path::Path;
 const BESIDE: &str = ".lock.swap";
 const WRITER: &str = "writer";
 
-/// Whether the lock is a folder.
+/// Whether the lock is a folder (a link to one is none).
 pub(crate) fn lock_is_folder(dir: &Path) -> bool {
-    fs::metadata(dir.join(LOCK)).is_ok_and(|m| m.is_dir())
+    fs::symlink_metadata(dir.join(LOCK)).is_ok_and(|m| m.is_dir())
+}
+
+/// Refuses a lock that is a link: it would be held, and made, somewhere else.
+pub(crate) fn no_link(at: &Path) -> Result<(), LedgerError> {
+    if fs::symlink_metadata(at).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(LedgerError::Verify(LINKED_LOCK.into()));
+    }
+    Ok(())
+}
+const LINKED_LOCK: &str = "the lock of this ledger (.lock, or writer in it) is a link, and no lock is taken through one: nothing was written \
+     (docs/RUNBOOK-FAILURES.md, \"A ledger with version 2 records\")";
+const IN_THE_WAY: &str = "something that is not this program's stands at .lock.swap in the ledger's folder, where the change to version 2 records \
+     needs room: a link, a file with a text in it, or a folder that holds something; look at it and move it away; nothing was written \
+     (docs/RUNBOOK-FAILURES.md, \"A ledger with version 2 records\")";
+
+/// Refuses to begin while [`BESIDE`] is something no switch leaves there: that is an empty folder or the old lock file, which is empty.
+pub(crate) fn way_is_free(dir: &Path) -> Result<(), LedgerError> {
+    let beside = dir.join(BESIDE);
+    let ours = match fs::symlink_metadata(&beside) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(m) if m.is_dir() => fs::read_dir(&beside).is_ok_and(|mut d| d.next().is_none()),
+        Ok(m) => m.is_file() && m.len() == 0,
+    };
+    if ours {
+        Ok(())
+    } else {
+        Err(LedgerError::Verify(IN_THE_WAY.into()))
+    }
 }
 
 /// Takes the lock inside the folder; the folder is made when nothing at all is there (a ledger restored without it).
 pub(crate) fn take_folder_lock(dir: &Path) -> Result<HeldLock, LedgerError> {
+    no_link(&dir.join(LOCK))?;
     match fs::create_dir(dir.join(LOCK)) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(io(e)),
         _ => {}
@@ -81,17 +110,39 @@ fn exchange(_a: &Path, _b: &Path) -> std::io::Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::lock_becomes_folder;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    fn dir(tag: &str) -> PathBuf {
-        // under the build's target directory: the ledger sources never read the environment (static check n1)
-        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/ledger-unit-tmp")
-            .join(format!("switch-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+    /// A folder of its own for one test, cleared when the test ends, also when it fails.
+    pub(crate) struct Folder(PathBuf);
+    impl Folder {
+        pub(crate) fn new(tag: &str) -> Folder {
+            // under the build's target directory: the ledger sources never read the environment or a clock (static check n1)
+            let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ledger-unit-tmp");
+            std::fs::create_dir_all(&all).unwrap();
+            // the first number that is free: a folder of an earlier run that was killed stays as it is
+            let d = (0..1_000)
+                .map(|n| all.join(format!("{tag}-{}-{n}", std::process::id())))
+                .find(|d| std::fs::create_dir(d).is_ok())
+                .unwrap();
+            Folder(d)
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    impl std::ops::Deref for Folder {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+    fn dir(tag: &str) -> Folder {
+        let d = Folder::new(&format!("switch-{tag}"));
         std::fs::write(d.join(".lock"), "").unwrap();
         d
     }
@@ -103,11 +154,10 @@ mod tests {
             lock_becomes_folder(&d, one_step, || ()).unwrap();
             assert!(d.join(".lock").is_dir(), "{one_step}");
             assert_eq!(
-                std::fs::read_dir(&d).unwrap().count(),
+                std::fs::read_dir(&*d).unwrap().count(),
                 1,
                 "nothing beside it"
             );
-            std::fs::remove_dir_all(&d).unwrap();
         }
     }
 
@@ -119,7 +169,6 @@ mod tests {
         assert!(d.join(".lock").is_file(), "theirs is left as it is");
         lock_becomes_folder(&d, false, || ()).unwrap();
         assert!(d.join(".lock").is_dir());
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
-        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(std::fs::read_dir(&*d).unwrap().count(), 1);
     }
 }

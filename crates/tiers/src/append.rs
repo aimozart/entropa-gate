@@ -256,12 +256,12 @@ impl IncrementalLedger {
 
     fn write_line(&self, file: &str, line: &str) -> Result<(), String> {
         // a file's first line makes the file's name new: its directory is synced too before the line is acknowledged
-        let d = self.ledger_dir();
+        let at = self.ledger_dir().join(file);
         let (mut f, was_empty) =
-            entropa_ledger::durable::open_append(&d.join(file)).map_err(|e| io(file, e))?;
+            entropa_ledger::durable::open_append(&at).map_err(|e| io(file, e))?;
         f.write_all(format!("{line}\n").as_bytes())
             .map_err(|e| io(file, e))?;
-        entropa_ledger::durable::finish_append(&d, &f, was_empty).map_err(|e| match e {
+        entropa_ledger::durable::finish_append(&at, &f, was_empty).map_err(|e| match e {
             entropa_ledger::durable::AppendError::Io(e) => io(file, e),
             entropa_ledger::durable::AppendError::DirSync => {
                 entropa_ledger::durable::DIR_SYNC_FAILED.to_string()

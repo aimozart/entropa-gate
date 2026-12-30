@@ -642,3 +642,93 @@ fn w15_a_ledger_that_lost_its_header_and_its_lock_is_refused_and_not_touched() {
     assert!(format!("{e:?}").contains("ledger.id"), "{e:?}");
     assert_eq!(all(&d), before);
 }
+
+#[test]
+fn w16_what_stands_in_the_way_of_the_lock_folder_is_named_before_anything_is_written() {
+    let k = key();
+    type Put<'a> = &'a dyn Fn(&Path);
+    let in_the_way: [(&str, Put); 2] = [
+        ("a folder that holds something", &|p| {
+            std::fs::create_dir(p).unwrap();
+            std::fs::write(p.join("writer"), "").unwrap();
+        }),
+        ("a file that holds something", &|p| {
+            std::fs::write(p, "text").unwrap()
+        }),
+    ];
+    for (what, put) in in_the_way {
+        let d = dir("w16").join("l");
+        v2::put(&d, &k, &[v2::old_decision(&k, 1)]);
+        put(&d.join(".lock.swap"));
+        let mut l = to_switch(&d);
+        let before = all(&d);
+        for _ in 0..2 {
+            let e = l.append(&k, v2::TS, acme()).unwrap_err().to_string();
+            assert!(e.contains(".lock.swap"), "{what}: {e}");
+            assert_eq!(all(&d), before, "{what}");
+        }
+        drop(l);
+        // version 1 records go on, and the change is made once the way is free
+        let old = decision_fields(REQUEST, &k.pubkey_hex()).unwrap();
+        append_v2(d.parent().unwrap(), "l", &k, &old).unwrap();
+        std::fs::rename(d.join(".lock.swap"), d.parent().unwrap().join("aside")).unwrap();
+        assert_eq!(to_switch(&d).append(&k, v2::TS, acme()).unwrap().index, 2);
+        assert_eq!(verified(&d), "OK records=3 checkpoints=3", "{what}");
+    }
+}
+
+// Unix only: makes links
+#[cfg(unix)]
+#[test]
+fn w17_no_lock_is_taken_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let k = key();
+    for link in [".lock", ".lock/writer", ".lock.swap"] {
+        for switched in [false, true] {
+            if link == ".lock/writer" && !switched {
+                continue;
+            }
+            let top = dir("w17");
+            let (d, away) = (top.join("l"), top.join("away"));
+            v2::put(&d, &k, &[v2::old_decision(&k, 1)]);
+            if switched {
+                to_switch(&d).append(&k, v2::TS, acme()).unwrap();
+            }
+            std::fs::create_dir(&away).unwrap();
+            std::fs::write(away.join("writer"), "").unwrap();
+            let _ = std::fs::rename(d.join(link), top.join("aside"));
+            // to a folder, or for the file in the lock folder to a file
+            let to = if link == ".lock/writer" {
+                away.join("writer")
+            } else {
+                away.clone()
+            };
+            symlink(&to, d.join(link)).unwrap();
+            let before = (all(&d), all(&away));
+            let r = LedgerV2::open_to_switch(&d, decisions, &k.pubkey_hex())
+                .map_err(|e| format!("{e:?}"))
+                .and_then(|mut l| {
+                    let body = if switched { a_decision(|_| ()) } else { acme() };
+                    l.append(&k, v2::TS, body).map_err(|e| e.to_string())
+                });
+            let e = r.expect_err(link);
+            assert!(e.contains("a link"), "{link}, {switched}: {e}");
+            assert_eq!((all(&d), all(&away)), before, "{link}, {switched}");
+        }
+    }
+}
+
+#[test]
+fn w18_a_lock_folder_over_version_1_records_without_a_header_is_said_as_it_is() {
+    let (k, d) = (key(), dir("w18").join("l"));
+    v2::put(&d, &k, &[v2::old_decision(&k, 1)]);
+    std::fs::remove_file(d.join(".lock")).unwrap();
+    std::fs::create_dir(d.join(".lock")).unwrap();
+    let e = LedgerV2::open_to_switch(&d, decisions, &k.pubkey_hex()).unwrap_err();
+    let e = format!("{e:?}");
+    assert!(e.contains("its header (ledger.id) is gone"), "{e}");
+    assert!(!e.contains("holds version 2 records"), "{e}");
+    // with the header back the change is finished
+    std::fs::write(d.join("ledger.id"), RECORDS_2_HEADER).unwrap();
+    assert_eq!(to_switch(&d).append(&k, v2::TS, acme()).unwrap().index, 1);
+}

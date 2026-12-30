@@ -59,7 +59,11 @@ struct Judged {
     checkpoints: Vec<AnyCheckpoint>,
     /// The first record that is not a decision signed by this node, and why, where the verdict rests on it.
     not_ours: Option<String>,
+    /// Whether all that is wrong is that the last record, a decision of this node, has no checkpoint yet.
+    waits: bool,
 }
+
+const NO_CHECKPOINT_YET: &str = "the last record has no checkpoint yet, and everything before it is sound: a writer is still at it, or one was stopped there; run this again, and if it stays see docs/RUNBOOK-FAILURES.md";
 
 /// Read the ledger of `dir` raw, judge it against `anchors`, and (only when the checkpoints and records agree) check each record's own signature and kind.
 fn judge(
@@ -85,6 +89,7 @@ fn judge(
                 records: 0,
                 checkpoints: Vec::new(),
                 not_ours: None,
+                waits: false,
             });
         }
         Err(_) => return Err("the ledger files cannot be read".to_string()),
@@ -96,6 +101,19 @@ fn judge(
         pubkey,
         require_anchor,
     );
+    let waits = not_ours.is_none()
+        && verdict == Verdict::CheckpointMismatch
+        && raw.last_record_waits()
+        && ((raw.checkpoints.is_empty() && anchors.is_empty())
+            || raw.leaves.split_last().is_some_and(|(_, before)| {
+                is_ok(&assess(
+                    before,
+                    &raw.checkpoints,
+                    anchors,
+                    pubkey,
+                    require_anchor,
+                ))
+            }));
     // the reason is given only where it is what the verdict rests on
     if !is_ok(&verdict) {
         not_ours = None;
@@ -107,6 +125,7 @@ fn judge(
         records: raw.leaves.len(),
         checkpoints: raw.checkpoints,
         not_ours,
+        waits,
     })
 }
 
@@ -214,6 +233,9 @@ fn run_check(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     if let Some(why) = &j.not_ours {
         let _ = writeln!(err, "{why}");
     }
+    if j.waits {
+        let _ = writeln!(err, "{NO_CHECKPOINT_YET}");
+    }
     if anchors.is_empty() && j.verdict == Verdict::OkUnanchored {
         let _ = writeln!(err, "warning: no anchor was given; nothing outside this machine was compared, so a ledger rewritten and signed again by the key holder would look the same (ok_unanchored)");
     }
@@ -292,6 +314,9 @@ fn run_export(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 
         );
         if let Some(why) = &j.not_ours {
             let _ = writeln!(err, "{why}");
+        }
+        if j.waits {
+            let _ = writeln!(err, "{NO_CHECKPOINT_YET}");
         }
         return 1;
     }

@@ -1,5 +1,5 @@
-//! Version 2 records for tests, put together as plain JSON, not through the types under test. The
-//! repository has no writer of version 2 yet. Synthetic data, test keys.
+//! Version 2 records for tests, put together as plain JSON, not through the types or the writer under test.
+//! Synthetic data, test keys.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_core::anchor::{sign_v2, AnyCheckpoint};
 use entropa_core::transparency_log::{encode_record, TransparencyLog};

@@ -257,3 +257,27 @@ fn an6_the_approvals_ledger_takes_no_event_under_a_checkpoint_of_another_key() {
         records
     );
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn an7_an_approvals_folder_with_a_record_that_is_no_approval_takes_no_event() {
+    const REQUEST: &str = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"r","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
+    let p = people("7");
+    let n = node(&p);
+    let (ask, yes, _) = pair(&p, &id_of(&n.dir));
+    entropa_gate::node::record(&n.dir, REQUEST).unwrap();
+    // a restore put the decisions there: right signatures of the same key
+    let at = n.dir.join("approvals");
+    std::fs::create_dir(&at).unwrap();
+    for f in ["records.log", "checkpoints.log"] {
+        std::fs::copy(n.dir.join("ledger").join(f), at.join(f)).unwrap();
+    }
+    let files = || ["records.log", "checkpoints.log"].map(|f| std::fs::read(at.join(f)).unwrap());
+    let before = files();
+    for event in [&ask, &yes] {
+        let e = format!("{:?}", record_approval(&n.dir, event, NOW).unwrap_err());
+        assert!(e.contains("record 0 is not an approval event"), "{e}");
+        assert_eq!(files(), before);
+    }
+}
