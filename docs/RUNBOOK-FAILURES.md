@@ -96,8 +96,8 @@ A node may sign several ledgers with one key, so a ledger in the wrong folder ha
 looks whether the last record is one that ledger may hold. If not, the append is refused and the ledger stays as it is; a verify
 of that ledger fails too. The message names the kind of the last record. Usually a restore put a ledger into the folder of another one: stop
 the writers, copy the directory, and put each ledger back into its own folder. If nobody restored anything, do as in **As below**.
-Only the last record is looked at here. The approvals ledger has a check of its own: before an approval event is added, every record there must
-be one (`record N is not an approval event, so nothing was recorded`).
+Only the last record is looked at here. The approvals ledger has a check of its own: every record there must be an approval event, or the ledger
+is not used at all (`record N is not an approval event`): nothing is recorded, and no approval in it counts, until this is put right.
 
 ### A ledger with version 2 records
 `this ledger holds version 2 records, or was being changed to them`: this program, `entropa-platinum` for one, reads such a ledger but writes version 1
@@ -126,8 +126,9 @@ has its log id there: take the file from the newest backup. A ledger with neithe
 
 `its header (ledger.id) ... is gone or says something else`: somebody took the header away, or a copy left it out. Look for the reason first. The header of every
 such ledger is the same one text, `{"format":4,"records":2}`, without a line end; put that file back and record again. Reading needs no header.
+Put it back before anything records: in a copy without both `ledger.id` and `.lock`, every program that writes version 1 records only, a newer one too, adds one, and verify fails from then on.
 
-`something that is not this program's stands at .lock.swap`: the change puts a new lock folder there for a moment. An empty folder or an empty file of
+`something that is not this program's stands at .lock.swap`: the change to version 2 puts a new lock folder there for a moment, and nothing else does. An empty folder or an empty file of
 that name is left by a stopped change, and the program clears it. Anything else somebody put there: look at it, move it out of the ledger's
 folder, and give the command again.
 

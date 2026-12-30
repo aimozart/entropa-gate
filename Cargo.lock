@@ -1276,6 +1276,7 @@ dependencies = [
 name = "entropa-gate"
 version = "0.2.0"
 dependencies = [
+ "blake3",
  "entropa-approvals",
  "entropa-core",
  "entropa-gate",

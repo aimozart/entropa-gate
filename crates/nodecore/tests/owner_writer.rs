@@ -732,3 +732,47 @@ fn w18_a_lock_folder_over_version_1_records_without_a_header_is_said_as_it_is() 
     std::fs::write(d.join("ledger.id"), RECORDS_2_HEADER).unwrap();
     assert_eq!(to_switch(&d).append(&k, v2::TS, acme()).unwrap().index, 1);
 }
+
+/// The way of a change that is made already is not what the thing at `.lock.swap` stands in.
+#[test]
+fn w19_beside_the_lock_of_a_changed_ledger_nothing_is_said_of_a_change() {
+    let (k, d) = (key(), dir("w19").join("l"));
+    v2::put(&d, &k, &[v2::old_decision(&k, 1)]);
+    std::fs::write(d.join(".lock.swap"), "text").unwrap();
+    let mut l = to_switch(&d);
+    let e = l.append(&k, v2::TS, acme()).unwrap_err().to_string();
+    assert!(e.contains("needs room") && !e.contains("already"), "{e}");
+    std::fs::remove_file(d.join(".lock.swap")).unwrap();
+    l.append(&k, v2::TS, acme()).unwrap();
+    std::fs::write(d.join(".lock.swap"), "text").unwrap();
+    let before = all(&d);
+    let e = l
+        .append(&k, v2::TS, a_decision(|_| ()))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(".lock.swap"), "{e}");
+    assert!(e.contains("takes version 2 records already"), "{e}");
+    assert!(!e.contains("needs room"), "{e}");
+    assert_eq!(all(&d), before);
+}
+
+/// What the page of the limits says of a lock that is a link is so for a ledger of version 1 records and its writers too.
+// Unix only: makes links
+#[cfg(unix)]
+#[test]
+fn w20_no_writer_of_version_1_records_takes_a_lock_through_a_link() {
+    let k = key();
+    let top = dir("w20");
+    let d = top.join("l");
+    v2::put(&d, &k, &[v2::old_decision(&k, 1)]);
+    let away = top.join("away");
+    std::fs::rename(d.join(".lock"), &away).unwrap();
+    std::os::unix::fs::symlink(&away, d.join(".lock")).unwrap();
+    let before = all(&d);
+    let old = decision_fields(REQUEST, &k.pubkey_hex()).unwrap();
+    for r in [append(&top, "l", &k, &old), append_v2(&top, "l", &k, &old)] {
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("a link"), "{e}");
+    }
+    assert_eq!(all(&d), before);
+}

@@ -1,0 +1,1 @@
+{"handle":"loan-bot","handle_text":"Says \"yes\" or \"no\" \\ <b>&","key_id":"0123456789abcdef","kind":"owner.names","ledger":"decisions","sig":"abababababababababababababababab","synthetic":false,"tenant":"acme-bank","tenant_text":"A made-up bank, ISO 27001 since 2024","ts":1800000000,"type":"entropa.event","v":2}

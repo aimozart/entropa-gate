@@ -42,6 +42,7 @@ name = "plant_checkpoints"
 required-features = ["plant"]
 
 [dev-dependencies]
+blake3 = { workspace = true }
 entropa-ledger = { path = "../ledger", features = ["sync-seam"] }
 entropa-gate = { path = ".", features = ["issue"] }
 entropa-platinum = { path = "../platinum" }

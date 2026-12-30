@@ -20,6 +20,14 @@ Three steps. They need no network and no account. The commands below were run on
 - It works on read-only media and needs no write access to the folder. [evidence: docs/evidence/ro-verify/]
 - It does not tell you that the key belongs to who you think, that the program is honest unless you checked its signature, or that the traffic was real: the demo traffic is generated. [evidence: stage record, not published]
 
+## A ledger you keep yourself, with names of your own
+
+`entropa-gate verify --dir NODE_DIR` checks the decision ledger of a node, `entropa-gate work verify --dir NODE_DIR` its work ledger. Both read records of version 1 and of version 2; the program of the steps above reads version 1 only. For a ledger with version 2 records they print one more line: the names in force, the key they were signed with, and "not checked". [evidence: crates/gate/tests/owner_names.rs]
+
+- **Names, own words and descriptions are the key holder's words.** The signature shows that the holder of the key wrote them, not that they are true. An own word always begins with `x-`. [evidence: crates/ledger/tests/event_v2.rs]
+- Version 1 records say nothing about their owner: their tenant, handle and `synthetic: true` are fixed text of the program. [evidence: docs/public/KNOWN-LIMITS.md]
+- **A second opinion.** `python3 tools/ledger_reader/read_ledger.py LEDGER_FOLDER decisions|work PUBLIC_KEY` reads the same ledgers with none of our Rust code: it is written from [the page with the exact bytes](../LEDGER-FORMAT.md) and the published specifications, and needs only Python 3. It says what it read, what it checked and what it did not. We wrote both, so a mistake in the page itself would be in both. On our machine it read 765 records and their 765 checkpoints in 12 seconds. [evidence: crates/gate/tests/independent_reader.rs]
+
 ## Checking an exported bundle
 
 An exported bundle is one JSON file (at most 5 MiB). It is checked offline, without a key file:
