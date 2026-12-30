@@ -2,6 +2,8 @@
 # Mutation testing. Usage: scripts/mutants.sh [crate ...]  (default: entropa-core entropa-kms)
 set -euo pipefail
 source "$(dirname "$0")/lib-docker.sh"
+source "$(dirname "$0")/lib-mutants-endless.sh"
+endless="$(cd "$(dirname "$0")" && pwd)/mutants-endless.txt"
 pkgs=("$@"); [ ${#pkgs[@]} -gt 0 ] || pkgs=(entropa-core entropa-kms)
 # CARGO_TARGET_DIR must be unset: parallel jobs sharing one target dir clobber each other's mutated builds (flaky MISSED results seen on 2026-10-20).
 # Jobs: ENTROPA_MUTANTS_JOBS, else JOBS, else 4 (peak RAM was about 10 GiB with 2 jobs; check it stays under the container cap, raise
@@ -22,7 +24,18 @@ for p in "${pkgs[@]}"; do
   # entropa-kms: its two clients are behind features; without them they are not compiled, and every change in them counts as missed
   args=(--package "$p"); [ "$p" != entropa-kms ] || args+=(--all-features)
   echo "== mutants: $p" >&2
-  IN_DEV_PASS_ENV="ENTROPA_FAST_TESTS" in_dev env -u CARGO_TARGET_DIR cargo mutants "${args[@]}" --jobs "$jobs" --timeout "$timeout_s" --output "/work/target/mutants/$p" || {
-    code=$?; echo "mutants: $p ended with $code (2: changes no test caught, 3: a run took too long)" >&2; result=1; }
+  code=0
+  IN_DEV_PASS_ENV="ENTROPA_FAST_TESTS" in_dev env -u CARGO_TARGET_DIR cargo mutants "${args[@]}" --jobs "$jobs" --timeout "$timeout_s" --output "/work/target/mutants/$p" || code=$?
+  [ -z "${ENTROPA_DEV_DRY_RUN:-}" ] || continue # nothing was run, so there is no report
+  # a change that ran too long is noticed only where scripts/mutants-endless.txt names it, and each one named there must have run too long
+  report="${ENTROPA_TARGET_CACHE:-$ROOT/target}/mutants/$p/mutants.out"
+  if [ "$code" != 0 ] && [ "$code" != 3 ]; then
+    echo "mutants: $p ended with $code (2: changes no test caught, 3: a run took too long)" >&2; result=1
+  elif [ ! -f "$report/timeout.txt" ] || [ ! -f "$report/missed.txt" ]; then
+    echo "mutants: $p ended with $code and left no report" >&2; result=1
+  else
+    [ ! -s "$report/missed.txt" ] || { echo "mutants: $p missed changes" >&2; result=1; }
+    endless_only "$endless" "crates/${p#entropa-}/" < "$report/timeout.txt" >&2 || result=1
+  fi
 done
 exit "$result"

@@ -5,12 +5,14 @@
 # Usage: scripts/mutants-verdict.sh list            every change, one on a line, in target/mutants/verdict-list.txt, and their number
 #        scripts/mutants-verdict.sh shard K N       the changes of part K of N (K from 0), report in target/mutants/verdict-K
 #        scripts/mutants-verdict.sh total DIR N     DIR holds verdict-list.txt and the N reports: every listed change must be in
-#                                                   exactly one of them; prints the totals and fails for any change missed or timed out, for a
+#                                                   exactly one of them; prints the totals and fails for any change missed, for one that ran
+#                                                   too long and is not named in scripts/mutants-endless.txt (or the other way round), for a
 #                                                   part that caught nothing, and where the changes that do not build are not
 #                                                   exactly those named in scripts/mutants-verdict-unviable.txt
 # Used by .github/workflows/mutants-verdict.yml. Timeout for one change: ENTROPA_MUTANTS_TIMEOUT, else 1200 s.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/lib-mutants-endless.sh"
 # only for the runs that need the container: loading it builds one
 container() {
   source "$here/lib-docker.sh"
@@ -71,8 +73,10 @@ case "${1:-}" in
     for kind in caught unviable missed timeout; do
       all="$(cat "$dir"/verdict-*/mutants.out/$kind.txt 2>/dev/null | sort || true)"
       echo "$kind: $(grep -c . <<< "$all" || true)"
-      case $kind in missed|timeout) [ -z "$all" ] || { echo "$all"; bad=1; };; esac
+      case $kind in missed) [ -z "$all" ] || { echo "$all"; bad=1; };; timeout) [ -z "$all" ] || echo "$all";; esac
     done
+    # a change that ran too long is noticed only where it is named as an endless loop
+    cat "$dir"/verdict-*/mutants.out/timeout.txt 2>/dev/null | endless_only "$here/mutants-endless.txt" crates/ || bad=1
     # a change that does not build was not tested: exactly those that a person looked at are let through
     pins="$here/mutants-verdict-unviable.txt"; [ -f "$pins" ] || { echo "no pin file $pins" >&2; exit 1; }
     grep -vE '^(#|$)' "$pins" | sort > "$seen.pins" || true

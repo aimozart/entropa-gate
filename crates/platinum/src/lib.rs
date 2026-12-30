@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 pub mod lease;
 pub mod lease_gcs;
 mod owner;
-pub use owner::run as owner_command;
+pub use owner::{no_lease, run as owner_command};
 pub mod serve;
 mod witnesses;
 #[cfg(fuzzing)]

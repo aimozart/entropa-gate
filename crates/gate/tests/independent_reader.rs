@@ -1030,3 +1030,138 @@ fn ir5_the_words_on_the_page_are_those_of_both_readers() {
     let (sound, _) = agree("ir5-names", &cases);
     assert_eq!(sound, 0, "a refused name is taken by both");
 }
+
+/// The answers of the Python reader to these lines on its standard input, and how it ended.
+fn many(input: &[u8]) -> (Vec<String>, bool) {
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ledger_reader/read_ledger.py");
+    let mut python = Command::new(python().unwrap())
+        .args(["-B", script.to_str().unwrap(), "--many"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = python.stdin.take().unwrap().write_all(input);
+    let out = python.wait_with_output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    (
+        said.lines().map(str::to_string).collect(),
+        out.status.success(),
+    )
+}
+
+/// Ledgers, made by `ledger`, with a file in them that may not be read or a link to nowhere.
+#[cfg(unix)]
+fn not_readable(ledger: &dyn Fn(&str) -> PathBuf) -> Vec<(&'static str, PathBuf)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut out = Vec::new();
+    for (what, file) in [
+        ("records that may not be read", "records.log"),
+        ("checkpoints that may not be read", "checkpoints.log"),
+    ] {
+        let d = ledger(file);
+        let p = d.join(file);
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // whoever may read everything can read it all the same
+        if std::fs::read(&p).is_err() {
+            out.push((what, d));
+        }
+    }
+    let d = ledger("link");
+    std::fs::remove_file(d.join("checkpoints.log")).unwrap();
+    std::os::unix::fs::symlink("nowhere", d.join("checkpoints.log")).unwrap();
+    out.push(("a link to nowhere", d));
+    out
+}
+
+#[test]
+fn ir6_what_cannot_be_read_is_refused_with_a_reason_and_the_next_line_is_answered() {
+    if !python_or_skip("ir6") {
+        return;
+    }
+    let k = key();
+    let top = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "two-readers-ir6-{}",
+        &Probe::spawn().pubkey_hex()[..16]
+    ));
+    let ledger = |name: &str| {
+        let d = top.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("records.log"), "").unwrap();
+        std::fs::write(d.join("checkpoints.log"), "").unwrap();
+        d
+    };
+    let good = ledger("good");
+    let pubkey = k.pubkey_hex();
+    let not_text = top.join("not-text.key");
+    std::fs::write(&not_text, [0xff, 0xfe, 0x00]).unwrap();
+    let folder_there = ledger("folder-there");
+    std::fs::remove_file(folder_there.join("checkpoints.log")).unwrap();
+    std::fs::create_dir(folder_there.join("checkpoints.log")).unwrap();
+    let line = |folder: &Path, kind: &str, key: &str| {
+        format!("{}\t{kind}\t{key}\n", folder.display()).into_bytes()
+    };
+    let long = "a".repeat(990);
+    let mut bad: Vec<(&str, Vec<u8>)> = vec![
+        ("an empty line", b"\n".to_vec()),
+        ("one part", b"one\n".to_vec()),
+        ("two parts", b"one\tdecisions\n".to_vec()),
+        ("four parts", b"one\tdecisions\tkey\tmore\n".to_vec()),
+        ("another kind", line(&good, "council", &pubkey)),
+        ("no kind", line(&good, "", &pubkey)),
+        (
+            "a key file that is not text",
+            line(&good, "decisions", not_text.to_str().unwrap()),
+        ),
+        (
+            "a key that is a folder",
+            line(&good, "decisions", good.to_str().unwrap()),
+        ),
+        ("no key", line(&good, "decisions", "")),
+        (
+            "a key name too long for a file",
+            line(&good, "decisions", &long),
+        ),
+        ("a zero byte in the key", line(&good, "decisions", "a\0b")),
+        (
+            "a zero byte in the folder",
+            b"a\0b\tdecisions\tkey\n".to_vec(),
+        ),
+        (
+            "bytes that are not text",
+            b"\xff\xfe\tdecisions\tkey\n".to_vec(),
+        ),
+        (
+            "a folder that is not there",
+            line(&top.join("gone"), "decisions", &pubkey),
+        ),
+        (
+            "a folder in place of a file",
+            line(&folder_there, "decisions", &pubkey),
+        ),
+    ];
+    #[cfg(unix)]
+    for (what, d) in not_readable(&ledger) {
+        bad.push((what, line(&d, "decisions", &pubkey)));
+    }
+    // each between two sound ones
+    let mut input = line(&good, "decisions", &pubkey);
+    for (_, text) in &bad {
+        input.extend_from_slice(text);
+        input.extend_from_slice(&line(&good, "decisions", &pubkey));
+    }
+    let (said, ended_well) = many(&input);
+    assert_eq!(
+        said.first().map(String::as_str),
+        Some("OK records=0 checkpoints=0")
+    );
+    for (i, (what, _)) in bad.iter().enumerate() {
+        let answer = said.get(1 + 2 * i).map_or("no answer", String::as_str);
+        let reason = answer.strip_prefix("REFUSED ").unwrap_or("");
+        assert!(reason.len() > 5, "{what}: {answer}");
+        assert_eq!(said.get(2 + 2 * i), said.first(), "after {what}");
+    }
+    assert!(ended_well && said.len() == 1 + 2 * bad.len(), "{said:?}");
+    std::fs::remove_dir_all(&top).unwrap();
+}

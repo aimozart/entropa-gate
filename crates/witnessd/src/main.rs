@@ -4,6 +4,7 @@
 //! unless `WITNESS_KEY_MOUNT=secret-volume` says it comes from a platform secret volume, whose mode is then not checked (logged
 //! at start); any other value of that variable is refused. With the `aws` feature: `ENTROPA_KMS_KEY_ID` (sign with an AWS KMS ML-DSA-65
 //! key instead of a key file) and `WITNESS_S3_BUCKET` (+ optional `WITNESS_S3_PREFIX`, `AWS_REGION`) for S3-backed state.
+//! A setting that is set and is no valid text stops the start.
 //! `WITNESS_REQUIRE_TIME=1` refuses to start with a state store that keeps no checkpoint times.
 use entropa_core::Probe;
 use entropa_witnessd::{app_with_ledgers, FileStateStore, WitnessConfig};
@@ -71,7 +72,42 @@ fn signer() -> Box<dyn entropa_core::CheckpointSigner + Send + Sync> {
     )
 }
 
+/// Every setting of this program, also those only the `aws` feature uses.
+const SETTINGS: [&str; 20] = [
+    "WITNESS_KEY_FILE",
+    "WITNESS_KEY_MOUNT",
+    "WITNESS_LOGS",
+    "WITNESS_LOGS_FILE",
+    "WITNESS_STATE_DIR",
+    "WITNESS_S3_BUCKET",
+    "WITNESS_S3_PREFIX",
+    "WITNESS_S3_ENDPOINT",
+    "WITNESS_REQUIRE_TIME",
+    "WITNESS_MAX_FUTURE_SECS",
+    "WITNESS_HEADER_TIMEOUT_SECS",
+    "WITNESS_BODY_TIMEOUT_SECS",
+    "WITNESS_MAX_CONNECTIONS",
+    "ENTROPA_KMS_KEY_ID",
+    "AWS_REGION",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "PORT",
+    "BIND",
+];
+
+/// Ends the program where a setting is set and is no text: read as "not set", it would mean another log list, store, address or limit.
+fn settings_are_text() {
+    for name in SETTINGS {
+        let raw = std::env::var_os(name);
+        if let Err(e) = entropa_core::env_text::env_text(name, raw.as_deref()) {
+            die(&e);
+        }
+    }
+}
+
 fn main() {
+    settings_are_text();
     let signer = signer();
     // The list can be large (a post-quantum public key is about 3.9 KB), more than Lambda's 4 KB environment limit:
     // WITNESS_LOGS_FILE names a JSON file with the same content.
