@@ -1,5 +1,5 @@
 //! Work events: the project's own commits, test runs, merges and releases, as closed codes, ids, hashes and counts.
-use crate::event::{work_canonical, work_shape, EventFields, WorkMeta};
+use crate::event::{work_shape, work_subject, EventFields, WorkMeta};
 use crate::vocab::{Decision, Handle, Kind, LabelCode, ReasonCode, Tenant};
 use crate::LedgerError;
 
@@ -21,16 +21,13 @@ pub fn work_fields(
             "key_id: must be 16 lowercase hex".into(),
         ));
     }
-    let mut h = blake3::Hasher::new();
-    h.update(b"entropa-work-subject-v1\0");
-    h.update(work_canonical(&meta).as_bytes());
     Ok(EventFields {
         kind: Kind::WorkEvent,
         tenant: Tenant::Entropa,
         key_id: key_id.to_string(),
         handle,
         ts,
-        subject_hash: h.finalize().to_hex().to_string(),
+        subject_hash: work_subject(&meta),
         label: LabelCode::CodeChange,
         decision: Decision::Info,
         reason: ReasonCode::None,

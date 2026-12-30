@@ -361,8 +361,25 @@ fn cut_tail(bytes: &[u8]) -> Option<(usize, &[u8])> {
     Some((keep, &bytes[keep..]))
 }
 
+/// How many records a checkpoint covers.
+fn covered_by(cp: &AnyCheckpoint) -> usize {
+    match cp {
+        AnyCheckpoint::V1(c) => c.size,
+        AnyCheckpoint::V2(c) => c.size,
+        AnyCheckpoint::V3(c) => c.size,
+    }
+}
+
+/// What a writer of version 1 records says of a ledger that holds version 2 records, or is about to.
+pub const HOLDS_VERSION_2: &str = "this ledger holds version 2 records, or was being changed to them, and this program writes version 1 records only, so nothing \
+     was written (docs/RUNBOOK-FAILURES.md, \"A ledger with version 2 records\")";
+
 /// Take the writer lock on `dir/.lock`: refused at once if another handle holds it.
 fn take_writer_lock(dir: &Path) -> Result<HeldLock, LedgerError> {
+    // a ledger with version 2 records has a folder there, so that no older program can take the lock
+    if fs::metadata(dir.join(".lock")).is_ok_and(|m| m.is_dir()) {
+        return Err(LedgerError::Verify(HOLDS_VERSION_2.into()));
+    }
     // read and write access: Windows can lock only a handle opened for reading or writing; the file holds no data
     let at = dir.join(".lock");
     let f = open_lock(&at, || {
@@ -545,10 +562,8 @@ impl MemoryStore {
                 Some(h) if h.len() as u64 > crate::header::MAX_HEADER_BYTES => {
                     return Err(LoadError::Fixed(corrupt("the ledger header is not valid")));
                 }
-                Some(h) => Some(
-                    crate::header::parse_header(&text(h).map_err(LoadError::Fixed)?)
-                        .map_err(LoadError::Fixed)?,
-                ),
+                Some(h) => crate::header::parse_any_header(&text(h).map_err(LoadError::Fixed)?)
+                    .map_err(LoadError::Fixed)?,
             };
             crate::header::check_header(id.as_ref(), &core.checkpoints).map_err(LoadError::Fixed)
         };
@@ -616,6 +631,15 @@ impl FileStore {
     /// signed with it (see [`FileStore::last_checkpoint_is_of`]), before anything is moved.
     pub fn open_to_append_as(dir: &Path, pubkey_hex: &str) -> Result<FileStore, LedgerError> {
         FileStore::open_writer(dir, true, Some(pubkey_hex))
+    }
+
+    /// Whether the ledger holds version 2 records, or its header says that it is about to. Only the last record under a checkpoint is
+    /// looked at: no version 1 record may stand after a version 2 one.
+    pub fn holds_version_2(&self) -> Result<bool, LedgerError> {
+        let covered = self.core.checkpoints.last().map_or(0, covered_by);
+        let last = covered.checked_sub(1).and_then(|i| self.record(i));
+        Ok(last.is_some_and(|r| crate::is_version_2(&r))
+            || crate::header::says_records_2(&self.dir)?)
     }
 
     /// Fails with `LedgerError::Verify` when there is a last checkpoint and it is not signed with the key `pubkey_hex`. A writer asks

@@ -2,6 +2,7 @@
 //! templates, so no free text is stored and a description can never drift from the record it describes.
 
 use crate::event::EventFields;
+use crate::event_v2::{BodyV2, EventV2};
 use crate::vocab::{ControlCode, Decision, Kind, LabelCode, ReasonCode};
 
 impl ControlCode {
@@ -216,4 +217,38 @@ pub fn plain_english(f: &EventFields) -> String {
         _ => "An event was recorded.".to_string(),
     };
     format!("{body}{}", supports(f))
+}
+
+/// The sentence for a version 2 event. Names and own words stand in it as they are written, a description never does: a page shows
+/// that apart, as the key holder's own words.
+pub fn plain_v2(e: &EventV2) -> String {
+    match &e.body {
+        BodyV2::Decision(d) => format!(
+            "An AI decision about {}: {}. The reason the caller gave is {}.",
+            d.label,
+            d.decision.as_str(),
+            d.reason
+        ),
+        BodyV2::Work(w) => format!("A work event, {}, written by {}.", w.work.event.as_str(), w.actor),
+        BodyV2::Names(n) => format!(
+            "From here on the key holder gives the tenant as {}, the handle as {}, and the records as {}.",
+            n.tenant.as_deref().unwrap_or("not set"),
+            n.handle.as_deref().unwrap_or("not set"),
+            marked(n.synthetic)
+        ),
+        BodyV2::Word(w) => format!(
+            "From here on {} is one of the key holder's own words for {}.",
+            w.word,
+            w.list.as_str()
+        ),
+    }
+}
+
+/// How a page says what the owner said of the data. Never "real": it is the key holder's word.
+pub fn marked(synthetic: bool) -> &'static str {
+    if synthetic {
+        "marked synthetic"
+    } else {
+        "not marked synthetic (the key holder's word)"
+    }
 }

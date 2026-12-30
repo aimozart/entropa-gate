@@ -7,10 +7,11 @@ use entropa_core::merkle::{leaf_hash, root as merkle_root, Hash};
 use entropa_core::transparency_log::{decode_record, encode_record, sign_checkpoint};
 use entropa_core::{CheckpointSigner, SignError};
 use entropa_ledger::{
-    council_fields, decode_event, encode_event, evidence_fields, platinum_fields, sign_event,
-    too_many_uncovered, verify_event, AgentMeta, ControlCode, CouncilStep, Decision, EventFields,
-    EvidenceRecord, FileStore, Handle, Kind, LabelCode, LedgerError, LedgerStore, PlatinumDecision,
-    Provider, ReasonCode, WarmWriter,
+    council_fields, decode_any, encode_event, evidence_fields, is_version_2, platinum_fields,
+    sign_event, too_many_uncovered, verify_any, AgentMeta, ControlCode, CouncilStep, Decision,
+    EventFields, EvidenceRecord, FileStore, Handle, Kind, LabelCode, LedgerError, LedgerKind,
+    LedgerStore, OwnerRules, PlatinumDecision, Provider, ReasonCode, WarmWriter, HOLDS_VERSION_2,
+    OTHER_KEY_ID,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -28,6 +29,8 @@ struct Warm {
     pubkey: String,
     /// Whether the full open before it, and every append since, was given the kinds this ledger holds.
     kind_seen: bool,
+    /// Whether the ledger holds version 2 records, or its header says so.
+    version_2: bool,
     since_full: u32,
 }
 
@@ -347,6 +350,7 @@ fn writer_for(
     cached: Option<Warm>,
     pubkey_hex: &str,
     accept: Option<fn(Kind) -> bool>,
+    record: &[u8],
 ) -> Result<(Warm, Vec<String>, Vec<String>), NodeError> {
     if let Some(mut c) = cached {
         // the last checkpoint is not looked at again: its line is compared with what this writer left, and that one is of its key
@@ -357,6 +361,10 @@ fn writer_for(
                 .resume()
                 .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
         {
+            if let Err(e) = refuse_version_1_after_2(c.version_2, record) {
+                c.w.release();
+                return Err(e);
+            }
             c.since_full += 1;
             // what this append writes was not asked for its kind, so the next one that asks opens in full
             c.kind_seen &= accept.is_some();
@@ -371,6 +379,8 @@ fn writer_for(
     if let Some(accept) = accept {
         last_record_is_of(&store, accept)?;
     }
+    let version_2 = holds_version_2(&store)?;
+    refuse_version_1_after_2(version_2, record)?;
     let set_aside = set_aside_uncovered(&mut store)?;
     let repairs = store.repairs().to_vec();
     let w = store
@@ -383,11 +393,27 @@ fn writer_for(
             w,
             pubkey,
             kind_seen: accept.is_some(),
+            version_2,
             since_full,
         },
         repairs,
         set_aside,
     ))
+}
+
+fn holds_version_2(store: &FileStore) -> Result<bool, NodeError> {
+    store
+        .holds_version_2()
+        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))
+}
+
+/// A ledger goes from version 1 to version 2 and never back: a version 1 record after a version 2 record would make every later
+/// verification fail. The one place for every append.
+fn refuse_version_1_after_2(version_2: bool, record: &[u8]) -> Result<(), NodeError> {
+    if version_2 && !is_version_2(record) {
+        return Err(NodeError::Verify(HOLDS_VERSION_2.into()));
+    }
+    Ok(())
 }
 
 /// Refuses a ledger whose last record under a checkpoint is not an event of a kind `accept` takes: the folder may hold the files of
@@ -400,12 +426,11 @@ pub fn last_record_is_of(store: &FileStore, accept: fn(Kind) -> bool) -> Result<
     let kind = store
         .record(last)
         .and_then(|r| decode_record(&r).ok())
-        .and_then(|(payload, _)| decode_event(&payload).ok())
-        .map(|ev| ev.fields.kind);
-    if kind.is_some_and(accept) {
+        .and_then(|(payload, _)| decode_any(&payload).ok());
+    if kind.as_ref().is_some_and(|ev| ev.fits(accept)) {
         return Ok(());
     }
-    let what = kind.map_or("no event that can be read", |k| k.as_str());
+    let what = kind.map_or("no event that can be read", |ev| ev.kind());
     Err(NodeError::Verify(format!(
         "the last record in the folder ({what}) is not a record of this ledger, so nothing was written: the files may be those of another \
          ledger (docs/RUNBOOK-FAILURES.md, \"Another ledger's files in the folder\")"
@@ -424,7 +449,7 @@ fn append_record(
 ) -> Result<Receipt, NodeError> {
     let mut map = warm_map();
     let cached = map.remove(key);
-    let (mut warm, repairs, set_aside) = writer_for(key, cached, pubkey_hex, accept)?;
+    let (mut warm, repairs, set_aside) = writer_for(key, cached, pubkey_hex, accept, record)?;
     let result = (|| {
         let root = warm.w.root_with(record);
         let size = warm.w.len() + 1;
@@ -466,6 +491,7 @@ fn append_record(
     })();
     warm.w.release();
     if result.is_ok() {
+        warm.version_2 |= is_version_2(record);
         map.insert(key.to_path_buf(), warm);
     }
     result
@@ -650,6 +676,7 @@ pub fn append_record_v2_to(
             LedgerError::Verify(m) => NodeError::Verify(m),
             e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
         })?;
+    refuse_version_1_after_2(holds_version_2(store)?, record)?;
     let set_aside = set_aside_uncovered(store)?;
     let mut leaves = Vec::with_capacity(store.len() + 1);
     for i in 0..store.len() {
@@ -757,6 +784,7 @@ pub fn verify_store<S: LedgerStore>(
     pubkey_hex: &str,
 ) -> Result<String, NodeError> {
     let v = |m: String| Err(NodeError::Verify(m));
+    let mut rules = OwnerRules::new(LedgerKind::of(accept));
     for i in 0..store.len() {
         let Some(rec) = store.record(i) else {
             return v(format!("record {i} is missing"));
@@ -765,13 +793,21 @@ pub fn verify_store<S: LedgerStore>(
             return v(format!("record {i}: undecodable"));
         };
         // a record that is not an event is not a forgery: say which of the two it is
-        if decode_event(&payload).is_err() {
-            return v(format!("record {i}: the event does not decode"));
-        }
-        let Ok(ev) = verify_event(&payload, pubkey_hex) else {
-            return v(format!("record {i}: signature does not verify"));
+        let ev = match verify_any(&payload, pubkey_hex) {
+            Ok(ev) => ev,
+            Err(LedgerError::Verify(m)) if m == OTHER_KEY_ID => {
+                return v(format!("record {i}: {m}"));
+            }
+            Err(LedgerError::Verify(_)) => {
+                return v(format!("record {i}: signature does not verify"));
+            }
+            Err(_) => return v(format!("record {i}: the event does not decode")),
         };
-        if !accept(ev.fields.kind) || label.as_deref() != Some(ev.fields.kind.as_str()) {
+        // which rule an owner's record breaks is said before it is called a wrong kind
+        if let Err(why) = rules.next(&ev) {
+            return v(format!("record {i}: {why}"));
+        }
+        if !ev.fits(accept) || label.as_deref() != Some(ev.kind()) {
             return v(format!("record {i}: not an accepted kind for this ledger"));
         }
     }

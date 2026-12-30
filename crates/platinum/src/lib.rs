@@ -14,7 +14,10 @@
 use entropa_core::merkle::leaf_hash;
 use entropa_core::transparency_log::decode_record;
 use entropa_core::{CheckpointSigner, Probe};
-use entropa_ledger::{decode_event, plain_english, EventFields, FileStore, Kind, LedgerStore};
+use entropa_ledger::{
+    decode_any, plain_english, plain_v2, AnyEvent, BodyV2, EventFields, EventV2, FileStore, Kind,
+    LedgerKind, LedgerStore, OwnerRules,
+};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -774,11 +777,35 @@ fn bundle(
     let not_for_this = store.map_or(Ok(0), |s| statements.hold_against(s, ledger, pubkey_hex))?;
     let statements = statements.newest();
     let mut records = Vec::new();
+    // read whole first: a record also says whether a later one changes a name or word it holds
+    let mut events = Vec::new();
     for i in 0..store.map_or(0, LedgerStore::len) {
         let store = store.ok_or("missing record")?;
         let rec = store.record(i).ok_or("missing record")?;
         let (payload, _) = decode_record(&rec).map_err(|_| format!("record {i}: undecodable"))?;
-        let ev = decode_event(&payload).map_err(|_| format!("record {i}: undecodable event"))?;
+        let ev = decode_any(&payload).map_err(|_| format!("record {i}: undecodable event"))?;
+        events.push((rec, payload, ev));
+    }
+    let owned = events
+        .iter()
+        .any(|(_, _, ev)| matches!(ev, AnyEvent::V2(_)));
+    let mut rules = OwnerRules::new(Some(LedgerKind::Decisions));
+    if owned {
+        for (i, (_, _, ev)) in events.iter().enumerate() {
+            rules.next(ev).map_err(|why| format!("record {i}: {why}"))?;
+        }
+    }
+    let mut counts = OwnerCounts::default();
+    for (i, (rec, payload, ev)) in events.into_iter().enumerate() {
+        let ev = match ev {
+            AnyEvent::V1(ev) => ev,
+            AnyEvent::V2(ev) => {
+                counts.add(&ev);
+                records.push(record_v2(i, &rec, payload, &ev, &rules));
+                continue;
+            }
+        };
+        counts.version_1 += 1;
         let f = &ev.fields;
         let mut r = json!({
             "index": i, "ts": f.ts, "plain": plain_english(f), "kind": f.kind.as_str(), "label": f.label.as_str(),
@@ -812,14 +839,79 @@ fn bundle(
             "signature": c.signature, "sig_prefix": c.signature.chars().take(32).collect::<String>()})
         })
         .collect();
+    // version 2 of the bundle: `synthetic` is no longer one word, so a reader of version 1 must not take it for one
+    let (v, synthetic) = if owned {
+        (2, counts.json())
+    } else {
+        (1, json!(true))
+    };
     Ok(json!({
-        "v": 1, "generated_at": now(), "algorithm": "ML-DSA-65", "synthetic": true,
+        "v": v, "generated_at": now(), "algorithm": "ML-DSA-65", "synthetic": synthetic,
         "pubkey": pubkey_hex, "verified": verified,
         "records": records, "checkpoints": checkpoints, "witnesses": statements.shown,
         "witnesses_older": statements.older, "witnesses_skipped": statements.skipped,
         "witnesses_last_line_cut": statements.last_line_cut,
         "witnesses_not_for_this_ledger": not_for_this,
     }))
+}
+
+/// How many decisions of a ledger the key holder marks as made-up data, how many not, and how many are of version 1, which does not
+/// say.
+#[derive(Default)]
+struct OwnerCounts {
+    marked: usize,
+    not_marked: usize,
+    version_1: usize,
+}
+impl OwnerCounts {
+    fn add(&mut self, ev: &EventV2) {
+        match &ev.body {
+            BodyV2::Decision(d) if d.whose.synthetic => self.marked += 1,
+            BodyV2::Decision(_) => self.not_marked += 1,
+            _ => {}
+        }
+    }
+    fn json(&self) -> Value {
+        json!({"marked_synthetic": self.marked, "not_marked": self.not_marked, "version_1": self.version_1})
+    }
+}
+
+/// A version 2 record in the bundle: the fields of a version 1 one, null where the owner set nothing or the record has none, and what
+/// the key holder says of the names and own words in it.
+fn record_v2(i: usize, rec: &[u8], payload: String, ev: &EventV2, rules: &OwnerRules) -> Value {
+    let own: Vec<Value> = rules
+        .own_texts(i, ev)
+        .into_iter()
+        .map(|t| json!({"word": t.word, "text": t.text, "changed_later": t.changed_later}))
+        .collect();
+    let mut r = json!({
+        "index": i, "v": 2, "ts": ev.ts, "plain": plain_v2(ev), "kind": ev.kind(), "label": null,
+        "record_hex": hex::encode(rec), "payload": payload,
+        "decision": null, "reason": null, "subject_hash": null, "leaf_hash": hex::encode(leaf_hash(rec)),
+        "key_id": ev.key_id, "handle": null, "tenant": null, "marked_synthetic": null,
+        "sig_prefix": ev.sig.chars().take(32).collect::<String>(), "sig_len": ev.sig.len(),
+        "own_words_not_checked": own,
+    });
+    if let Some((n, _)) = rules.names_at(i) {
+        r["handle"] = json!(n.handle);
+        r["tenant"] = json!(n.tenant);
+        r["marked_synthetic"] = json!(n.synthetic);
+        let [tenant, handle, mark] = rules.names_changed_after(i);
+        r["names_changed_later"] =
+            json!({"tenant": tenant, "handle": handle, "marked_synthetic": mark});
+    }
+    if let BodyV2::Decision(d) = &ev.body {
+        r["label"] = json!(d.label);
+        r["decision"] = json!(d.decision.as_str());
+        r["reason"] = json!(d.reason);
+        r["subject_hash"] = json!(d.subject_hash);
+        r["provider"] = json!(d.agent.provider);
+        r["model_id"] = json!(d.agent.model_id);
+        r["input_tokens"] = json!(d.agent.input_tokens);
+        r["output_tokens"] = json!(d.agent.output_tokens);
+        r["cost_micro_usd"] = json!(d.agent.cost_micro_usd);
+    }
+    r
 }
 
 fn verify_in(dir: &Path, sub: &str, accept: fn(Kind) -> bool, pubkey: &str) -> Res<String> {

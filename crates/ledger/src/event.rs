@@ -155,14 +155,21 @@ pub fn work_shape(m: &WorkMeta) -> Result<(), LedgerError> {
     }
     Ok(())
 }
-fn work_value(w: &WorkMeta) -> Value {
+pub(crate) fn work_value(w: &WorkMeta) -> Value {
     json!({"event": w.event.as_str(), "subject": w.subject, "token_id": w.token_id, "id": w.id, "commit": w.commit,
         "other_commit": w.other_commit, "sha256": w.sha256, "other_sha256": w.other_sha256, "pr": w.pr,
         "counts": w.counts, "severity": w.severity.map(Severity::as_str)})
 }
 /// Canonical bytes of the work block alone (the subject hash of a work event is taken over them).
-pub(crate) fn work_canonical(w: &WorkMeta) -> String {
+fn work_canonical(w: &WorkMeta) -> String {
     canonical_json(&work_value(w))
+}
+/// The subject hash of a work event: `BLAKE3("entropa-work-subject-v1" 0x00 || canonical work block)`.
+pub(crate) fn work_subject(w: &WorkMeta) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"entropa-work-subject-v1\0");
+    h.update(work_canonical(w).as_bytes());
+    h.finalize().to_hex().to_string()
 }
 const WORK_KEYS: [&str; 11] = [
     "event",
@@ -177,7 +184,7 @@ const WORK_KEYS: [&str; 11] = [
     "counts",
     "severity",
 ];
-fn decode_work(v: &Value) -> Result<WorkMeta, LedgerError> {
+pub(crate) fn decode_work(v: &Value) -> Result<WorkMeta, LedgerError> {
     let w = exact(v, "work", &WORK_KEYS)?;
     let opt_token = |k: &str| -> Result<Option<String>, LedgerError> {
         match &w[k] {
@@ -259,7 +266,7 @@ pub struct Event {
     pub sig: String,
 }
 
-fn invalid(field: &str, rule: &str) -> LedgerError {
+pub(crate) fn invalid(field: &str, rule: &str) -> LedgerError {
     LedgerError::Invalid(format!("{field}: {rule}"))
 }
 
@@ -370,10 +377,20 @@ fn lower_hex(s: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn hex_str(v: &Value, field: &str, len: usize) -> Result<String, LedgerError> {
+pub(crate) fn hex_str(v: &Value, field: &str, len: usize) -> Result<String, LedgerError> {
     match v.as_str() {
         Some(s) if lower_hex(s, len) => Ok(s.to_string()),
         _ => Err(invalid(field, "must be lowercase hex of the exact length")),
+    }
+}
+
+/// A signature as lowercase hex.
+pub(crate) fn sig_hex(v: &Value) -> Result<String, LedgerError> {
+    match v.as_str() {
+        Some(s) if s.len() >= 2 && s.len() <= 8192 && s.len() % 2 == 0 && lower_hex(s, s.len()) => {
+            Ok(s.to_string())
+        }
+        _ => Err(invalid("sig", "must be lowercase hex")),
     }
 }
 
@@ -385,14 +402,14 @@ fn opt_hex(v: &Value, field: &str, len: usize) -> Result<Option<String>, LedgerE
     }
 }
 
-fn int(v: &Value, field: &str) -> Result<u64, LedgerError> {
+pub(crate) fn int(v: &Value, field: &str) -> Result<u64, LedgerError> {
     match v.as_u64() {
         Some(n) if n <= MAX_SAFE_INT => Ok(n),
         _ => Err(invalid(field, "must be an integer from 0 to 2^53-1")),
     }
 }
 
-fn token(v: &Value, field: &str) -> Result<String, LedgerError> {
+pub(crate) fn token(v: &Value, field: &str) -> Result<String, LedgerError> {
     match v.as_str() {
         Some(s)
             if !s.is_empty()
@@ -407,7 +424,7 @@ fn token(v: &Value, field: &str) -> Result<String, LedgerError> {
     }
 }
 
-fn exact<'a>(
+pub(crate) fn exact<'a>(
     v: &'a Value,
     field: &str,
     keys: &[&str],
@@ -421,7 +438,11 @@ fn exact<'a>(
     Ok(m)
 }
 
-fn closed<T>(v: &Value, field: &str, parse: fn(&str) -> Option<T>) -> Result<T, LedgerError> {
+pub(crate) fn closed<T>(
+    v: &Value,
+    field: &str,
+    parse: fn(&str) -> Option<T>,
+) -> Result<T, LedgerError> {
     v.as_str()
         .and_then(parse)
         .ok_or_else(|| invalid(field, "not in the closed list"))
@@ -577,12 +598,7 @@ fn decode_fields(payload: &str) -> Result<Event, LedgerError> {
             "directory fields belong to directory events only",
         ));
     }
-    let sig = match m["sig"].as_str() {
-        Some(s) if s.len() >= 2 && s.len() <= 8192 && s.len() % 2 == 0 && lower_hex(s, s.len()) => {
-            s.to_string()
-        }
-        _ => return Err(invalid("sig", "must be lowercase hex")),
-    };
+    let sig = sig_hex(&m["sig"])?;
     Ok(Event { fields, sig })
 }
 

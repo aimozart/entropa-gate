@@ -98,6 +98,17 @@ of that ledger fails too. The message names the kind of the last record. Usually
 the writers, copy the directory, and put each ledger back into its own folder. If nobody restored anything, do as in **As below**.
 Only the last record is looked at here. The approvals ledger has its own check and is not part of this one.
 
+### A ledger with version 2 records
+`this ledger holds version 2 records, or was being changed to them`: this program reads such a ledger but writes version 1 records only, and
+one of those after a version 2 record would make every later verify fail. Nothing was written, and nothing is damaged. The ledger says it in
+its last record, in `ledger.id` (`{"format":4,"records":2}`), or by a folder where the lock file `.lock` was. Record with the program that wrote the
+version 2 records. Do not remove `ledger.id` or `.lock` to get past this: the last record still says it.
+
+Copy such a ledger folder whole (`cp -a`, or `scripts/node-backup.sh`): `cp ledger/*` leaves out `.lock`, which keeps programs built before
+28 December 2026 out. If one of them has written to such a copy, verify says `a version 1 record after a version 2 record`. Do not take lines out by
+hand. Stop that program and keep the copy, because it alone holds what was recorded since. Go on with the original, or with the newest backup that
+checks against your newest anchor (as in **As below**), and record there again, with the present program, what the copy holds more.
+
 `the check did not end within the time limit`: raise `--time-limit` if the ledger has grown, otherwise look at the disk.
 `exit 126` or `exit 127`: the program itself was not found or cannot run. The ledger was not looked at.
 

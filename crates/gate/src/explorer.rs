@@ -4,7 +4,10 @@
 use crate::config::Config;
 use crate::{node, GateError, Res};
 use entropa_core::transparency_log::decode_record;
-use entropa_ledger::{decode_event, plain_english, LedgerStore};
+use entropa_ledger::{
+    decode_any, is_own_word, marked, plain_english, plain_v2, AnyEvent, BodyV2, EventV2,
+    LedgerKind, LedgerStore, OwnerRules,
+};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -163,19 +166,43 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
     let mut rows = String::new();
     let mut cps = String::new();
     let mut shown = 0u64;
+    let mut version_2 = false;
     if let Some(store) = store {
+        // read whole first: a row also says whether a later record changes a name or word it holds
+        let mut rules = OwnerRules::new(Some(LedgerKind::Decisions));
+        let mut events = Vec::with_capacity(store.len());
         for i in 0..store.len() {
             let rec = store
                 .record(i)
                 .ok_or_else(|| GateError::Io("a record is missing".into()))?;
             let (payload, _) = decode_record(&rec)
                 .map_err(|_| GateError::Verify("a record is undecodable".into()))?;
-            let ev = decode_event(&payload)
+            let ev = decode_any(&payload)
                 .map_err(|_| GateError::Verify("an event is undecodable".into()))?;
-            let f = &ev.fields;
+            rules
+                .next(&ev)
+                .map_err(|why| GateError::Verify(format!("record {i}: {why}")))?;
+            version_2 |= matches!(ev, AnyEvent::V2(_));
+            events.push(ev);
+        }
+        for (i, ev) in events.iter().enumerate() {
+            shown += 1;
+            let f = match ev {
+                AnyEvent::V1(ev) => &ev.fields,
+                AnyEvent::V2(ev) => {
+                    rows.push_str(&row_v2(i, ev, &rules));
+                    continue;
+                }
+            };
+            // the page of a ledger with version 1 records only has no column for the owner
+            let owner = if version_2 {
+                "<td>not recorded (version 1)</td>"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 rows,
-                "<tr data-label=\"{l}\" data-decision=\"{d}\"><td>{i}</td><td>{t}</td><td>{l}</td><td>{d}</td><td>{r}</td><td><code>{h}</code></td><td><code>{k}</code></td><td>{p}</td></tr>",
+                "<tr data-label=\"{l}\" data-decision=\"{d}\"><td>{i}</td><td>{t}</td><td>{l}</td><td>{d}</td><td>{r}</td><td><code>{h}</code></td><td><code>{k}</code></td>{owner}<td>{p}</td></tr>",
                 l = escape(f.label.as_str()),
                 d = escape(f.decision.as_str()),
                 r = escape(f.reason.as_str()),
@@ -184,7 +211,6 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
                 k = escape(&f.key_id),
                 p = escape(&plain_english(f)),
             );
-            shown += 1;
         }
         for (n, cp) in store.checkpoints().iter().enumerate() {
             let _ = writeln!(
@@ -221,7 +247,11 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
     }
     h.push_str("<p>This result was checked by the offline verifier when this page was generated; this page does not verify anything in your browser. A ledger that changes after generation is not reflected here.</p></section>\n");
     if verified {
-        h.push_str("<h2>Records</h2><input type=\"text\" id=\"filter\" placeholder=\"filter records\" aria-label=\"filter records\">\n<table><thead><tr><th>#</th><th>Time</th><th>Label</th><th>Decision</th><th>Reason</th><th>Subject hash</th><th>Key id</th><th>Meaning</th></tr></thead><tbody>\n");
+        h.push_str("<h2>Records</h2><input type=\"text\" id=\"filter\" placeholder=\"filter records\" aria-label=\"filter records\">\n<table><thead><tr><th>#</th><th>Time</th><th>Label</th><th>Decision</th><th>Reason</th><th>Subject hash</th><th>Key id</th>");
+        if version_2 {
+            h.push_str("<th>Names</th>");
+        }
+        h.push_str("<th>Meaning</th></tr></thead><tbody>\n");
         h.push_str(&rows);
         h.push_str("</tbody></table>\n<h2>Checkpoints</h2><table><thead><tr><th>#</th><th>Records</th><th>Time</th><th>Merkle root</th></tr></thead><tbody>\n");
         h.push_str(&cps);
@@ -270,6 +300,62 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
         shown,
         files,
     })
+}
+
+/// The row of a version 2 record. What the key holder wrote in own words stands in one frame of its own, always with the same caption
+/// and in quotes that cannot be typed into it.
+fn row_v2(i: usize, ev: &EventV2, rules: &OwnerRules) -> String {
+    let (label, decision, reason, subject) = match &ev.body {
+        BodyV2::Decision(d) => (
+            d.label.as_str(),
+            d.decision.as_str(),
+            d.reason.as_str(),
+            d.subject_hash.as_str(),
+        ),
+        _ => (ev.kind(), "", "", ""),
+    };
+    let later = |changed| if changed { " (changed later)" } else { "" };
+    let names = rules.names_at(i).map_or(String::new(), |(n, _)| {
+        let [tenant, handle, mark] = rules.names_changed_after(i).map(later);
+        format!(
+            "tenant {}{tenant}, handle {}{handle}, {}{mark}; named by key {}, not checked",
+            n.tenant.as_deref().unwrap_or("not set"),
+            n.handle.as_deref().unwrap_or("not set"),
+            marked(n.synthetic),
+            ev.key_id,
+        )
+    });
+    // an own word is named here also without a description: the sentence before it does not say whose word it is
+    let mut own = String::new();
+    for t in rules.own_texts(i, ev) {
+        let text = match &t.text {
+            Some(text) => format!("\u{201c}{}\u{201d}", escape(text)),
+            None if is_own_word(&t.word) => "no description".into(),
+            None => continue,
+        };
+        let _ = write!(
+            own,
+            "<br>{}: {text}{}",
+            escape(&t.word),
+            later(t.changed_later)
+        );
+    }
+    if !own.is_empty() {
+        own = format!(
+            "<blockquote><small>the key holder's own words, not checked</small>{own}</blockquote>"
+        );
+    }
+    format!(
+        "<tr data-label=\"{l}\" data-decision=\"{d}\"><td>{i}</td><td>{t}</td><td>{l}</td><td>{d}</td><td>{r}</td><td><code>{h}</code></td><td><code>{k}</code></td><td>{n}</td><td>{p}{own}</td></tr>\n",
+        l = escape(label),
+        d = escape(decision),
+        r = escape(reason),
+        t = escape(&utc(ev.ts)),
+        h = escape(subject),
+        k = escape(&ev.key_id),
+        n = escape(&names),
+        p = escape(&plain_v2(ev)),
+    )
 }
 
 fn hex_root(root: &[u8; 32]) -> String {
