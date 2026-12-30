@@ -37,6 +37,8 @@ pub enum IssueError {
     KeyMismatch,
     /// More blocks than allowed.
     TooManyBlocks,
+    /// The parent's signature is not right under the issuer's key.
+    BadSignature,
     /// The token bytes could not be read.
     Parse,
     /// The result would be larger than the limit.

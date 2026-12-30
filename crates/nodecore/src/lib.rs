@@ -26,6 +26,8 @@ struct Warm {
     w: WarmWriter,
     /// The key it signs with: the last checkpoint it knows is its own, and one it wrote itself or found signed with this key.
     pubkey: String,
+    /// Whether the full open before it, and every append since, was given the kinds this ledger holds.
+    kind_seen: bool,
     since_full: u32,
 }
 
@@ -344,16 +346,20 @@ fn writer_for(
     key: &Path,
     cached: Option<Warm>,
     pubkey_hex: &str,
+    accept: Option<fn(Kind) -> bool>,
 ) -> Result<(Warm, Vec<String>, Vec<String>), NodeError> {
     if let Some(mut c) = cached {
         // the last checkpoint is not looked at again: its line is compared with what this writer left, and that one is of its key
         if c.since_full + 1 < FULL_CHECK_EVERY
             && c.pubkey == pubkey_hex
+            && (c.kind_seen || accept.is_none())
             && c.w
                 .resume()
                 .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?
         {
             c.since_full += 1;
+            // what this append writes was not asked for its kind, so the next one that asks opens in full
+            c.kind_seen &= accept.is_some();
             return Ok((c, Vec::new(), Vec::new()));
         }
     }
@@ -362,6 +368,9 @@ fn writer_for(
         LedgerError::Verify(m) => NodeError::Verify(m),
         e => NodeError::Store(StoreStage::Open, format!("{e:?}")),
     })?;
+    if let Some(accept) = accept {
+        last_record_is_of(&store, accept)?;
+    }
     let set_aside = set_aside_uncovered(&mut store)?;
     let repairs = store.repairs().to_vec();
     let w = store
@@ -373,11 +382,34 @@ fn writer_for(
         Warm {
             w,
             pubkey,
+            kind_seen: accept.is_some(),
             since_full,
         },
         repairs,
         set_aside,
     ))
+}
+
+/// Refuses a ledger whose last record under a checkpoint is not an event of a kind `accept` takes: the folder may hold the files of
+/// another ledger, which the same key may have signed. A ledger without a checkpoint is taken. Only that one record is looked at; a
+/// verify looks at all of them.
+pub fn last_record_is_of(store: &FileStore, accept: fn(Kind) -> bool) -> Result<(), NodeError> {
+    let Some(last) = covered_records(store).checked_sub(1) else {
+        return Ok(());
+    };
+    let kind = store
+        .record(last)
+        .and_then(|r| decode_record(&r).ok())
+        .and_then(|(payload, _)| decode_event(&payload).ok())
+        .map(|ev| ev.fields.kind);
+    if kind.is_some_and(accept) {
+        return Ok(());
+    }
+    let what = kind.map_or("no event that can be read", |k| k.as_str());
+    Err(NodeError::Verify(format!(
+        "the last record in the folder ({what}) is not a record of this ledger, so nothing was written: the files may be those of another \
+         ledger (docs/RUNBOOK-FAILURES.md, \"Another ledger's files in the folder\")"
+    )))
 }
 
 /// Append `record` to the ledger at `key` with the checkpoint `make` signs for (root, size, previous checkpoint); the writer is
@@ -387,11 +419,12 @@ fn append_record(
     record: &[u8],
     subject_hash: &str,
     pubkey_hex: &str,
+    accept: Option<fn(Kind) -> bool>,
     make: impl FnOnce(&WarmWriter, Hash, usize) -> Result<AnyCheckpoint, NodeError>,
 ) -> Result<Receipt, NodeError> {
     let mut map = warm_map();
     let cached = map.remove(key);
-    let (mut warm, repairs, set_aside) = writer_for(key, cached, pubkey_hex)?;
+    let (mut warm, repairs, set_aside) = writer_for(key, cached, pubkey_hex, accept)?;
     let result = (|| {
         let root = warm.w.root_with(record);
         let size = warm.w.len() + 1;
@@ -445,6 +478,27 @@ pub fn append(
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
 ) -> Result<Receipt, NodeError> {
+    append_v1(dir, sub, signer, fields, None)
+}
+
+/// [`append`] to a ledger that holds the kinds `accept` takes and no others (see [`last_record_is_of`]).
+pub fn append_of(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    fields: &EventFields,
+    accept: fn(Kind) -> bool,
+) -> Result<Receipt, NodeError> {
+    append_v1(dir, sub, signer, fields, Some(accept))
+}
+
+fn append_v1(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    fields: &EventFields,
+    accept: Option<fn(Kind) -> bool>,
+) -> Result<Receipt, NodeError> {
     #[cfg(feature = "faults")]
     arm_faults();
     let label = fields.kind.as_str();
@@ -459,6 +513,7 @@ pub fn append(
         &record,
         &fields.subject_hash,
         &signer.pubkey_hex(),
+        accept,
         |w, root, size| {
             // a v1 checkpoint may not follow a v2 one (a downgrade): refuse BEFORE the record is written, so no record is left without its checkpoint
             if matches!(
@@ -486,10 +541,31 @@ pub fn append_v2(
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
 ) -> Result<Receipt, NodeError> {
+    append_event_v2(dir, sub, signer, fields, None)
+}
+
+/// [`append_v2`] to a ledger that holds the kinds `accept` takes and no others (see [`last_record_is_of`]).
+pub fn append_v2_of(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    fields: &EventFields,
+    accept: fn(Kind) -> bool,
+) -> Result<Receipt, NodeError> {
+    append_event_v2(dir, sub, signer, fields, Some(accept))
+}
+
+fn append_event_v2(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    fields: &EventFields,
+    accept: Option<fn(Kind) -> bool>,
+) -> Result<Receipt, NodeError> {
     #[cfg(feature = "faults")]
     arm_faults();
     let record = event_record(signer, fields)?;
-    let mut r = append_record_v2(dir, sub, signer, &record, fields.ts)?;
+    let mut r = append_raw_v2(dir, sub, signer, &record, fields.ts, accept)?;
     r.subject_hash = fields.subject_hash.clone();
     Ok(r)
 }
@@ -527,11 +603,23 @@ pub fn append_record_v2(
     record: &[u8],
     ts: u64,
 ) -> Result<Receipt, NodeError> {
+    append_raw_v2(dir, sub, signer, record, ts, None)
+}
+
+fn append_raw_v2(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    record: &[u8],
+    ts: u64,
+    accept: Option<fn(Kind) -> bool>,
+) -> Result<Receipt, NodeError> {
     append_record(
         &dir.join(sub),
         record,
         "",
         &signer.pubkey_hex(),
+        accept,
         |w, root, size| {
             let (counter, prev, last_time) = match w.last_checkpoint() {
                 // a ledger that has moved to v3 is not written by this version's v2 writer (it would be a downgrade)

@@ -71,6 +71,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
     if pin.as_deref().is_some_and(|p| !is_fingerprint(p)) {
         return usage(err);
     }
+    let mut code = 0;
     let result: Result<String, GateError> = match cmd.as_str() {
         "init" => {
             // what a stopped init left beside the key, one line for each name
@@ -92,7 +93,12 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
         "verify" => pinned(&dir, pin.as_deref())
             .and_then(|verdict| node::verify(&dir).map(|ok| format!("{ok}\n{verdict}"))),
         "explorer" => pinned(&dir, pin.as_deref()).and_then(|verdict| {
-            explorer_cmd(args, &dir).map(|lines| format!("{lines}\n{verdict}"))
+            let (verified, lines) = explorer_cmd(args, &dir)?;
+            if !verified {
+                code = 1;
+                let _ = writeln!(err, "the ledger is not verified, and the page says so; `entropa-gate verify` gives the reason");
+            }
+            Ok(format!("{lines}\n{verdict}"))
         }),
         "status" => node::status(&dir).and_then(|s| {
             let org = match flag(args, "--config") {
@@ -102,6 +108,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
                 }
                 None => String::new(),
             };
+            let _ = writeln!(err, "counted only, not verified, run `entropa-gate verify`");
             Ok(format!(
                 "{org}records: {}\ncheckpoints: {}\nkey_id: {}\npubkey: {}",
                 s.records, s.checkpoints, s.key_id, s.pubkey
@@ -112,7 +119,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read, out: &mut dyn Write, err: &mut
     match result {
         Ok(s) => {
             let _ = writeln!(out, "{s}");
-            0
+            code
         }
         Err(e) => {
             let _ = writeln!(err, "{e}");
@@ -157,7 +164,8 @@ fn is_fingerprint(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn explorer_cmd(args: &[String], dir: &std::path::Path) -> Result<String, GateError> {
+/// Writes the page; whether the ledger verified, and the lines to print.
+fn explorer_cmd(args: &[String], dir: &std::path::Path) -> Result<(bool, String), GateError> {
     let cfg_path = flag(args, "--config")
         .ok_or_else(|| GateError::Invalid("explorer needs --config FILE".into()))?;
     let out =
@@ -165,12 +173,13 @@ fn explorer_cmd(args: &[String], dir: &std::path::Path) -> Result<String, GateEr
     let text = input::text(Path::new(&cfg_path), "the config").map_err(GateError::Io)?;
     let cfg = Config::parse(&text)?;
     let g = crate::explorer::generate(dir, &cfg, std::path::Path::new(&out))?;
-    Ok(format!(
+    let lines = format!(
         "verified: {}\nrecords shown: {}\nfiles: {}",
         g.verified,
         g.shown,
         g.files.join(", ")
-    ))
+    );
+    Ok((g.verified, lines))
 }
 
 /// The verification key built into this binary at compile time (`ENTROPA_GATE_LICENCE_PUBKEY`); `None` in a build that did not set it.

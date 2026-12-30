@@ -51,6 +51,9 @@ fn hex_seed(i: u8) -> String {
 }
 
 struct Req {
+    /// Whether an actor of the directory signed it under its own id. The id of a request does not cover how long it is valid, so a
+    /// forged one and the actor's own can have one id and end at different times.
+    genuine: bool,
     id: String,
     class: ActionClass,
     subject: String,
@@ -89,6 +92,7 @@ fuzz_target!(|data: &[u8]| {
         let Ok(index) = append_event(&mut log, &signed) else { continue };
         match &event.body {
             Body::Request { action_class, subject_hash, valid_for_secs, .. } => reqs.push(Req {
+                genuine: signer < 4 && actor == k.ids[signer],
                 id: event.request_id.clone(),
                 class: *action_class,
                 subject: subject_hash.clone(),
@@ -101,13 +105,15 @@ fuzz_target!(|data: &[u8]| {
             Body::Deny { .. } => {}
         }
     }
+    // the request a decision is about: the first genuine one of its id, found here and not asked of the state under test
+    let genuine = |id: &str| reqs.iter().find(|q| q.id == id && q.genuine);
     let state = replay(&log, &k.dir, NOW);
     assert!(state.rejected.iter().all(|r| r.index < log.len()));
     for policy in [AttestationPolicy { accepted_for: ActionClass::ALL.to_vec() }, AttestationPolicy { accepted_for: vec![] }] {
         for r in &reqs {
             match check(&state, r.class, &r.subject, NOW, &policy) {
                 GateDecision::Allowed { request_id, approver, attested } => {
-                    let req = reqs.iter().find(|q| q.id == request_id).expect("allowed request was appended");
+                    let req = genuine(&request_id).expect("allowed request was signed by its requester");
                     assert!(!attested, "no attestation was ever signed");
                     assert!(approver == k.ids[0] || approver == k.ids[1], "approver {approver} may not approve");
                     assert_ne!(approver, req.actor, "self-approval allowed");
@@ -122,7 +128,7 @@ fuzz_target!(|data: &[u8]| {
                 }
                 GateDecision::Blocked(BlockReason::AlreadyUsed) => {
                     assert!(
-                        reqs.iter().filter(|q| q.class == r.class && q.subject == r.subject).any(|q| consumes
+                        reqs.iter().filter(|q| q.class == r.class && q.subject == r.subject).filter_map(|q| genuine(&q.id)).any(|q| consumes
                             .iter()
                             .any(|(rid, s, a, ts)| *rid == q.id && k.ids[*s] == q.actor && *a == q.actor && *ts <= q.ts + q.valid)),
                         "already used without an in-time consume signed by the requester"

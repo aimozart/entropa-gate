@@ -55,6 +55,8 @@ struct Judged {
     verdict: Verdict,
     records: usize,
     checkpoints: Vec<AnyCheckpoint>,
+    /// The first record that is not a decision signed by this node, and why, where the verdict rests on it.
+    not_ours: Option<String>,
 }
 
 /// Read the ledger of `dir` raw, judge it against `anchors`, and (only when the checkpoints and records agree) check each record's own signature and kind.
@@ -64,16 +66,14 @@ fn judge(
     anchors: &[Anchor],
     require_anchor: bool,
 ) -> Result<Judged, String> {
-    let mut records_ok = true;
+    let mut not_ours: Option<String> = None;
+    let mut at = 0u64;
     let raw = match read_raw_live(&dir.join("ledger"), &mut |bytes| {
-        let ok = decode_record(bytes)
-            .ok()
-            .and_then(|(payload, label)| verify_event(&payload, pubkey).ok().map(|ev| (ev, label)))
-            .is_some_and(|(ev, label)| {
-                ev.fields.kind == Kind::PlatinumDecision
-                    && label.as_deref() == Some(ev.fields.kind.as_str())
-            });
-        records_ok &= ok;
+        if not_ours.is_none() {
+            not_ours = not_a_decision(bytes, pubkey)
+                .map(|why| format!("record {at} (counted from 0): {why}"));
+        }
+        at += 1;
     }) {
         Ok(r) => r,
         Err(LedgerError::Corrupt(_) | LedgerError::Limit(_)) => {
@@ -81,6 +81,7 @@ fn judge(
                 verdict: Verdict::FormatError,
                 records: 0,
                 checkpoints: Vec::new(),
+                not_ours: None,
             });
         }
         Err(_) => return Err("the ledger files cannot be read".to_string()),
@@ -92,14 +93,34 @@ fn judge(
         pubkey,
         require_anchor,
     );
-    if matches!(verdict, Verdict::OkAnchored(_) | Verdict::OkUnanchored) && !records_ok {
+    // the reason is given only where it is what the verdict rests on
+    if !is_ok(&verdict) {
+        not_ours = None;
+    } else if not_ours.is_some() {
         verdict = Verdict::SignatureInvalid;
     }
     Ok(Judged {
         verdict,
         records: raw.leaves.len(),
         checkpoints: raw.checkpoints,
+        not_ours,
     })
+}
+
+/// Why `record` is not a decision this node signed; `None` when it is one.
+fn not_a_decision(record: &[u8], pubkey: &str) -> Option<&'static str> {
+    let Ok((payload, label)) = decode_record(record) else {
+        return Some("it does not decode");
+    };
+    match verify_event(&payload, pubkey) {
+        Err(LedgerError::Verify(_)) => Some("its own signature is not of this node's key"),
+        Err(_) => Some("it does not decode"),
+        Ok(ev) if ev.fields.kind != Kind::PlatinumDecision => Some("it is not a decision"),
+        Ok(ev) if label.as_deref() != Some(ev.fields.kind.as_str()) => {
+            Some("its label is not that of a decision")
+        }
+        Ok(_) => None,
+    }
 }
 
 /// The checkpoint versions present, oldest first, joined by `+` (`v1`, `v2`, `v1+v2`, `v2+v3`, ..); `none` when the ledger has no checkpoint.
@@ -183,6 +204,9 @@ fn run_check(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         anchors.len(),
         format_name(&j.checkpoints)
     );
+    if let Some(why) = &j.not_ours {
+        let _ = writeln!(err, "{why}");
+    }
     if anchors.is_empty() && j.verdict == Verdict::OkUnanchored {
         let _ = writeln!(err, "warning: no anchor was given; nothing outside this machine was compared, so a ledger rewritten and signed again by the key holder would look the same (ok_unanchored)");
     }
@@ -259,6 +283,9 @@ fn run_export(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 
             "refused: the ledger does not verify ({}); nothing was written",
             j.verdict.code()
         );
+        if let Some(why) = &j.not_ours {
+            let _ = writeln!(err, "{why}");
+        }
         return 1;
     }
     let Some(cp) = j.checkpoints.last() else {

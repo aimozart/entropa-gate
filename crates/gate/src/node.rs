@@ -3,7 +3,7 @@
 use crate::keys::load;
 use crate::{GateError, Res};
 use entropa_ledger::{FileStore, Kind, LedgerError, LedgerStore};
-use entropa_nodecore::{append_v2, decision_fields, open_verified, NodeError, StoreStage};
+use entropa_nodecore::{append_v2_of, decision_fields, open_verified, NodeError, StoreStage};
 use std::path::Path;
 
 /// The largest request `record` reads (bytes).
@@ -65,7 +65,10 @@ pub fn record(dir: &Path, request: &str) -> Res<Receipt> {
     }
     let probe = load(dir)?;
     let fields = decision_fields(request, &probe.pubkey_hex()).map_err(map)?;
-    let r = append_v2(dir, "ledger", &probe, &fields).map_err(map)?;
+    let r = append_v2_of(dir, "ledger", &probe, &fields, |k| {
+        k == Kind::PlatinumDecision
+    })
+    .map_err(map)?;
     // records a crashed writer left without a checkpoint were set aside before this append: say so, once each
     for line in &r.set_aside {
         eprintln!("ledger: {line}");

@@ -50,7 +50,7 @@ jobs:
         run: |
           cat "$HOME/pkg1-out/report.txt"
           dpkg-query -W libc6-dev gcc-13 libgcc-13-dev binutils
-      # each named loosening of the installer must make the install test fail; the script itself exits 0 either way
+      # each named loosening of the installer must make the install test fail, and the same package with nothing changed must pass it
       - name: the installer mutation check
         shell: bash
         run: |
