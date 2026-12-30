@@ -655,3 +655,132 @@ fn da17_an_address_of_four_kilobytes_with_paths_in_its_query_passes() {
         }
     }
 }
+
+/// Base64 of a text with the secret at its end that holds at least `n` slashes, none of them the last sign of a group of four only.
+fn with_slashes(n: usize) -> String {
+    let x = (1..)
+        .map(|k| STANDARD.encode(format!("{} {SECRET}", "\u{ff}".repeat(k))))
+        .find(|x| x.matches('/').count() >= n)
+        .unwrap();
+    x.trim_end_matches('=').to_string()
+}
+
+#[test]
+fn da18_base64_with_many_slashes_or_behind_many_is_read_whole() {
+    let mut cases = Vec::new();
+    // (slashes in the value, words before it): one of the two may be large
+    for (inside, before) in [
+        (9, 0),
+        (9, 1),
+        (9, 7),
+        (20, 0),
+        (20, 5),
+        (2, 9),
+        (2, 30),
+        (5, 12),
+    ] {
+        let x = with_slashes(inside);
+        let words = "ab/".repeat(before);
+        for after in [
+            "", "/ok", "/word-x", "/a_b", "/x.json", ".json", "&b=c/d", "#f",
+        ] {
+            for v in [x.clone(), x.replace('/', "%2F")] {
+                let what = format!("{inside} in it, {before} before, then {after}");
+                for place in ["/", "/v1?k=", "/v1#"] {
+                    let url = format!("https://api.model.example{place}{words}{v}{after}");
+                    cases.push((format!("{place} {what}"), to(url)));
+                }
+                let text = format!("{words}{v}{after}");
+                cases.push((format!("name {what}"), with_file(&text, "text/plain")));
+                let mime = format!("text/plain; x={text}");
+                cases.push((format!("type {what}"), with_file("a.txt", &mime)));
+            }
+        }
+    }
+    none_through(cases);
+}
+
+#[test]
+fn da19_nor_do_many_slashes_on_both_sides_and_in_it_hide_one() {
+    let mut cases = Vec::new();
+    for (inside, before, behind) in [
+        (9, 9, 9),
+        (9, 30, 0),
+        (20, 12, 30),
+        (20, 40, 40),
+        (40, 25, 1),
+    ] {
+        for lead in 0..4 {
+            let x = with_slashes(inside);
+            let words = format!("{}{}", "p".repeat(lead + 1), "/ab".repeat(before));
+            let text = format!("{words}/{x}{}", "/word".repeat(behind));
+            let what = format!("{inside} in it, {before} before, {behind} behind, {lead}");
+            for place in ["/", "/v1?k=", "/v1#", "/some-name/"] {
+                let url = format!("https://api.model.example{place}{text}");
+                cases.push((format!("{place} {what}"), to(url)));
+            }
+            cases.push((format!("name {what}"), with_file(&text, "text/plain")));
+            let mime = format!("text/plain; x={text}");
+            cases.push((format!("type {what}"), with_file("a.txt", &mime)));
+        }
+    }
+    none_through(cases);
+}
+
+/// A `?` as the last of three letters gives a group that ends with a slash, inside the credential as well as around it.
+#[test]
+fn da20_a_credential_is_found_whatever_signs_it_holds() {
+    let q = '?';
+    let api_key = format!("api_key=Zx9{q}Kq2Lm8Vb3Wc6Yd1Hf5Jg0Ps");
+    let password = format!("password=Tr0u{q}b4dor{q}3xZq9Lm2");
+    let slashes = "x??".repeat(12);
+    let letters = "\u{ff}".repeat(36);
+    let mut cases = Vec::new();
+    for (name, secret) in [("api key", &api_key), ("password", &password)] {
+        for lead in 0..6 {
+            for (around, before, after) in [
+                ("nothing", String::new(), String::new()),
+                ("slashes before", slashes.clone(), String::new()),
+                ("slashes behind", String::new(), format!(" {slashes}")),
+                ("slashes", slashes.clone(), format!(" {slashes}")),
+                ("letters behind", String::new(), format!(" {letters}")),
+                ("letters", format!("{letters} "), format!(" {letters}")),
+            ] {
+                let plain = format!("{}{before}{secret}{after}", "y".repeat(lead));
+                let x = STANDARD.encode(&plain);
+                let x = x.trim_end_matches('=');
+                for behind in ["", "/word-x", "/x.json"] {
+                    let text = format!("pre-fix/{x}{behind}");
+                    let what = format!("{name}, {lead} letters and {around} around, {behind}");
+                    for place in ["/", "/v1?k=", "/v1#"] {
+                        let url = format!("https://api.model.example{place}{text}");
+                        cases.push((format!("{place} {what}"), to(url)));
+                    }
+                    cases.push((format!("name {what}"), with_file(&text, "text/plain")));
+                    let mime = format!("text/plain; x={text}");
+                    cases.push((format!("type {what}"), with_file("a.txt", &mime)));
+                }
+            }
+        }
+    }
+    let n = cases.len();
+    let block = (Action::Block, Reason::CredentialStructure, Action::Block);
+    let through: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(what, req)| {
+            let d = decide(&req, &policy(), Tier::T2, &conv(), &Mem::new());
+            let o = decide_v2(&req, &policy(), Tier::T2, &conv(), &Mem::new());
+            let got = (d.action(), d.reason(), o.action);
+            (got != block).then(|| format!("{what}: {got:?}"))
+        })
+        .collect();
+    assert!(
+        through.is_empty(),
+        "{} of {n} pass, among them:\n{:#?}",
+        through.len(),
+        through
+            .iter()
+            .step_by(through.len().div_ceil(12))
+            .collect::<Vec<_>>()
+    );
+}

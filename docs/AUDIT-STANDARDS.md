@@ -3,8 +3,8 @@ Final counts: 264 passed, 0 failed, 4 ignored (S0 baseline 251; +6 property test
 Reproduce the true counts (tests are co-located in `#[cfg(test)]` modules, so file-counting tools undercount): `./scripts/check.sh` prints `test result` per crate; sum the `passed` figures.
 
 ## Numbers
-- Mutation (cargo-mutants, entropa-core + entropa-kms): 212 mutants, 195 caught, 16 unviable, 1 timeout, 0 missed (99.5% of viable; first run 91.4%).
-- Coverage (cargo-llvm-cov, `./scripts/coverage.sh`): workspace lines 68.03%, regions 71.87%. core and kms files are 90-100% (merkle 98%, pqc 94%, signer 95%, checkpoint/record/store 100%, kms 97%, transparency_log/mod 89%, batch_receipt 68%); the legacy entropa-api crate drags the total (admin, dashboard/handlers, billing, bins at 0-5%). CI floor set to 65% so it fails on regression, not to hit a target.
+- Mutation (cargo-mutants, entropa-core + entropa-kms): 212 mutants, 195 caught, 16 unviable, 1 timeout, 0 missed (99.5% of viable; first run 91.4%). These are the numbers of 2026-10-20. On main on 2026-12-28 the same two crates gave 490 changes, 366 caught, 94 missed, 28 did not build, 2 ran out of time (85 of the 94 are in cloud key code that this run does not compile, so they were not tested either way; 9 are in core, two of those in a test helper).
+- Coverage on 2026-10-20 (cargo-llvm-cov, `./scripts/coverage.sh`; the nightly coverage job fails today, so there is no current figure): workspace lines 68.03%, regions 71.87%. core and kms files are 90-100% (merkle 98%, pqc 94%, signer 95%, checkpoint/record/store 100%, kms 97%, transparency_log/mod 89%, batch_receipt 68%); the legacy entropa-api crate drags the total (admin, dashboard/handlers, billing, bins at 0-5%). CI floor set to 65% so it fails on regression, not to hit a target.
 - Fuzz (60 s each): decode_record 21,952,428 runs, receipt_json 6,553,128 runs, no crashes after F4 handling.
 - Supply chain: cargo-deny (advisories, bans, licences, sources) ok; cargo-audit clean after the lockfile bumps below.
 

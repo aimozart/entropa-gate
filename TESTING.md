@@ -21,11 +21,13 @@ Where the release counts come from: `cargo test --release --offline --locked`, r
 ```
 ./scripts/count-tests.sh      # true counts, per crate and total, both builds
 ./scripts/check.sh            # the whole gate: fmt, clippy (default + all-features), tests, doc, cargo-deny, cargo-audit, site links
-./scripts/coverage.sh         # line coverage (cargo-llvm-cov); core and kms are 89-100%, the legacy api crate lowers the total
-./scripts/mutants.sh          # mutation testing on entropa-core, entropa-kms (195 of 196 viable caught) and entropa-mcp (151 of 156 viable caught, 4 documented survivors)
+./scripts/coverage.sh         # line coverage (cargo-llvm-cov); October 2026: core and kms 89-100%; no current figure, see below
+./scripts/mutants.sh          # mutation testing on entropa-core, entropa-kms and entropa-mcp (results below)
 ./scripts/fuzz.sh decode_record 60   # fuzz smoke; targets: decode_record, receipt_json
 ./scripts/secret-scan.sh      # gitleaks over the tree and full history
 ```
+
+Mutation results. entropa-core and entropa-kms on main, 2026-12-28: 490 changes, 366 caught, 94 missed, 28 did not build, 2 ran out of time (85 of the 94 are in cloud key code that this run does not compile, so they were not tested either way; 9 are in core, two of those in a test helper). In October 2026 the same two crates showed 195 of 196 viable caught. entropa-mcp: 151 of 156 viable caught, 4 documented survivors (an earlier run, not repeated since). Every finished nightly run of the CI job for mutation testing and fuzz smoke since at least 2026-12-09 has failed, and the fuzz smoke steps behind the mutation step did not run then. The nightly coverage job fails too (seen 2026-12-28: no profile can be merged), so there is no current coverage figure. Neither is yet repaired.
 Everything runs in Docker (`tools/Dockerfile.dev`); Rust and Node are not installed on the build PC. Containers carry hard limits (24g memory, 12 CPUs, 4096 processes by default, overridable) and mutation runs use `--jobs 2 --timeout 30`: see docs/DEV-CONTAINER-LIMITS.md; `scripts/tests/container-limits.sh` proves them.
 
 ## Kinds of tests

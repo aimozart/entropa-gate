@@ -3,7 +3,9 @@
 use crate::detect::{scan_kind, Det, DetectCfg, ViewKind};
 use crate::policy::{parse_url, Engine, Limits, Mode, Policy, PolicyError, PolicyVerifier, Tier};
 use crate::record::{EvidenceRequest, RecordSink};
-use crate::views::{decoded, fold, strip, without_bare_returns, View};
+use crate::views::{
+    decoded, decoded_token, fold, shifted_base64, strip, without_bare_returns, View,
+};
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -893,21 +895,24 @@ fn address_parts(url: &str) -> Vec<&str> {
     }
     out
 }
-/// The parts of a leaf that are decoded one by one, each once, and whether every view of it counts or only what is decoded from it
-/// (its plain text was scanned with the whole leaf). The whole leaf is one token to the decoders, which none of them can read.
-fn parts_of(leaf: &str, kind: Parts) -> Vec<(String, bool)> {
-    let places: Vec<&str> = match kind {
-        Parts::None => return Vec::new(),
+/// The places of a leaf that are cut into pieces: a name or a type as a whole; the path, the query and the fragment of an address.
+fn places_of(leaf: &str, kind: Parts) -> Vec<&str> {
+    match kind {
+        Parts::None => Vec::new(),
         Parts::Label => vec![leaf],
         Parts::Address => {
             let rest = leaf.split_once("://").map_or(leaf, |(_, r)| r);
-            let Some(at) = rest.find(['/', '?', '#']) else {
-                return Vec::new();
-            };
-            // path, query and fragment: more of these signs may follow, and are cut like the others
-            rest[at..].splitn(3, ['?', '#']).collect()
+            // more of these signs may follow, and are cut like the others
+            rest.find(['/', '?', '#'])
+                .map(|at| rest[at..].splitn(3, ['?', '#']).collect())
+                .unwrap_or_default()
         }
-    };
+    }
+}
+/// The parts of a leaf that are decoded one by one, each once, and whether every view of it counts or only what is decoded from it
+/// (its plain text was scanned with the whole leaf). The whole leaf is one token to the decoders, which none of them can read.
+fn parts_of(leaf: &str, kind: Parts) -> Vec<(String, bool)> {
+    let places = places_of(leaf, kind);
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     let mut add = |text: &str, all: bool| {
@@ -1005,6 +1010,31 @@ fn scan_all(
                     raw: (0, l.text.len()),
                     view,
                 });
+            }
+        }
+        for place in places_of(&l.text, l.parts) {
+            // cut with its escapes undone, like the pieces
+            let text = unescaped(place).unwrap_or_else(|| place.to_string());
+            // paid for like the parts: once for what is read, and for every text that is decoded from it
+            let (texts, read) = shifted_base64(&text);
+            own.take(read)?;
+            for plain in texts {
+                own.take(plain.len())?;
+                let hits = scan_kind(&plain, ViewKind::Decoded, cfg);
+                let mut dets: Vec<Det> = hits.iter().map(|h| h.det).collect();
+                for word in plain.split_whitespace() {
+                    for d in decoded_token(word) {
+                        own.take(d.text.len())?;
+                        let hits = scan_kind(&d.text, ViewKind::Decoded, cfg);
+                        dets.extend(hits.iter().map(|h| h.det));
+                    }
+                }
+                found.extend(dets.into_iter().map(|det| Found {
+                    det,
+                    leaf: i,
+                    raw: (0, l.text.len()),
+                    view: ViewKind::Decoded,
+                }));
             }
         }
         if url.is_none() {

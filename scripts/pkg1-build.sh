@@ -97,6 +97,9 @@ fi
   echo "entropa-release sha256: $(sha256sum "$OUT/bin1/entropa-release" | cut -d' ' -f1)"
   echo "link: $(file -b "$OUT/bin1/entropa-gate")"
   echo "toolchain: $(rustc --version)"
+  # a static program holds parts of these, so another version of one gives other bytes
+  g=$(cc -dumpversion 2>/dev/null | cut -d. -f1)
+  echo "linker packages: $(dpkg-query -W -f='${Package} ${Version}; ' libc6-dev "gcc-$g" "libgcc-$g-dev" binutils 2>/dev/null || echo "not known (dpkg-query does not name all four here); $(cc --version 2>/dev/null | head -1)")"
   echo "keys: $keykind"
   if [ "$IMAGE" = yes ]; then echo "image tag: $TAG"; echo "image bytes: $SIZE"
   else echo "image: NOT built (--no-image was given); this package was made without its container image and nothing here says anything about one"; fi

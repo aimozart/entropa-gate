@@ -44,7 +44,8 @@ On two channels that one intruder would not hold together (for example the repos
 2. `scripts/release-rehearsal.sh --key-dir KEYS --out OUT`. It builds twice, signs, installs, checks with a verifier built from a clean checkout, and
    tries a changed copy. minisign needs the password twice, once for each assembly; the script says so on the terminal, and what you type is not shown.
    It publishes nothing. It needs Docker for the container steps. With `--no-image` it leaves them out and ends with `NOT COMPLETE` (exit 3).
-3. Compare the key lines it prints with the published ones. Then take the medium out.
+3. Compare the key lines it prints with the published ones. Then take the medium out. Copy four lines of the package's `report.txt` into the release notes: the two
+   programs' sha256, `toolchain` and `linker packages`. Without the last two nobody can build the same bytes (`docs/REPRODUCIBILITY.md`).
 4. Never publish an older package that does not hold the backup script (`node-backup.sh`) beside a newer one that does: an upgrade or
    rollback between the two is not tested.
 

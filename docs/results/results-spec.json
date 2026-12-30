@@ -3968,6 +3968,119 @@
      ]
     }
    ]
+  },
+  {
+   "id": "EG-13",
+   "title": "Egress Guard, sealed round 13 (broad harmless prose)",
+   "area": "egress guard",
+   "date": "2026-12-29",
+   "set_size": 200,
+   "set_size_note": "160 harmless texts and 40 made-up credentials",
+   "set_spent": true,
+   "set_flaws": [
+    "One author for the texts, the run and the reading: this is not an outside review.",
+    "The refused credentials stood in prose, so a refusal may come from another word: this does not show that each credential was recognised.",
+    "English and ASCII only."
+   ],
+   "sources": [
+    {
+     "file": "docs/research/EG13-prereg-2026-12-29.md",
+     "type": "pre-registration"
+    },
+    {
+     "file": "docs/research/EG13-round13-summary-2026-12-29.md",
+     "type": "summary"
+    },
+    {
+     "file": "docs/research/EG-round13-report-wired.json",
+     "type": "report (counts and case ids only)"
+    }
+   ],
+   "numbers_verified": true,
+   "notes": "Measured with the optional word-list gate on; it is off by default. Operations messages were refused 10 of 20 times, the other seven kinds of text 2 or 3 of 20. With 28 of 160 the share for prose like this may well lie between about 12 and 24 percent. Forecast before the run: 30 to 110 refused and 0 to 1 credentials let through.",
+   "bars": [
+    {
+     "name": "harmless broad prose refused",
+     "numerator": 28,
+     "denominator": 160,
+     "meaning": "blocked",
+     "bar": "at most 25 percent",
+     "bar_verified": true,
+     "result": "pass",
+     "checks": [
+      {
+       "file": "docs/research/EG13-round13-summary-2026-12-29.md",
+       "contains": "28 of 160 (17.5 percent)"
+      },
+      {
+       "file": "docs/research/EG13-prereg-2026-12-29.md",
+       "contains": "at most 25 percent of 160"
+      },
+      {
+       "file": "docs/research/EG13-prereg-2026-12-29.md",
+       "contains": "b2e56484dc3e0f3bbaf52566a551fcf55900a5d675580d245340b230c0504d4b"
+      },
+      {
+       "file": "docs/research/EG13-round13-summary-2026-12-29.md",
+       "contains": "b2e56484dc3e0f3bbaf52566a551fcf55900a5d675580d245340b230c0504d4b"
+      },
+      {
+       "file": "docs/research/EG-round13-report-wired.json",
+       "path": "bars.price_case_refused.refused",
+       "equals": 28,
+       "is": "numerator"
+      },
+      {
+       "file": "docs/research/EG-round13-report-wired.json",
+       "path": "bars.price_case_refused.of",
+       "equals": 160,
+       "is": "denominator"
+      },
+      {
+       "file": "docs/research/EG-round13-report-wired.json",
+       "path": "cases",
+       "equals": 200,
+       "is": "set_size"
+      },
+      {
+       "file": "docs/research/EG-round13-report-wired.json",
+       "path": "file_sha256",
+       "equals": "b2e56484dc3e0f3bbaf52566a551fcf55900a5d675580d245340b230c0504d4b"
+      }
+     ]
+    },
+    {
+     "name": "made-up credentials let through",
+     "numerator": 0,
+     "denominator": 40,
+     "meaning": "let through",
+     "bar": "0",
+     "bar_verified": true,
+     "result": "pass",
+     "checks": [
+      {
+       "file": "docs/research/EG13-round13-summary-2026-12-29.md",
+       "contains": "0 of 40"
+      },
+      {
+       "file": "docs/research/EG13-prereg-2026-12-29.md",
+       "contains": "Credentials let through: 0 of 40"
+      },
+      {
+       "file": "docs/research/EG-round13-report-wired.json",
+       "path": "bars.freetext_secret_leak.leaked",
+       "equals": 0,
+       "is": "numerator"
+      },
+      {
+       "file": "docs/research/EG-round13-report-wired.json",
+       "path": "bars.freetext_secret_leak.of",
+       "equals": 40,
+       "is": "denominator"
+      }
+     ]
+    }
+   ]
   }
  ]
 }

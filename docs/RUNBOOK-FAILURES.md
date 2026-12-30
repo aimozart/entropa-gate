@@ -15,8 +15,9 @@ GATE=/path/to/entropa-gate sh scripts/node-monitor.sh NODE_DIR --anchor ANCHOR -
 - It reads the whole ledger each time. Set the interval well above the seconds it prints.
 - `ANCHOR` is the file of `entropa-gate anchor export --dir NODE_DIR --out ANCHOR --signed`. Export one regularly, under a new name each
   time, and keep it on another machine; give the monitor the newest. Without one, a ledger that the key holder rewrote looks sound.
-- An anchor covers the decision ledger only. For a work ledger, note `records=` and `root=` of `entropa-gate work verify --dir NODE_DIR` on the other
-  machine, and give them as `--work-seen RECORDS:ROOT`.
+- An anchor covers the decision ledger only. For a work ledger, note `records=` and `root=` of the monitor's `work` line on the other
+  machine, and give them as `--work-seen RECORDS:ROOT`. Note them only when two runs, one after the other, give the same pair: while
+  an event is being recorded the two can belong to different sizes, and comparing with such a pair raises a false alarm.
 - It verifies the decision ledger and the work ledger. `evidence-ledger`, `council-ledger` and `approvals` it does **not** verify: it only names files
   set aside in them, and holds the first two against what a witness signed. Verify those with the program that writes them.
 - The limits (`--disk-warn 70`, `--disk-alarm 85`, `--max-behind`, `--max-quiet`, `--max-unwitnessed 0`) are starting points: set them from your own node.

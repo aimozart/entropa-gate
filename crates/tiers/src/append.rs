@@ -3,9 +3,9 @@
 //! a kill between the record line and the checkpoint line is repaired at the next write; a persistent OS lock (released when a process dies) serialises writers.
 
 use entropa_core::key_read::{open_lock, HeldLock};
-use entropa_core::transparency_log::{encode_record, Checkpoint, TransparencyLog};
+use entropa_core::transparency_log::{decode_record, encode_record, Checkpoint, TransparencyLog};
 use entropa_core::{CheckpointSigner, SignError};
-use entropa_ledger::{encode_event, sign_event, EventFields};
+use entropa_ledger::{encode_event, sign_event, verify_event, EventFields};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -188,10 +188,13 @@ impl IncrementalLedger {
                 );
             }
         }
-        let (rec_len, mut cp_len) = self.lens();
         let repaired = tlog.len() > covered;
         if repaired {
-            // a kill left records without a checkpoint: sign one over the current tree before anything else
+            self.check_uncovered(&rec_text, covered)?;
+        }
+        let (rec_len, mut cp_len) = self.lens();
+        if repaired {
+            // a kill left one record without a checkpoint: sign one over the current tree before anything else
             let cp = tlog
                 .checkpoint_with(
                     &Dyn(self.signer.as_ref()),
@@ -212,6 +215,34 @@ impl IncrementalLedger {
             },
             repaired,
         ))
+    }
+
+    /// What stands after the `covered` records of the last checkpoint is signed over only when it is what a stop between a
+    /// record line and its checkpoint leaves: one record, an event signed with this writer's key, encoded as this writer
+    /// encodes it, and not a record that is covered already.
+    fn check_uncovered(&self, rec_text: &str, covered: usize) -> Result<(), String> {
+        let look = |what: &str| Err(format!("{what}: a person must look at it"));
+        let mut tail = rec_text.lines().skip(covered);
+        let (Some(line), None) = (tail.next(), tail.next()) else {
+            return look("more than one record has no checkpoint");
+        };
+        if rec_text
+            .lines()
+            .take(covered)
+            .any(|l| l.eq_ignore_ascii_case(line))
+        {
+            return look("the record without a checkpoint is one that is covered already");
+        }
+        let bytes = hex::decode(line).map_err(|_| "a record line is not hex".to_string())?;
+        let own = decode_record(&bytes).is_ok_and(|(payload, _)| {
+            verify_event(&payload, &self.signer.pubkey_hex()).is_ok_and(|e| {
+                encode_record(&payload, Some(e.fields.kind.as_str())).is_ok_and(|b| b == bytes)
+            })
+        });
+        if !own {
+            return look("the record without a checkpoint is not an event of this writer");
+        }
+        Ok(())
     }
 
     fn write_line(&self, file: &str, line: &str) -> Result<(), String> {

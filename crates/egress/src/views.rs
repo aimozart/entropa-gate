@@ -180,6 +180,57 @@ fn b64_decode(t: &str) -> Option<Vec<u8>> {
         .decode(std)
         .ok()
 }
+/// What every base64 text inside `text` that holds a `/` decodes to, wherever it begins and ends: each stretch of base64 signs with a slash
+/// is decoded from each of its first four signs on, and one of the four falls in step with the text. There is a break where a text may
+/// begin, behind a slash that ends a group of four (inside a text of ASCII letters no group ends with one, only behind a `?`), and in
+/// place of a control character or of what is no text; breaks that follow each other are one. A `?` may as well be a letter of the
+/// text that is looked for, so where a break stands behind one, the same is given a second time without those breaks. With the number
+/// of signs read.
+pub(crate) fn shifted_base64(text: &str) -> (Vec<String>, usize) {
+    let (mut out, mut read) = (Vec::new(), 0);
+    for run in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '/'))) {
+        if !run.contains('/') {
+            continue;
+        }
+        read += run.len();
+        for shift in 0..4 {
+            let from = run.get(shift..).unwrap_or("");
+            // a last group of one sign is no base64, and one of two or three may be cut from a longer one
+            let whole = from.len() / 4 * 4;
+            let mut signs = from.get(..whole).unwrap_or("").to_string();
+            if from.len() - whole > 1 {
+                signs.push_str(from.get(whole..).unwrap_or(""));
+                signs.push_str(if from.len() - whole == 2 { "AA" } else { "A" });
+            }
+            let bytes = b64_decode(&signs).unwrap_or_default();
+            let groups = || bytes.chunks(3).zip(signs.as_bytes().chunks(4));
+            out.push(spaced(groups(), true));
+            if groups().any(|(three, _)| three.last() == Some(&b'?')) {
+                out.push(spaced(groups(), false));
+            }
+        }
+    }
+    (out, read)
+}
+/// The decoded groups as one text for [`shifted_base64`]: with or without a break behind a group whose last sign is a slash.
+fn spaced<'a>(groups: impl Iterator<Item = (&'a [u8], &'a [u8])>, behind_slash: bool) -> String {
+    let mut plain = Vec::new();
+    for (three, four) in groups {
+        let shown = |b: &u8| if b.is_ascii_control() { b' ' } else { *b };
+        plain.extend(three.iter().map(shown));
+        if behind_slash && four.last() == Some(&b'/') {
+            plain.push(b' ');
+        }
+    }
+    let mut one = String::with_capacity(plain.len());
+    for c in String::from_utf8_lossy(&plain).chars() {
+        let c = if c == '\u{fffd}' { ' ' } else { c };
+        if c != ' ' || !one.ends_with(' ') {
+            one.push(c);
+        }
+    }
+    one
+}
 fn b32_decode(t: &str) -> Option<Vec<u8>> {
     let t = t.trim_end_matches('=');
     if t.len() < 16
@@ -566,6 +617,13 @@ fn remove_regular_hyphens(s: &str, g: usize) -> Option<String> {
 /// The token-wise decoders run first, in a fixed order, and the whole-text candidates get only what they leave: however many whole-text
 /// candidates a text gives (hyphen groups, many lines), they can no longer use up the budget before a token is decoded.
 pub fn decoded(raw: &str) -> Vec<Decoded> {
+    decoded_by(raw, true)
+}
+/// The same for a text that can only be one encoded token: without rot13, reverse and the candidates of a whole text.
+pub(crate) fn decoded_token(raw: &str) -> Vec<Decoded> {
+    decoded_by(raw, false)
+}
+fn decoded_by(raw: &str, as_text: bool) -> Vec<Decoded> {
     let mut budget = raw.len().saturating_mul(4).saturating_add(1024);
     let mut out: Vec<Decoded> = Vec::new();
     let mut level: Vec<Decoded> = tokens(raw)
@@ -586,7 +644,7 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
             };
             for (a, b) in toks {
                 let tok = &item.text[a..b];
-                let simple: &[Dec] = if depth == 0 { SIMPLE } else { &[] };
+                let simple: &[Dec] = if depth == 0 && as_text { SIMPLE } else { &[] };
                 for (name, f) in STRUCTURAL.iter().chain(simple.iter()) {
                     if let Some(bytes) = f(tok) {
                         if !printable(&bytes) {
@@ -615,6 +673,8 @@ pub fn decoded(raw: &str) -> Vec<Decoded> {
             break;
         }
     }
-    leaf_candidates(raw, &mut budget, &mut out);
+    if as_text {
+        leaf_candidates(raw, &mut budget, &mut out);
+    }
     out
 }
