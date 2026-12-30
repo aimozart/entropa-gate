@@ -23,7 +23,8 @@ use entropa_ledger::{
     Severity, WorkCode, WorkMeta,
 };
 use entropa_nodecore::{
-    append_record_v2, append_v2_to, covered_records, open_verified, NodeError, Receipt, StoreStage,
+    append_record_v2, append_v2_to, covered_records, last_record_is_of, open_verified, NodeError,
+    Receipt, StoreStage,
 };
 use entropa_tokens::{verify_a_seen, Policy, RevocationsSeen, Trust};
 use serde_json::{json, Map, Value};
@@ -1177,6 +1178,7 @@ impl OpenLedger {
     ) -> Result<Receipt, NodeError> {
         let covered = covered_records(&self.store);
         let uncovered = covered < self.store.len();
+        last_record_is_of(&self.store, |k| k == Kind::WorkEvent)?;
         let r = append_v2_to(&mut self.store, signer, fields)?;
         if uncovered {
             self.events.retain(|_, i| *i < covered);

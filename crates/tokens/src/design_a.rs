@@ -103,9 +103,16 @@ fn signature_ok(t: &ParsedA, trust: &Trust) -> Result<(), Deny> {
 }
 
 /// The issuer re-issues a narrower token: `child` must not exceed the parent on any field; its `parent` is set to the parent's id.
-/// The parent must be a root: a token that is itself narrowed is not narrowed again (one level only).
+/// The parent must be a root: a token that is itself narrowed is not narrowed again (one level only). It must be signed with the same
+/// issuer key: a parent of another key is [`IssueError::KeyMismatch`], one with a wrong signature [`IssueError::BadSignature`].
 pub fn narrow_a(issuer: &Probe, parent: &[u8], child: &Claims) -> Result<Vec<u8>, IssueError> {
     let p = parse_a(parent).map_err(|_| IssueError::Parse)?;
+    let mut own = Trust::default();
+    own.add(&issuer.pubkey_hex());
+    signature_ok(&p, &own).map_err(|d| match d {
+        Deny::UnknownKey => IssueError::KeyMismatch,
+        _ => IssueError::BadSignature,
+    })?;
     // one level only: the verifier checks a child against its parent and never further, so a narrowed token is not narrowed again
     if p.claims.parent.is_some() {
         return Err(IssueError::Widened("parent"));

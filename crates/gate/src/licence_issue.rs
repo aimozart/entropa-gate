@@ -1,10 +1,11 @@
 //! Issuing a licence (feature `issue`, off in the client binary): the issuer key stays with the owner; this exists for the tests and the issuer tool.
-use crate::licence::{Claims, PRODUCT};
+use crate::licence::{check, Claims, Policy, PRODUCT};
 use entropa_core::Probe;
 use entropa_tokens::canon::{write, Json};
 use entropa_tokens::{digest, key_id_of};
 
-/// Sign the claims with the issuer key; returns the canonical licence bytes. Refuses claims that `check` would refuse as malformed in form.
+/// Sign the claims with the issuer key; returns the canonical licence bytes. Refuses claims whose form `check` refuses:
+/// the finished licence is given to `check` itself, at its first moment, before it is returned.
 pub fn issue(issuer: &Probe, c: &Claims) -> Option<Vec<u8>> {
     if c.product != PRODUCT {
         return None;
@@ -31,5 +32,12 @@ pub fn issue(issuer: &Probe, c: &Claims) -> Option<Vec<u8>> {
         return None;
     };
     o.push(("sig".into(), Json::Str(sig)));
-    Some(write(&Json::Object(o)))
+    let bytes = write(&Json::Object(o));
+    let at_its_start = Policy {
+        now: c.not_before,
+        tolerance_secs: 0,
+        require: None,
+    };
+    let read = check(&bytes, &issuer.pubkey_hex(), &at_its_start).ok()?;
+    (read == *c).then_some(bytes)
 }

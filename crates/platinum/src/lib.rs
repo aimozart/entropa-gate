@@ -401,19 +401,25 @@ pub fn write_checked(
     request: &str,
 ) -> Result<Value, WriteError> {
     let pk = signer.pubkey_hex();
-    let (fields, sub) = match ledger {
-        Ledger::Decisions => (entropa_nodecore::decision_fields(request, &pk), "ledger"),
+    let (fields, sub, holds): (_, _, fn(Kind) -> bool) = match ledger {
+        Ledger::Decisions => (
+            entropa_nodecore::decision_fields(request, &pk),
+            "ledger",
+            is_decision,
+        ),
         Ledger::Evidence => (
             entropa_nodecore::evidence_event(request, &pk),
             "evidence-ledger",
+            Kind::is_evidence,
         ),
         Ledger::Council => (
             entropa_nodecore::council_event(request, &pk),
             "council-ledger",
+            is_council_step,
         ),
     };
     let fields = fields.map_err(|e| WriteError::Request(e.to_string()))?;
-    append_fields(dir, sub, signer, &fields)
+    append_fields(dir, sub, signer, &fields, holds)
 }
 
 /// Validate one JSON request, append the signed event and a signed checkpoint; returns index, hash, size, root.
@@ -433,8 +439,9 @@ fn append_fields(
     sub: &str,
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
+    holds: fn(Kind) -> bool,
 ) -> Result<Value, WriteError> {
-    let r = entropa_nodecore::append(dir, sub, signer, fields).map_err(|e| match e {
+    let r = entropa_nodecore::append_of(dir, sub, signer, fields, holds).map_err(|e| match e {
         entropa_nodecore::NodeError::Invalid(m) => WriteError::Request(m),
         other => WriteError::Node(other.to_string()),
     })?;

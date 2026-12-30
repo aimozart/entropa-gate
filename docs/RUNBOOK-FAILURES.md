@@ -91,6 +91,13 @@ approvals ledger says `an approvals checkpoint does not verify` instead. First s
    backup that checks against your newest anchor, into a new directory (**drill**). Do not take the line out by hand and go on: without the line
    nobody can tell which records it covered.
 
+### Another ledger's files in the folder
+A node may sign several ledgers with one key, so a ledger in the wrong folder has right signatures. Before the program adds a record it
+looks whether the last record is one that ledger may hold. If not, the append is refused and the ledger stays as it is; a verify
+of that ledger fails too. The message names the kind of the last record. Usually a restore put a ledger into the folder of another one: stop
+the writers, copy the directory, and put each ledger back into its own folder. If nobody restored anything, do as in **As below**.
+Only the last record is looked at here. The approvals ledger has its own check and is not part of this one.
+
 `the check did not end within the time limit`: raise `--time-limit` if the ledger has grown, otherwise look at the disk.
 `exit 126` or `exit 127`: the program itself was not found or cannot run. The ledger was not looked at.
 

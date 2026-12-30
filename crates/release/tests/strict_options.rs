@@ -17,6 +17,7 @@ fn every_command_refuses_an_option_it_does_not_know_a_repeated_one_and_a_stray_w
         "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n",
     )
     .unwrap();
+    std::fs::write(top.join("sbom.json"), r#"{"bomFormat":"CycloneDX"}"#).unwrap();
     let run = |args: &[&str]| {
         let o = Command::new(env!("CARGO_BIN_EXE_entropa-release"))
             .args(args)
@@ -55,7 +56,7 @@ fn every_command_refuses_an_option_it_does_not_know_a_repeated_one_and_a_stray_w
             "--version",
             "1",
             "--sbom",
-            "Cargo.lock",
+            "sbom.json",
             "--key",
             "first.key",
             "--out",

@@ -612,6 +612,28 @@ pub mod cli {
             |(name, path): (String, PathBuf)| Ok((name, read_capped(&path, MAX_FILE_BYTES)?));
         names(dir, None)?.into_iter().map(read).collect()
     }
+    /// What is signed must not say something else than the folder: its VERSION file, when there is one, holds the version given, and
+    /// the SBOM is a JSON object that names its format. Whether the SBOM is complete is not looked at.
+    fn signs_what_is_there(
+        version: &str,
+        files: &[(String, Vec<u8>)],
+        sbom: &str,
+    ) -> Result<(), String> {
+        if let Some((_, there)) = files.iter().find(|(n, _)| n == "VERSION") {
+            if there.strip_suffix(b"\n").unwrap_or(there) != version.as_bytes() {
+                return Err(format!(
+                    "the VERSION file in the folder does not say {version}; nothing was signed"
+                ));
+            }
+        }
+        let v: Option<serde_json::Value> = serde_json::from_str(sbom).ok();
+        if v.is_none_or(|v| v["bomFormat"] != "CycloneDX") {
+            return Err(
+                "the sbom is not a JSON object with bomFormat CycloneDX; nothing was signed".into(),
+            );
+        }
+        Ok(())
+    }
     /// The files of a directory somebody else may have made, against the signed manifest: a file is opened only when it is listed, read
     /// only when it has the listed size, and never held in memory as a whole.
     fn check_files(dir: &Path, manifest: &Path, signed: &manifest::Signed) -> Result<(), String> {
@@ -769,6 +791,7 @@ pub mod cli {
                     let files = list(Path::new(&d))?;
                     let sbom_text = String::from_utf8(read_capped(Path::new(&sb), MAX_SBOM_BYTES)?)
                         .map_err(|_| "the sbom is not UTF-8".to_string())?;
+                    signs_what_is_there(&v, &files, &sbom_text)?;
                     let m =
                         manifest::build(&p, &v, &files, &sbom_text).map_err(|e| e.to_string())?;
                     let env = manifest::sign(&m, &probe).map_err(|e| e.to_string())?;
