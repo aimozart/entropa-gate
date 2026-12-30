@@ -7,7 +7,8 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 prefix="${HOME:-}/.local"; allow_root=0; older=0; ms_key=""; ml_key=""
-die() { echo "install refused: $*" >&2; exit 1; }
+word=install; [ "${ENTROPA_GATE_UPGRADE:-}" != 1 ] || word=upgrade
+die() { echo "$word refused: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --prefix) [ $# -ge 2 ] || die "--prefix needs a directory"; prefix=$2; shift 2 ;;
@@ -67,6 +68,12 @@ if [ "$older" = 0 ] && [ -n "$installed" ] && [ "$version" != "$installed" ] &&
   die "this package ($version) is older than the installed version ($installed); pass --allow-downgrade if you mean to go back, or use rollback.sh"
 fi
 
+# two builds can carry one version: the program is named by its sha256 too
+sum() { if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum < "$1") && echo "${h%% *}"; else echo unknown; fi; }
+short() { printf '%s\n' "$1" | cut -c1-12; }
+new=$(sum entropa-gate); old=""
+[ -z "$installed" ] || [ ! -f "$prefix/bin/entropa-gate" ] || old=$(sum "$prefix/bin/entropa-gate")
+
 # 2. install, only under the prefix. Every file is first written next to its place. They are renamed into place only when
 # all of them were written, in the order below and the record last; a failure leaves what was installed as it was.
 staged=""; moved=""; new_dirs=""
@@ -98,7 +105,7 @@ stage() { [ ! -d "$1" ] || die "$1 is a directory"; staged="$staged
 $1"; } # one path to a line: a prefix with spaces must never split into other paths
 put() { stage "$2"; cp "$1" "$2.new.$$"; chmod "$3" "$2.new.$$"; } # $1 source, $2 destination, $3 mode
 text() { stage "$2"; printf '%s\n' "$1" | tee "$2.new.$$" >/dev/null; } # $1 content, $2 destination
-# an earlier install with different binaries is saved first, so that rollback.sh can put it back
+# an earlier install with different binaries is saved first, with the scripts that came with it, so that rollback.sh can put it back
 if [ -f "$record" ] && [ -f "$prefix/bin/entropa-gate" ] && [ -f "$prefix/bin/entropa-release" ] &&
    { ! cmp -s entropa-gate "$prefix/bin/entropa-gate" || ! cmp -s entropa-release "$prefix/bin/entropa-release"; }; then
   command -v sha256sum >/dev/null 2>&1 || die "sha256sum is not installed (needed to save the installed version)"
@@ -107,7 +114,9 @@ $prev"; fi
   put "$prefix/bin/entropa-gate" "$prev/entropa-gate" 755
   put "$prefix/bin/entropa-release" "$prev/entropa-release" 755
   text "$installed" "$prev/VERSION"
-  sums=$(cd "$prev" && for f in entropa-gate entropa-release VERSION; do h=$(sha256sum < "$f.new.$$") || exit 1; echo "${h%% *}  $f"; done)
+  came=""
+  for f in uninstall.sh rollback.sh node-backup.sh; do if [ -f "$share/$f" ]; then put "$share/$f" "$prev/$f" 755; came="$came $f"; fi; done
+  sums=$(cd "$prev" && for f in entropa-gate entropa-release VERSION $came; do h=$(sha256sum < "$f.new.$$") || exit 1; echo "${h%% *}  $f"; done)
   text "$sums" "$prev/SHA256SUMS"
   saved=1
 fi
@@ -121,13 +130,15 @@ body=$(
   echo "entropa-gate install record v1"
   echo "prefix $prefix"
   echo "version $version"
+  echo "sha256 $new"
   echo "mode $mode"
   echo "file $prefix/bin/entropa-gate"
   echo "file $prefix/bin/entropa-release"
   echo "file $share/uninstall.sh"
   echo "file $share/rollback.sh"
   echo "file $share/node-backup.sh"
-  if [ -n "$saved" ]; then for f in entropa-gate entropa-release VERSION SHA256SUMS; do echo "file $prev/$f"; done; fi
+  if [ -n "$saved" ]; then for f in entropa-gate entropa-release VERSION SHA256SUMS uninstall.sh rollback.sh node-backup.sh; do
+    if [ -f "$prev/$f" ] || [ -f "$prev/$f.new.$$" ]; then echo "file $prev/$f"; fi; done; fi
   { printf '%s\n' "$old_dirs"; printf '%s\n' "$new_dirs"; } | sed '/^$/d' | LC_ALL=C sort -u | sed 's/^/dir /'
 )
 text "$body" "$record"
@@ -144,7 +155,11 @@ done
 trap - EXIT
 for p in $staged; do rm -f "$p.old.$$"; done
 IFS=$oifs; set +f
-echo "installed entropa-gate $version into $prefix/bin (verified: $mode)"
+echo "installed entropa-gate $version into $prefix/bin (verified: $mode), sha256 $(short "$new")"
+if [ -z "$old" ]; then :
+elif [ "$old" = unknown ]; then echo "it replaced entropa-gate $installed, sha256 unknown"
+elif [ "$old" = "$new" ]; then echo "this very program was already in place"
+else echo "it replaced entropa-gate $installed, sha256 $(short "$old")"; fi
 case ":${PATH:-}:" in *":$prefix/bin:"*) ;; *) echo "$prefix/bin is not on your PATH. Add this line to your shell profile (this installer never edits it):"; echo "  export PATH=\"$prefix/bin:\$PATH\"" ;; esac
 echo "uninstall: sh $share/uninstall.sh   (the installed copy; it removes only what this installer installed, never your keys or ledgers)"
 echo "back up a node: sh $share/node-backup.sh backup DIR ARCHIVE   (the archive holds the private key)"

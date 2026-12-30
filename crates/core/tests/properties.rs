@@ -4,7 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use entropa_core::merkle::{
-    consistency_proof, inclusion_proof, leaf_hash, root, verify_consistency, verify_inclusion,
+    consistency_proof, inclusion_proof, leaf_hash, node_hash, root, verify_consistency,
+    verify_inclusion,
 };
 use entropa_core::transparency_log::{verify_receipt, TransparencyLog};
 use entropa_core::Probe;
@@ -15,6 +16,14 @@ fn records() -> impl Strategy<Value = Vec<Vec<u8>>> {
 }
 
 proptest! {
+    /// Which of two hashes is the left one is part of the pair: the other way round is another hash, and so another tree.
+    #[test]
+    fn a_pair_the_other_way_round_is_another_hash(a in any::<[u8; 32]>(), b in any::<[u8; 32]>()) {
+        prop_assume!(a != b);
+        prop_assert_ne!(node_hash(&a, &b), node_hash(&b, &a));
+        prop_assert_ne!(root(&[a, b]), root(&[b, a]));
+    }
+
     #[test]
     fn every_leaf_has_a_valid_inclusion_proof_and_a_tampered_one_fails(recs in records(), pick in any::<prop::sample::Index>()) {
         let leaves: Vec<_> = recs.iter().map(|r| leaf_hash(r)).collect();

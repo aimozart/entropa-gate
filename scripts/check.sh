@@ -19,6 +19,7 @@ scripts/check-site-links.sh
 scripts/tests/windows-names.sh
 scripts/tests/one-serve-layer.sh
 scripts/tests/pkg1-atomic.sh
+scripts/tests/pkg1-which-build.sh
 scripts/tests/child-kill-check.sh
 scripts/tests/gitattributes-lf.sh
 scripts/tests/cfg-unix.sh
@@ -52,6 +53,8 @@ scripts/tests/container-limits.sh
 scripts/tests/container-caps.sh
 scripts/tests/mutants-speed.sh
 scripts/tests/mutants-output-dir.sh
+scripts/tests/ci-nightly.sh
+scripts/tests/mutants-verdict.sh
 scripts/tests/fuzz-locks-agree.sh
 scripts/tests/build-admin-ui-retry.sh
 scripts/tests/gitignore-baseline.sh

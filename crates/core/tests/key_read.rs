@@ -18,6 +18,21 @@ fn k1_a_missing_file_and_a_directory_are_refused() {
 }
 
 #[test]
+fn k1b_what_is_there_but_cannot_be_opened_or_is_no_text_is_neither_missing_nor_a_directory() {
+    let d = dir("k1b");
+    let p = d.join("key");
+    std::fs::write(&p, [0xff, 0xfe, 0x00, 0x41]).unwrap();
+    assert_eq!(read_checked(&p, |_| true), KeyRead::Unreadable, "no text");
+    // a name longer than any file system takes: an error that is neither of the two with a word of their own
+    #[cfg(unix)]
+    assert_eq!(
+        read_checked(&d.join("k".repeat(5000)), |_| true),
+        KeyRead::Unreadable,
+        "a name that cannot be"
+    );
+}
+
+#[test]
 fn k2_the_check_decides_and_a_private_file_is_read() {
     let d = dir("k2");
     let p = d.join("key");

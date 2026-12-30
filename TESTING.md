@@ -27,8 +27,17 @@ Where the release counts come from: `cargo test --release --offline --locked`, r
 ./scripts/secret-scan.sh      # gitleaks over the tree and full history
 ```
 
-Mutation results. entropa-core and entropa-kms on main, 2026-12-28: 490 changes, 366 caught, 94 missed, 28 did not build, 2 ran out of time (85 of the 94 are in cloud key code that this run does not compile, so they were not tested either way; 9 are in core, two of those in a test helper). In October 2026 the same two crates showed 195 of 196 viable caught. entropa-mcp: 151 of 156 viable caught, 4 documented survivors (an earlier run, not repeated since). Every finished nightly run of the CI job for mutation testing and fuzz smoke since at least 2026-12-09 has failed, and the fuzz smoke steps behind the mutation step did not run then. The nightly coverage job fails too (seen 2026-12-28: no profile can be merged), so there is no current coverage figure. Neither is yet repaired.
+Mutation results. entropa-core and entropa-kms on main, 2026-12-28: 490 changes, 366 caught, 94 missed, 28 did not build, 2 ran out of time (85 of the 94 are in cloud key code that this run does not compile, so they were not tested either way; 9 are in core, two of those in a test helper). In October 2026 the same two crates showed 195 of 196 viable caught. entropa-mcp: 151 of 156 viable caught, 4 documented survivors (an earlier run, not repeated since). Every finished nightly run of the CI job for mutation testing and fuzz smoke since at least 2026-12-09 has failed, and the fuzz smoke steps behind the mutation step did not run then. The nightly coverage job fails too (seen 2026-12-28: no profile can be merged), so there is no current coverage figure. Both are repaired in the code (next section); until a nightly run has shown it, neither has a new figure.
 Everything runs in Docker (`tools/Dockerfile.dev`); Rust and Node are not installed on the build PC. Containers carry hard limits (24g memory, 12 CPUs, 4096 processes by default, overridable) and mutation runs use `--jobs 2 --timeout 30`: see docs/DEV-CONTAINER-LIMITS.md; `scripts/tests/container-limits.sh` proves them.
+
+## Mutation testing: where it stands
+What the 94 missed changes of 2026-12-28 were:
+
+- 85 in the two cloud clients of entropa-kms. The run did not turn on the features `aws` and `gcp`, so that code was not compiled and no test could have caught a change in it. With the features on, the tests of that day caught 44 and missed 35; 6 do not compile.
+- 7 in entropa-core: 4 in the check that a chain of checkpoints stays with one ledger and one format, 3 in reading a key file. Tests of other crates run that code, but the run gives a change only to the tests of its own crate.
+- 2 in a stand-in signer that only tests use.
+
+Tests for all of them are added, and each of the 94 changes was made again by hand: every one that compiles is caught. The nightly run now builds entropa-kms with all its features, runs each crate and each fuzz target on a machine of its own, and keeps its lists of missed changes as a download of the run. A new total is stated here only from such a run. The coverage run failed because tests start children under a file size limit, which cut their coverage profiles too, and one broken profile ends the run. Those children (7 places in 5 test files) now write none; the run says so, and what only they run counts as not covered. The cloud clients are tested against a stand-in service on the loopback address; the metadata server that gives a token on Cloud Run is not.
 
 ## Kinds of tests
 - Unit tests next to the code, written red first (evidence of each red run is under `docs/evidence/`).

@@ -1,0 +1,5 @@
+# The changes of the verdict mutation run (scripts/mutants-verdict.sh) that do not build, so that no test ever sees them. Each was
+# looked at by a person: the comment line above it says why no form of it builds. The run fails for one that is not named here, and for
+# one named here that builds now or is gone. One line each, as in unviable.txt but without line and column:
+#   crates/PATH.rs: CHANGE
+# A change that is there twice in one file (in two places) is named twice.

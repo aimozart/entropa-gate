@@ -56,7 +56,7 @@ fn o3_a_final_write_that_is_cut_short_still_says_not_a_report() {
     std::process::Command::new("sh")
         .args([
             "-c",
-            "ulimit -c 0; ulimit -f 4; exec \"$0\" --exact cut_short_child --ignored",
+            "export LLVM_PROFILE_FILE=/dev/null; ulimit -c 0; ulimit -f 4; exec \"$0\" --exact cut_short_child --ignored",
         ])
         .arg(me)
         .env("ONCE_FILE_AT", &p)

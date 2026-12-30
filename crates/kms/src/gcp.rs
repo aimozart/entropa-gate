@@ -116,12 +116,17 @@ pub fn access_token(timeout: Duration) -> Result<String, KmsError> {
 /// The network client.
 pub struct GcpKmsClient {
     cfg: GcpKmsConfig,
+    /// The service's address: always [`API`], but for this crate's own tests.
+    api: String,
 }
 
 impl GcpKmsClient {
     /// Build from a parsed configuration.
     pub fn new(cfg: GcpKmsConfig) -> Self {
-        Self { cfg }
+        Self {
+            cfg,
+            api: API.to_string(),
+        }
     }
 
     fn token(&self) -> Result<String, KmsError> {
@@ -155,8 +160,8 @@ impl GcpKmsClient {
 impl KmsClient for GcpKmsClient {
     fn public_key_raw(&self) -> Result<Vec<u8>, KmsError> {
         let url = format!(
-            "{API}/{}/publicKey?publicKeyFormat={PUBLIC_KEY_FORMAT}",
-            self.cfg.key_version
+            "{}/{}/publicKey?publicKeyFormat={PUBLIC_KEY_FORMAT}",
+            self.api, self.cfg.key_version
         );
         parse_public_key_response(&self.call(reqwest::blocking::Client::new().get(url))?)
     }
@@ -165,11 +170,106 @@ impl KmsClient for GcpKmsClient {
         if msg.len() > RAW_SIGN_LIMIT_BYTES {
             return Err(KmsError("message exceeds the raw signing limit".into()));
         }
-        let url = format!("{API}/{}:asymmetricSign", self.cfg.key_version);
+        let url = format!("{}/{}:asymmetricSign", self.api, self.cfg.key_version);
         let req = reqwest::blocking::Client::new()
             .post(url)
             .header("Content-Type", "application/json")
             .body(sign_request_body(msg));
         parse_sign_response(&self.call(req)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loopback::serve;
+
+    const KEY: &str = "projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1";
+    const PK: &str = include_str!("../tests/vectors/gcp_publickey.json");
+    const SIG: &str = include_str!("../tests/vectors/gcp_sign.json");
+    const JSON: &str = "application/json";
+
+    fn from(v: &str) -> Result<GcpKmsConfig, KmsError> {
+        GcpKmsConfig::from_vars(|k| (k == "ENTROPA_GCP_KMS_KEY").then(|| v.to_string()))
+    }
+    /// A client that asks `api`; the token is the one of the environment, set here for every test of this file alike.
+    fn client(api: String) -> GcpKmsClient {
+        std::env::set_var("GCP_ACCESS_TOKEN", " synthetic-token ");
+        let mut c = GcpKmsClient::new(from(KEY).unwrap());
+        assert_eq!(c.api, "https://cloudkms.googleapis.com/v1");
+        c.api = api;
+        c
+    }
+
+    #[test]
+    fn t1_every_part_of_the_key_name_is_checked() {
+        assert_eq!(from(&format!(" {KEY} ")).unwrap().key_version, KEY);
+        for (what, v) in [
+            ("a blank", KEY.replace("/p/", "/p q/")),
+            ("a question mark", KEY.replace("/k/", "/k?x=1/")),
+            ("a dot", KEY.replace("/r/", "/../")),
+            ("an empty part", KEY.replace("/l/", "//")),
+            ("one part more", format!("{KEY}/x")),
+        ] {
+            assert!(from(&v).is_err(), "{what}: {v}");
+        }
+    }
+
+    #[test]
+    fn t2_the_public_key_is_asked_for_with_the_token_and_read() {
+        let (at, asked) = serve(vec![("200 OK", JSON, PK.to_string())]);
+        let key = client(at).public_key_raw().unwrap();
+        assert_eq!(key, parse_public_key_response(PK).unwrap());
+        let r = asked.recv().unwrap();
+        assert_eq!(
+            r.line,
+            format!("GET /{KEY}/publicKey?publicKeyFormat=NIST_PQC HTTP/1.1")
+        );
+        assert!(
+            r.head
+                .lines()
+                .any(|h| h == "authorization: bearer synthetic-token"),
+            "{}",
+            r.head
+        );
+    }
+
+    #[test]
+    fn t3_a_message_up_to_the_limit_is_sent_and_its_signature_read_and_a_longer_one_is_not_sent() {
+        let answer = || ("200 OK", JSON, SIG.to_string());
+        let (at, asked) = serve(vec![answer(), answer()]);
+        let c = client(at);
+        assert!(c.sign_raw(&vec![7; RAW_SIGN_LIMIT_BYTES + 1]).is_err());
+        for n in [RAW_SIGN_LIMIT_BYTES, 3] {
+            let msg = vec![7u8; n];
+            assert_eq!(
+                c.sign_raw(&msg).unwrap(),
+                parse_sign_response(SIG).unwrap(),
+                "{n} bytes"
+            );
+            let r = asked.recv().unwrap();
+            assert_eq!(r.line, format!("POST /{KEY}:asymmetricSign HTTP/1.1"));
+            assert_eq!(
+                r.body,
+                sign_request_body(&msg),
+                "the first request asks for {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn t4_an_error_answer_is_refused_by_its_status_and_its_text_is_not_repeated() {
+        let body = r#"{"error":{"status":"PERMISSION_DENIED","message":"synthetic-detail"}}"#;
+        let (at, _asked) = serve(vec![
+            ("403 Forbidden", JSON, body.to_string()),
+            // a whole key in an error answer is not a key
+            ("500 Internal Server Error", JSON, PK.to_string()),
+        ]);
+        let c = client(at);
+        let e = c.public_key_raw().unwrap_err().to_string();
+        assert!(e.contains("HTTP 403 PERMISSION_DENIED"), "{e}");
+        assert!(!e.contains("synthetic-detail"), "{e}");
+        let e = c.public_key_raw().unwrap_err().to_string();
+        assert!(e.contains("HTTP 500"), "{e}");
     }
 }

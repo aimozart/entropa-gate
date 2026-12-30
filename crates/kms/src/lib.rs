@@ -11,6 +11,8 @@ pub mod aws;
 
 #[cfg(feature = "gcp")]
 pub mod gcp;
+#[cfg(all(test, any(feature = "aws", feature = "gcp")))]
+mod loopback;
 
 use entropa_core::signer::RAW_SIGN_LIMIT_BYTES;
 use entropa_core::{CheckpointSigner, SignError};
