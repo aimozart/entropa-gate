@@ -42,6 +42,8 @@ case "$cmd" in
     [ -d "$a/ledger" ] || die "not a node directory: $a"
     # what stands in the place of a key is named as the program names it; an empty folder is nothing
     there() { [ -h "$1" ] || [ -f "$1" ] || { [ -e "$1" ] && [ -n "$(ls -A "$1" 2>&1)" ]; }; }
+    # as the program says it, before anything is copied
+    [ ! -e "$a/platinum.key" ] || [ -f "$a/platinum.key" ] || die "cannot read the key file: platinum.key is a folder or another thing that is no file"
     if ! there "$a/platinum.key"; then
       for k in decisions evidence council; do
         ! there "$a/$k.key" || die "a node of entropa-platinum with a key for each ledger ($k.key), which entropa-gate does not read: this script cannot check or back it up; if it had a shared platinum.key too, put that one back"

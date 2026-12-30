@@ -15,6 +15,20 @@ const USAGE: &str = "usage: entropa-platinum names DIR --tenant NAME|--no-tenant
 /// The setting of a server that shares its storage with others.
 const LEASE_SETTING: &str = "PLATINUM_LEASE_BUCKET";
 
+/// Refuses a command that writes into a ledger's folder where a writer lease is set, or the setting is no text: the file lock does not reach
+/// another machine, and no command holds the lease.
+pub fn no_lease() -> Result<(), String> {
+    let set = std::env::var_os(LEASE_SETTING)
+        .is_some_and(|v| v.to_str().is_none_or(|v| !v.trim().is_empty()));
+    if set {
+        return Err(format!(
+            "{LEASE_SETTING} is set: only the server holds the writer lease, so in this release no other command writes into a ledger on shared \
+             storage (log, log-evidence, log-council, names, word, and an export that asks witnesses); send it to the server"
+        ));
+    }
+    Ok(())
+}
+
 struct Platinum;
 
 impl Program for Platinum {
@@ -29,15 +43,7 @@ impl Program for Platinum {
         node_signer_for(dir, Ledger::Decisions).map_err(NodeError::Io)
     }
     fn ready(&self, _dir: &Path, _ledger: LedgerKind, _body: &BodyV2) -> Result<(), NodeError> {
-        // the file lock does not reach another machine, and these commands hold no lease
-        let set = std::env::var_os(LEASE_SETTING)
-            .is_some_and(|v| v.to_str().is_none_or(|v| !v.trim().is_empty()));
-        if set {
-            return Err(NodeError::Io(format!(
-                "{LEASE_SETTING} is set: the names and words of a node on shared storage with a writer lease cannot be written in this release"
-            )));
-        }
-        Ok(())
+        no_lease().map_err(NodeError::Io)
     }
     fn error_text(&self, e: NodeError) -> String {
         format!("error: {}", error_text(e))

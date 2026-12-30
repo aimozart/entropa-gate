@@ -683,3 +683,90 @@ fn nm16_two_programs_put_the_lock_folder_back_at_once_and_every_answer_counts() 
     }
     sound(&d, records);
 }
+
+// Unix only: builds a value from raw bytes
+#[cfg(unix)]
+#[test]
+fn nm17_a_request_is_not_logged_by_a_command_beside_a_writer_lease() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = node("nm17");
+    let dir = d.to_str().unwrap();
+    let mut records = 0;
+    for named in [false, true] {
+        if named {
+            names(&d);
+            records += 1;
+        }
+        let was = all(&d);
+        for bucket in [&b"a-bucket"[..], b"a\xff"] {
+            let mut c = command(&["log", dir]);
+            c.env("PLATINUM_LEASE_BUCKET", std::ffi::OsStr::from_bytes(bucket));
+            let (code, out, err) = run_with(c, &request(1, "nl_query"));
+            assert_eq!((code, out.as_str()), (1, ""), "{err}");
+            // the sentence of the two other commands
+            let mut c = command(&["word", dir, "--list", "label", "--word", "x-a", "--forever"]);
+            c.env("PLATINUM_LEASE_BUCKET", std::ffi::OsStr::from_bytes(bucket));
+            let theirs = run_with(c, "").2;
+            assert!(err.contains("PLATINUM_LEASE_BUCKET"), "{err}");
+            assert!(!named || err == theirs, "{err}{theirs}");
+            assert!(all(&d) == was);
+        }
+        // empty is not set, as for the server
+        let mut c = command(&["log", dir]);
+        c.env("PLATINUM_LEASE_BUCKET", " ");
+        assert_eq!(run_with(c, &request(1, "nl_query")).0, 0);
+        records += 1;
+        sound(&d, records);
+    }
+}
+
+#[test]
+fn nm18_no_command_writes_into_a_ledger_beside_a_writer_lease() {
+    const EVIDENCE: &str = r#"{"kind":"evidence.change","label":"deploy","decision":"info","reason":"check_passed","control":"hitrust_10_sdlc","total":1,"passed":1,"flagged":0,"detail":"d","run_id":"r"}"#;
+    const COUNCIL: &str = r#"{"label":"council_session","actor":"scheduler-agent","decision":"info","reason":"none","subject":"s","session_id":"i"}"#;
+    let d = node("nm18");
+    run(&d, "keys-add", &["council"], "");
+    let decision = request(1, "nl_query");
+    let logs = [
+        ("log", decision.as_str()),
+        ("log-evidence", EVIDENCE),
+        ("log-council", COUNCIL),
+    ];
+    for (cmd, body) in logs {
+        let (code, _, err) = run(&d, cmd, &[], body);
+        assert_eq!(code, 0, "{cmd}: {err}");
+    }
+    let was = all(&d);
+    let beside = |cmd: &str, witnesses: &str, body: &str| {
+        let mut c = command(&[cmd, d.to_str().unwrap()]);
+        c.env("PLATINUM_LEASE_BUCKET", "a-bucket")
+            .env("WITNESS_URLS", witnesses);
+        run_with(c, body)
+    };
+    let mut said = std::collections::BTreeSet::new();
+    let mut refused = |cmd: &str, witnesses: &str, body: &str| {
+        let (code, out, err) = beside(cmd, witnesses, body);
+        assert_eq!((code, out.as_str()), (1, ""), "{cmd}: {err}");
+        assert!(err.contains("PLATINUM_LEASE_BUCKET"), "{cmd}: {err}");
+        assert!(all(&d) == was, "{cmd}");
+        said.insert(err);
+    };
+    for (cmd, body) in logs {
+        refused(cmd, "", body);
+    }
+    // an export asks the witnesses that are named, and keeps their statements in the ledger's folder
+    let exports = ["export-decisions", "export-evidence", "export-council"];
+    for cmd in exports {
+        refused(cmd, "http://127.0.0.1:9", "");
+    }
+    assert_eq!(said.len(), 1, "{said:?}");
+    // what only reads goes on
+    for cmd in exports
+        .iter()
+        .chain(&["verify", "verify-evidence", "verify-council"])
+    {
+        let (code, _, err) = beside(cmd, "", "");
+        assert_eq!(code, 0, "{cmd}: {err}");
+    }
+    assert!(all(&d) == was);
+}

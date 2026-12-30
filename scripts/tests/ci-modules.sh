@@ -11,6 +11,7 @@
 #     does a base that is not known; a file moved out of a module counts for the module that lost it; a long list of files is read
 #     whole; a list of modules that cannot be read is an error, in changed.sh, in the workflow's own step and in run-changed.sh;
 #  6. every crate is in exactly one module, and a missing tool fails a test there instead of skipping it.
+#  7. scripts/deploy-evidence.sh says on stderr when a receipt was not recorded, and the deploy goes on.
 # Part 1 is also run on lists with one thing wrong. Parts 2 to 4 run module.sh in a scratch folder with a stand-in for cargo, part 5
 # runs changed.sh in a scratch repository.
 set -uo pipefail
@@ -175,4 +176,13 @@ for broken in 'not json' '{}'; do
   (cd "$c" && bash scripts/ci/run-changed.sh) >/dev/null 2>&1 && bad "5 run-changed.sh passes with it" || ok "5 and fails run-changed.sh"
 done
 grep -qF '".github/workflows/modules.yml"' .github/workflows/modules.yml && ok "5 the workflow starts when it is changed itself" || bad "5 a change to the workflow does not start it"
+
+# a program that refuses, on a node that is there
+printf '#!/bin/sh\ncat >/dev/null\nexit "$STUB_LOGS"\n' > "$tmp/bin/entropa-platinum"; chmod +x "$tmp/bin/entropa-platinum"
+mkdir "$tmp/evidence"; echo key > "$tmp/evidence/evidence.key"
+for logs in 0 1; do
+  said="$(STUB_LOGS=$logs EVIDENCE_DIR="$tmp/evidence" PATH="$tmp/bin:$PATH" bash scripts/deploy-evidence.sh "a deploy" 2>&1 >"$tmp/out")"; rc=$?
+  want=$([ $logs = 0 ] || echo "(receipt not recorded)")
+  { [ $rc -eq 0 ] && [ ! -s "$tmp/out" ] && [ "$said" = "$want" ]; } && ok "7 a deploy goes on, and says '$want'" || bad "7 a deploy whose program ends with $logs: exit $rc, said '$said'"
+done
 exit $fail

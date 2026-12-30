@@ -1,8 +1,9 @@
 //! `entropa-platinum` command line (see the library docs).
 use entropa_platinum::{
     export_council, export_decisions, export_evidence, init, keys_add, keys_add_note, keys_check,
-    log, log_council, log_evidence, node_signer_for, owner_command, sweep_key_copies,
-    verify_council_with, verify_evidence_with, verify_with_names, Ledger, Res,
+    log, log_council, log_evidence, no_lease, node_signer_for, owner_command, sweep_key_copies,
+    verify_council_with, verify_evidence_with, verify_with_names, witness_urls_from_env, Ledger,
+    Res,
 };
 
 /// The key-writing commands first sweep the node directory for leftover temporary key copies and print one line per name.
@@ -10,6 +11,14 @@ fn sweep(dir: &str) {
     for l in sweep_key_copies(Path::new(dir)) {
         let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{l}\n").as_bytes());
     }
+}
+
+/// An export keeps what the witnesses say in the ledger's folder: with witnesses named it is a command that writes.
+fn reads_only() -> Res<()> {
+    if witness_urls_from_env()?.is_empty() {
+        return Ok(());
+    }
+    no_lease()
 }
 use std::io::Read;
 use std::path::Path;
@@ -30,28 +39,28 @@ fn main() {
             let _ = std::io::stdin()
                 .take(2 * 1024 * 1024 + 4096)
                 .read_to_string(&mut s);
-            log(Path::new(d), &s).map(|v| v.to_string())
+            no_lease().and_then(|()| log(Path::new(d), &s)).map(|v| v.to_string())
         }
         (Some("log-evidence"), Some(d)) => {
             let mut s = String::new();
             let _ = std::io::stdin()
                 .take(2 * 1024 * 1024 + 4096)
                 .read_to_string(&mut s);
-            log_evidence(Path::new(d), &s).map(|v| v.to_string())
+            no_lease().and_then(|()| log_evidence(Path::new(d), &s)).map(|v| v.to_string())
         }
         (Some("log-council"), Some(d)) => {
             let mut s = String::new();
             let _ = std::io::stdin()
                 .take(2 * 1024 * 1024 + 4096)
                 .read_to_string(&mut s);
-            log_council(Path::new(d), &s).map(|v| v.to_string())
+            no_lease().and_then(|()| log_council(Path::new(d), &s)).map(|v| v.to_string())
         }
         (Some(c @ ("verify" | "verify-evidence" | "verify-council")), Some(d)) => {
             verify_cmd(c, Path::new(d), &args[2..])
         }
-        (Some("export-council"), Some(d)) => export_council(Path::new(d)).map(|v| v.to_string()),
-        (Some("export-evidence"), Some(d)) => export_evidence(Path::new(d)).map(|v| v.to_string()),
-        (Some("export-decisions"), Some(d)) => export_decisions(Path::new(d)).map(|v| v.to_string()),
+        (Some("export-council"), Some(d)) => reads_only().and_then(|()| export_council(Path::new(d))).map(|v| v.to_string()),
+        (Some("export-evidence"), Some(d)) => reads_only().and_then(|()| export_evidence(Path::new(d))).map(|v| v.to_string()),
+        (Some("export-decisions"), Some(d)) => reads_only().and_then(|()| export_decisions(Path::new(d))).map(|v| v.to_string()),
         (Some("pubkey"), Some(d)) => {
             let ledger = match args.get(2) {
                 None => Some(Ledger::Decisions),

@@ -11,6 +11,7 @@ bad() { echo "FAIL $1"; fail=1; }
 t="$(mktemp -d)"
 mkdir -p "$t/root" "$t/bin" "$t/home"
 cp -r "$here" "$t/root/scripts"
+echo "# none" > "$t/root/scripts/mutants-endless.txt" # the changes below are made up (scripts/tests/mutants-endless.sh)
 # docker: the image is present; `run` does what the run needs of cargo mutants: --list prints the changes, --shard k/n writes the
 # report of every n-th change from the k-th. FAKE=missed|timeout|baseline makes a part end so.
 cat > "$t/bin/docker" <<'D'

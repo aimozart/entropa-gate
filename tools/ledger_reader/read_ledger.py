@@ -7,9 +7,10 @@ the numbers in z, is not covered by a test; mldsa65_verify.py says why.
 
 Run: python3 read_ledger.py LEDGER_FOLDER decisions|work PUBLIC_KEY_HEX_OR_FILE
 Prints `OK records=N checkpoints=N` and then what it read, what it checked and what it did not (exit 0), or `REFUSED ...` with the first fault
+or what could not be read
 (exit 1; nothing after it was looked at); exit 2 for wrong arguments.
 With `--many` alone it reads lines of the three arguments from standard input, parted by tabs, and prints the first line for each."""
-import collections, functools, json, pathlib, re, sys
+import collections, functools, json, os, pathlib, re, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from blake3_pure import blake3  # noqa: E402
@@ -269,7 +270,10 @@ class Owner:
 # ---- files
 
 def lines(path, limit):
-    data = path.read_bytes() if path.is_file() else b""
+    # a file that is not there holds no line; a folder, or a link to nowhere, in its place is something else
+    there = path.is_file()
+    need(there or not os.path.lexists(path), f"{path.name}: not a file")
+    data = path.read_bytes() if there else b""
     need(data == b"" or data.endswith(b"\n"), f"{path.name}: a cut last line")
     out = data.split(b"\n")[:-1]
     need(all(len(x) <= limit for x in out), f"{path.name}: a line is too long")
@@ -395,19 +399,37 @@ def read(folder, ledger, pubkey_hex):
 
 
 def verdict(folder, ledger, key):
+    """The first line and the rest of what is said. Whatever cannot be read is refused by name, never an error of this program."""
     try:
+        need(ledger in LISTS_OF, "the kind of ledger is neither decisions nor work")
         if len(key) < 1000 and pathlib.Path(key).is_file():
             key = pathlib.Path(key).read_text().strip()
         need(hex_of(3904)(key), "not an ML-DSA-65 public key")
         return read(folder, ledger, key)
     except Refused as why:
         return f"REFUSED {why}", ""
+    except OSError as e:
+        return f"REFUSED a file cannot be read: {e.strerror or type(e).__name__}", ""
+    except ValueError as e:
+        # a name with a zero byte, or a key file that is not text
+        return f"REFUSED a name or a key file is not text: {type(e).__name__}", ""
+
+
+def answer(line):
+    """The first line for one line of `--many`."""
+    parts = line.rstrip(b"\r\n").split(b"\t")
+    if len(parts) != 3:
+        return "REFUSED not three arguments parted by tabs"
+    try:
+        return verdict(*(p.decode("utf-8") for p in parts))[0]
+    except UnicodeDecodeError:
+        return "REFUSED the arguments are not text"
 
 
 def main(argv):
     if argv[1:] == ["--many"]:
-        for line in sys.stdin:
-            print(verdict(*line.rstrip("\n").split("\t"))[0], flush=True)
+        for line in sys.stdin.buffer:
+            print(answer(line), flush=True)
         return 0
     if len(argv) != 4 or argv[2] not in LISTS_OF:
         print(__doc__, file=sys.stderr)

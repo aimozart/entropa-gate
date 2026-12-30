@@ -122,6 +122,7 @@ fn ls2_an_svg_logo_holds_only_what_is_on_the_allow_list() {
         r#"<svg><use href="https://example.test/a.svg#a"/></svg>"#,
         r#"<svg><use href="data:image/svg+xml,x#a"/></svg>"#,
         r##"<svg><use href="#a" xlink:href="b.svg#a"/></svg>"##,
+        r##"<svg><g id="a"/><use href="#a" xlink:href="#a"/></svg>"##,
         r#"<svg><foreignObject><div/></foreignObject></svg>"#,
         r#"<svg><image href="x.png"/></svg>"#,
         r#"<svg><style>a{fill:url(x)}</style></svg>"#,

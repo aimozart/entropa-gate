@@ -1,0 +1,11 @@
+# Changes that make a loop run for ever, so that no test can fail and only the time running out shows them. Both mutation runs
+# (scripts/mutants.sh and the total of scripts/mutants-verdict.sh) count exactly these as noticed. Each was looked at by a person: the
+# comment line above it says why the loop never ends. A run fails for any other change that ran too long, and for one named here that did
+# not. One line each, as in timeout.txt but without the column:
+#   crates/PATH.rs:LINE: CHANGE
+# The line stands there because the same change elsewhere in the function may be the comparison that decides. When the source moves,
+# scripts/tests/mutants-endless.sh fails until a person has looked again and put the line right.
+# `k` starts at 1, 1 / 2 is 0, and from then on `k * 2` stays 0 and below `n`
+crates/core/src/merkle.rs:42: replace *= with /= in largest_power_of_two_less_than
+# `fnode` is shifted down to 0, and 0 is even: `fnode & 1 == 0 || fnode != 0` is then true for ever
+crates/core/src/merkle.rs:192: replace && with || in verify_inclusion_at

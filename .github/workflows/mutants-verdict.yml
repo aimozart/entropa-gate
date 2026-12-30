@@ -1,7 +1,8 @@
 # Mutation testing of the files that decide whether a ledger is called OK (scripts/mutants-verdict.sh): once a week and by hand. A
 # workflow of its own, so that starting it by hand starts no other job. Each change runs the tests of three crates, so the changes
-# are shared out over machines; `total` fails unless every listed change is in exactly one report, none was missed or timed out, each
-# part caught some, and the changes that do not build are those named in scripts/mutants-verdict-unviable.txt.
+# are shared out over machines; `total` fails unless every listed change is in exactly one report, none was missed, none ran too
+# long but the endless loops named in scripts/mutants-endless.txt, each part caught some, and the changes that do not build are those
+# named in scripts/mutants-verdict-unviable.txt.
 name: mutants-verdict
 on:
   workflow_dispatch:
@@ -72,5 +73,5 @@ jobs:
         run: |
           gh run download "$GITHUB_RUN_ID" --pattern 'verdict-*' --dir reports
           mv reports/verdict-list reports/list && mv reports/list/verdict-list.txt reports/
-      - name: every change in exactly one report, none missed, none timed out, none left untested
+      - name: every change in exactly one report, none missed, none too slow but the named loops, none left untested
         run: scripts/mutants-verdict.sh total reports 20

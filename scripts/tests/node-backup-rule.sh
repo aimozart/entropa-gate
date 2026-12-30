@@ -107,6 +107,8 @@ new() { mkdir -p "$W/$1/ledger"; echo records > "$W/$1/ledger/records.log"; echo
 d=$(new empty-folder); mkdir "$d/decisions.key"; refuses "an-empty-folder" "$d" "put the node's own key file back"
 d=$(new dead-link); echo key > "$d/decisions.key"; ln -s nowhere "$d/platinum.key"; refuses "a-dead-link" "$d" "put the node's own key file back"
 d=$(new link); echo key > "$d/decisions.key"; ln -s decisions.key "$d/platinum.key"; refuses "a-link" "$d" "platinum.key is a link"
+d=$(new shared-is-a-folder); echo key > "$d/decisions.key"; mkdir "$d/platinum.key"; refuses "the-shared-key-is-an-empty-folder" "$d" "cannot read the key file"
+d=$(new shared-is-full); mkdir "$d/platinum.key"; echo key > "$d/platinum.key/key"; refuses "the-shared-key-is-a-folder" "$d" "cannot read the key file"
 d=$(new no-key); refuses "no-key" "$d" "put the node's own key file back"
 [ $fail -ne 0 ] || ok "backup and restore agree on $(ls "$W/c" | wc -l) node directories"
 echo "work directory: $W"

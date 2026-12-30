@@ -56,6 +56,7 @@ scripts/tests/mutants-speed.sh
 scripts/tests/mutants-output-dir.sh
 scripts/tests/ci-nightly.sh
 scripts/tests/mutants-verdict.sh
+scripts/tests/mutants-endless.sh
 scripts/tests/fuzz-locks-agree.sh
 scripts/tests/build-admin-ui-retry.sh
 scripts/tests/gitignore-baseline.sh
