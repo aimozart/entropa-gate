@@ -39,7 +39,7 @@ The word after `exit 1:` is the finding.
 |---|---|---|
 | `format_error` | a line is cut or is not a ledger line | after a crash or a full disk: the next `record` saves a cut last line aside and goes on (**drill**). Anywhere else: as below |
 | `checkpoint_mismatch` | records and checkpoints do not fit | after a crash one record without its checkpoint is usual: the next `record` saves it aside (**drill**). With more than one every append is refused: see **More than one record without a checkpoint**. Anything else: as below |
-| `signature_invalid`, `key_changed_unlogged` | something was not signed by this node's key | as below |
+| `signature_invalid`, `key_changed_unlogged` | something was not signed by this node's key | as below; if it is the last checkpoint, every append is refused too: see **A last checkpoint this node did not sign** |
 | `fork_detected`, `rewritten_since_anchor`, `rolled_back` | the ledger is not the one the anchor was taken from | as below; if you restored an old backup, that is the reason |
 | `anchor_missing` | an anchor was asked for and none was given | give the newest one |
 | `clock_regression` | the clock went back between two checkpoints | set the clock right; the records are intact |
@@ -71,6 +71,19 @@ The records after the covered number (`C`), one after the other, each a JSON eve
 ```
 tail -n +$((C + 1)) COPY/ledger/records.log | LC_ALL=C awk '{ s = ""; for (i = 1; i < length($0); i += 2) { n = 16 * index(h, substr($0, i, 1)) + index(h, substr($0, i + 1, 1)) - 17; if (n > 31 && n != 127) s = s sprintf("%c", n) } print s }' h=0123456789abcdef -
 ```
+
+### A last checkpoint this node did not sign
+Before the program adds a record it looks whether the last checkpoint was signed with this node's key. If not, every append is refused and the
+ledger stays as it is (**drill**): the next checkpoint would put this node's signature under records that somebody else may have changed. The
+approvals ledger says `an approvals checkpoint does not verify` instead. First stop the writers and copy the directory, as for every alarm. The message says which of the two it is, as far as the file shows it:
+
+1. **It names another key.** Usually the node has another key than when the ledger was begun: `keys-add` on a node that had one key for all its
+   ledgers, another cloud key or key version in the settings, a key file from another backup. Is the old key still there? Put it back, and the
+   ledger goes on (**drill**). Is the new key meant to stay? Then begin a new ledger under it in a new directory (**drill**) and keep the old one,
+   which stays readable and verifies under its own key (`docs/KEYS1-MIGRATION.md`). If nobody changed a key, it is the second case.
+2. **It names this key, but its signature does not fit.** The file was changed, by somebody or by a bad disk. Do as in **As below**: the newest
+   backup that checks against your newest anchor, into a new directory (**drill**). Do not take the line out by hand and go on: without the line
+   nobody can tell which records it covered.
 
 `the check did not end within the time limit`: raise `--time-limit` if the ledger has grown, otherwise look at the disk.
 `exit 126` or `exit 127`: the program itself was not found or cannot run. The ledger was not looked at.
@@ -112,6 +125,10 @@ operator of the witness, and count on neither until it is explained.
   its place, by hand or from a backup; an anchor older than the cut does not show it. Do **For every alarm**, and look for the longer ledger.
 - `alarm witness` with `another root`: the witness signed other records than these at the same length. Whoever holds the key wrote the ledger
   again, or the witness file belongs to another node. As for `went back`; ask the operator of the witness for the statement they keep.
+  A sync and an export say the same (`signed another root for N records than this ledger has`). Keep `witness-state.json` and
+  `witness-statements.jsonl` as they are: they are the evidence, and taking them away only hides the difference.
+  When an export says that the line is signed with `not the key of a witness this node kept`, somebody may have added it: find out who
+  can write to the ledger folder, and compare the line with the witnesses you know before you believe it or set it aside.
 - `warn witness` with `no checkpoint over N records`: a checkpoint that a witness signed is not in the ledger any more. Checkpoints are never
   taken out by the program. As for `went back`.
 - `warn witness` with `without a root`: an early version of the program kept no root, and the next larger ledger that witness signs writes one. If the line stays, or

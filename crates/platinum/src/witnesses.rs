@@ -4,7 +4,7 @@
 
 use crate::Res;
 use entropa_core::anchor::AnyCheckpoint;
-use entropa_core::merkle::{consistency_proof, leaf_hash};
+use entropa_core::merkle::{consistency_proof, leaf_hash, root as merkle_root};
 use entropa_ledger::{FileStore, LedgerStore};
 use entropa_witness::{log_id_for, verify_statement};
 use serde_json::{json, Value};
@@ -154,15 +154,20 @@ pub fn plan_sync(ledger: &Path, urls: &[String]) -> Res<Option<SyncPlan>> {
 }
 
 /// Ask each witness of the plan (network only; nothing is written). One result per URL: `Ok(None)` when that witness has
-/// this checkpoint already.
+/// this checkpoint already, of the same size and root. When the root kept from that witness is not the one these records have at that
+/// size, the witness is asked all the same, so that it keeps the contradiction too, and the result is an error that says so.
 pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
     let (leaves, cp) = (&plan.leaves, &plan.cp);
     plan.urls
         .iter()
         .map(|url| -> Res<Option<WitnessReply>> {
             let base = url.trim_end_matches('/');
+            let mut kept_root = None;
             let (pubkey, done) = match plan.state.get(base) {
-                Some((pk, n, _)) => (pk.clone(), *n),
+                Some((pk, n, root)) => {
+                    kept_root = root.as_ref();
+                    (pk.clone(), *n)
+                }
                 None => {
                     let pk = client()
                         .get(format!("{base}/v1/pubkey"))
@@ -173,13 +178,16 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
                     (pk.trim().to_string(), 0)
                 }
             };
-            if done == cp.size {
-                return Ok(None);
-            }
             if cp.size > leaves.len() || done > cp.size {
                 return Err("witness state does not fit this ledger".to_string());
             }
-            let proof: Vec<String> = if done == 0 {
+            let here = merkle_root(&leaves[..done]).map(hex::encode);
+            let other_root = done > 0 && kept_root.is_some_and(|k| Some(k) != here.as_ref());
+            // a size kept without a root (by an early version) cannot say that nothing is new
+            if done == cp.size && !other_root && (kept_root.is_some() || done == 0) {
+                return Ok(None);
+            }
+            let proof: Vec<String> = if done == 0 || done == cp.size {
                 vec![]
             } else {
                 consistency_proof(&leaves[..cp.size], done)
@@ -194,7 +202,11 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
                 .header("Content-Type", "application/json")
                 .body(body.to_string())
                 .send()
-                .map_err(|_| "witness unreachable".to_string())?;
+                .map_err(|_| "witness unreachable".to_string());
+            if other_root {
+                return Err(another_root(&pubkey, done as u64));
+            }
+            let resp = resp?;
             let status = resp.status();
             let text = resp.text().map_err(|_| "witness reply".to_string())?;
             if !status.is_success() {
@@ -227,6 +239,15 @@ pub fn ask_witnesses(plan: &SyncPlan) -> Vec<Res<Option<WitnessReply>>> {
             }))
         })
         .collect()
+}
+
+/// What is said of a ledger whose root at `size` is not the one the witness with key `pubkey` signed.
+fn another_root(pubkey: &str, size: u64) -> String {
+    let id = pubkey.get(..16).unwrap_or(pubkey);
+    format!(
+        "the witness {id} signed another root for {size} records than this ledger has: these are not the records it saw \
+         (docs/RUNBOOK-FAILURES.md, \"alarm witness\")"
+    )
 }
 
 /// The cosign request for the newest checkpoint: version 1 (byte for byte as before) for a v1 checkpoint, version 2 carrying
@@ -339,9 +360,95 @@ pub struct Statements {
     pub last_line_cut: bool,
 }
 
+impl Statements {
+    /// Keeps the newest ones for showing and counts the rest.
+    pub(crate) fn newest(mut self) -> Statements {
+        self.older = self.shown.len().saturating_sub(MAX_SHOWN);
+        self.shown.drain(..self.older);
+        self
+    }
+
+    /// Holds every statement against the root the ledger in `store`, signed with the key `pubkey`, has at the statement's size. One
+    /// about this ledger, rightly signed, with another root is an error. A line with another root that is not rightly signed, or is
+    /// about another ledger, proves nothing: how many there are is returned. One about more records than there are is not looked at.
+    /// `ledger` is the ledger's folder: the error says so when the key that signed is not one the witness state there holds.
+    pub(crate) fn hold_against(
+        &self,
+        store: &FileStore,
+        ledger: &Path,
+        pubkey: &str,
+    ) -> Res<usize> {
+        let mut roots: BTreeMap<u64, String> = store
+            .checkpoints()
+            .iter()
+            .map(|c| (c.size as u64, hex::encode(c.root)))
+            .collect();
+        let signed = store.any_checkpoints();
+        let last = signed.last();
+        let mut leaves = Vec::new();
+        let mut not_for_this = 0;
+        for s in &self.shown {
+            let (Some(size), Some(root)) = (s["size"].as_u64(), s["root"].as_str()) else {
+                continue;
+            };
+            let n = usize::try_from(size).unwrap_or(usize::MAX);
+            if n == 0 || n > store.len() {
+                continue;
+            }
+            // the program writes a checkpoint over every size; another size is worked out from the records
+            let here = roots.entry(size).or_insert_with(|| {
+                if leaves.is_empty() {
+                    leaves = (0..store.len())
+                        .filter_map(|i| store.record(i))
+                        .map(|r| leaf_hash(&r))
+                        .collect();
+                }
+                leaves
+                    .get(..n)
+                    .and_then(merkle_root)
+                    .map(hex::encode)
+                    .unwrap_or_default()
+            });
+            if here == root {
+                continue;
+            }
+            let key = s["witness_pubkey"].as_str().unwrap_or_default();
+            let line = s["statement"].as_str().unwrap_or_default();
+            let about_this = verify_statement(line, key).is_ok_and(|st| {
+                st.fields.log_id == log_id_for(pubkey)
+                    && match last {
+                        Some(AnyCheckpoint::V3(c)) => st.ledger.as_ref().is_some_and(|l| {
+                            l.ledger_id == hex::encode(c.log_id) && l.role == c.role
+                        }),
+                        _ => st.ledger.is_none(),
+                    }
+            });
+            if about_this {
+                let kept = load_state(&ledger.join("witness-state.json"))?;
+                if kept.values().any(|(k, _, _)| k == key) {
+                    return Err(another_root(key, size));
+                }
+                let id = key.get(..16).unwrap_or(key);
+                return Err(format!(
+                    "a line in {STATEMENTS_FILE} for {size} records names another root than this ledger has, and it is signed with \
+                     {id}, not the key of a witness this node kept (witness-state.json): somebody who can write to the folder may have \
+                     added it (docs/RUNBOOK-FAILURES.md, \"alarm witness\")"
+                ));
+            }
+            not_for_this += 1;
+        }
+        Ok(not_for_this)
+    }
+}
+
 /// The kept statements of the ledger in `dir/sub`. A missing file is none; a file that cannot be read or is not text is refused, so
 /// that damage is never taken for a ledger without witnesses.
 pub fn read_statements(dir: &Path, sub: &str) -> Res<Statements> {
+    read_all_statements(dir, sub).map(Statements::newest)
+}
+
+/// [`read_statements`] with every statement still in `shown`.
+pub(crate) fn read_all_statements(dir: &Path, sub: &str) -> Res<Statements> {
     let text = match std::fs::read_to_string(dir.join(sub).join(STATEMENTS_FILE)) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Statements::default()),
@@ -360,8 +467,6 @@ pub fn read_statements(dir: &Path, sub: &str) -> Res<Statements> {
             None => r.last_line_cut = true,
         }
     }
-    r.older = r.shown.len().saturating_sub(MAX_SHOWN);
-    r.shown.drain(..r.older);
     Ok(r)
 }
 

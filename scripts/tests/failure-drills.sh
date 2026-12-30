@@ -43,6 +43,24 @@ diff -r "$W/lost-before" "$d" >/dev/null && ok "nothing in the directory changed
 "$GATE" init --dir "$W/new-node" >/dev/null && rec "$W/new-node" first && says "a new node in a new directory records" "$W/new-node" ok_unanchored || bad "a new node could not record"
 [ "$(C=1; tail -n +$((C + 1)) "$d/ledger/records.log" | LC_ALL=C awk '{ s = ""; for (i = 1; i < length($0); i += 2) { n = 16 * index(h, substr($0, i, 1)) + index(h, substr($0, i + 1, 1)) - 17; if (n > 31 && n != 127) s = s sprintf("%c", n) } print s }' h=0123456789abcdef - | grep -c '"ts":')" = 2 ] && ok "the records after a covered number can be read" || bad "the records could not be shown"
 
+echo "== a last checkpoint this node did not sign: nothing goes on over it"
+TITLE="A last checkpoint this node did not sign"
+grep -q "^### $TITLE\$" "$R" && ok "the runbook has that place" || bad "the runbook has no such place"
+DECISION='{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"x","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}'
+says_no() { m=$(printf '%s' "$DECISION" | "$GATE" record --dir "$1" 2>&1) && bad "$2: the next record was taken" || ok "$2: the next record is refused"
+  case "$m" in *"$3"*"$R"*"$TITLE"*) ok "$2: the message says which it is and where to read on" ;; *) bad "$2: the message: $m" ;; esac; }
+d="$W/line"; cp -pR "$N" "$d"
+# the last digit of the last signature is another one
+awk 'NR==FNR { a[NR] = $0; n = NR; next } FNR == n { sub(/."}$/, (a[n] ~ /0"}$/) ? "1\"}" : "0\"}", a[n]); print a[n]; next } { print a[FNR] }' "$N/ledger/checkpoints.log" "$N/ledger/checkpoints.log" > "$W/c"
+cat "$W/c" > "$d/ledger/checkpoints.log"; cp -pR "$d" "$W/line-before"
+says_no "$d" "a changed signature" "its signature does not fit"
+says "a changed signature" "$d" signature_invalid "${A[@]}"
+diff -r "$W/line-before" "$d" >/dev/null && ok "nothing in the directory changed" || bad "the directory changed"
+d="$W/key"; cp -pR "$N" "$d"; for f in "$W/new-node"/*.key; do cat "$f" > "$d/$(basename "$f")"; done
+says_no "$d" "another key in the node" "it names another key"
+for f in "$N"/*.key; do cat "$f" > "$d/$(basename "$f")"; done
+rec "$d" next && ok "with its own key back it goes on" || bad "with its own key back it takes no record"
+
 echo "== a change in the middle is not repaired by going on"
 d="$W/changed"; cp -pR "$N" "$d"; { sed -n 2p "$N/ledger/records.log"; sed -n 1p "$N/ledger/records.log"; sed -n 3p "$N/ledger/records.log"; } > "$W/r"; cat "$W/r" > "$d/ledger/records.log"
 says "two records changed places" "$d" checkpoint_mismatch "${A[@]}"

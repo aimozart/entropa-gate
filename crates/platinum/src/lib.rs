@@ -281,6 +281,25 @@ pub fn keys_add(dir: &Path, ledger: Ledger) -> Res<()> {
     write_new_key(&dir.join(ledger.file()))
 }
 
+/// After [`keys_add`]: what to say when the ledger that key is for was begun under another one. Nothing can be appended to it with the
+/// new key, because the last checkpoint there is not signed with it.
+pub fn keys_add_note(dir: &Path, ledger: Ledger) -> Option<String> {
+    use entropa_ledger::{FileStore, LedgerStore};
+    let sub = match ledger {
+        Ledger::Decisions => "ledger",
+        Ledger::Evidence => "evidence-ledger",
+        Ledger::Council => "council-ledger",
+    };
+    let store = FileStore::open_if_there(&dir.join(sub)).ok()??;
+    let pubkey = load_probe_for(dir, ledger).ok()?.0.pubkey_hex();
+    store.last_checkpoint_is_of(&pubkey).err()?;
+    Some(format!(
+        "note: {sub} holds {} records under another key; nothing more can be added to it with this one. Begin the ledger of this key \
+         in a new directory and keep the old one for reading (docs/KEYS1-MIGRATION.md)",
+        store.len()
+    ))
+}
+
 /// One line per ledger that has a key: `<ledger> source=own|legacy_shared key_id=<id>` (the council line only when it has
 /// its own key). Fails when two ledgers with OWN keys share a key, and (unless `allow_legacy`) when any ledger uses the
 /// legacy shared key. No key material is ever printed.
@@ -529,10 +548,16 @@ fn export_under(dir: &Path, sub: &str, accept: fn(Kind) -> bool, pubkey_hex: &st
         verify_in(dir, sub, accept, pubkey_hex)?;
         sync_witnesses_from_env(dir, sub)?;
     }
-    let statements = read_statements(dir, sub);
+    let statements = witnesses::read_all_statements(dir, sub);
     let (verified, store) =
         entropa_nodecore::open_verified(dir, sub, accept, pubkey_hex).map_err(|e| e.to_string())?;
-    bundle(store.as_ref(), verified, statements?, pubkey_hex)
+    bundle(
+        store.as_ref(),
+        &dir.join(sub),
+        verified,
+        statements?,
+        pubkey_hex,
+    )
 }
 
 /// Send the ledger's latest checkpoint to the witnesses named in WITNESS_URLS (best effort: a witness being down never
@@ -718,18 +743,29 @@ mod copy_entry_tests {
 /// read is refused; the lines in it that are not statements are counted (`witnesses_skipped`). The ledger is opened again here, so
 /// `dir` must be one that nobody writes to since it was verified, such as a [`Snapshot`].
 pub fn export_built(dir: &Path, sub: &str, verified: String, pubkey_hex: &str) -> Res<Value> {
-    let statements = read_statements(dir, sub)?;
+    let statements = witnesses::read_all_statements(dir, sub)?;
     let store = FileStore::open_if_there(&dir.join(sub)).map_err(|e| format!("{e:?}"))?;
-    bundle(store.as_ref(), verified, statements, pubkey_hex)
+    bundle(
+        store.as_ref(),
+        &dir.join(sub),
+        verified,
+        statements,
+        pubkey_hex,
+    )
 }
 
-/// The bundle of an open store that was verified as `verified` (no store: a ledger not started yet).
+/// The bundle of an open store that was verified as `verified` (no store: a ledger not started yet). Refused when a witness
+/// signed another root than the ledger has at that size; lines there that prove nothing about it are counted
+/// (`witnesses_not_for_this_ledger`).
 fn bundle(
     store: Option<&FileStore>,
+    ledger: &Path,
     verified: String,
     statements: witnesses::Statements,
     pubkey_hex: &str,
 ) -> Res<Value> {
+    let not_for_this = store.map_or(Ok(0), |s| statements.hold_against(s, ledger, pubkey_hex))?;
+    let statements = statements.newest();
     let mut records = Vec::new();
     for i in 0..store.map_or(0, LedgerStore::len) {
         let store = store.ok_or("missing record")?;
@@ -775,6 +811,7 @@ fn bundle(
         "records": records, "checkpoints": checkpoints, "witnesses": statements.shown,
         "witnesses_older": statements.older, "witnesses_skipped": statements.skipped,
         "witnesses_last_line_cut": statements.last_line_cut,
+        "witnesses_not_for_this_ledger": not_for_this,
     }))
 }
 

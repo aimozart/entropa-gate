@@ -52,6 +52,23 @@ fn event(i: u64) -> String {
     format!(r#"{{"event":"finding","finding_id":"f-{i}","severity":"low"}}"#)
 }
 
+/// Takes the ledger folder `l` back to where a writer has written its last record and not yet the checkpoint over it; what is
+/// returned puts that checkpoint there a little later.
+#[cfg(unix)]
+fn checkpoint_on_its_way(l: &Path) -> impl FnOnce() {
+    let p = l.join("checkpoints.log");
+    let whole = std::fs::read(&p).unwrap();
+    let text = std::str::from_utf8(&whole).unwrap();
+    let before_last = text.trim_end().rfind('\n').unwrap() + 1;
+    std::fs::write(&p, &whole[..before_last]).unwrap();
+    move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(&whole[before_last..]).unwrap();
+    }
+}
+
 /// `(records, checkpoints, root)` of an OK line.
 #[cfg(unix)]
 fn parts(line: &str) -> (u64, u64, String) {
@@ -180,4 +197,44 @@ fn oo3_the_explorers_verdict_and_its_table_beside_a_writer_show_the_same_records
     assert!(judged >= 5, "only {judged} pages were OK");
     let n = wrong.len();
     assert!(wrong.is_empty(), "{n} of {judged} pages: {wrong:?}");
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn oo4_a_checkpoint_on_its_way_is_waited_for_by_every_command_that_shows_a_ledger() {
+    let t = tempfile::tempdir().unwrap();
+    let (dir, token) = work_node(t.path());
+    let mut last = None;
+    for i in 0..3 {
+        last = Some(record_work(&dir, &token, &event(i), NOW + 1 + i).unwrap());
+    }
+    let last = last.unwrap();
+    let line = format!("OK records=3 checkpoints=3 root={}", last.root);
+    let beside = |sub: &str, look: &dyn Fn()| {
+        let goes_on = checkpoint_on_its_way(&dir.join(sub));
+        std::thread::scope(|s| {
+            s.spawn(goes_on);
+            look();
+        });
+    };
+    beside("work", &|| assert_eq!(verify_work(&dir).unwrap(), line));
+    beside("work", &|| {
+        let said = verify_extends(&dir, 3, &last.root).unwrap();
+        assert_eq!(said, format!("{line} extends=3"));
+    });
+    beside("work", &|| assert_eq!(read_work(&dir).unwrap().len(), 3));
+
+    let decision = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"r","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
+    for _ in 0..3 {
+        node::record(&dir, decision).unwrap();
+    }
+    let cfg = Config::parse("org_name = \"Synthetic\"").unwrap();
+    beside("ledger", &|| {
+        let page = explorer::generate(&dir, &cfg, &t.path().join("page")).unwrap();
+        assert_eq!((page.verified, page.shown), (true, 3));
+    });
+    beside("ledger", &|| {
+        assert_eq!(node::verify(&dir).unwrap(), "OK records=3 checkpoints=3");
+    });
 }

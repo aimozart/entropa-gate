@@ -382,3 +382,122 @@ fn oo11_an_undecodable_record_without_a_checkpoint_stops_no_event_of_the_call() 
     assert_eq!(ids(&n.dir), names(1..=4));
     verify_work(&n.dir).unwrap();
 }
+
+/// Leaves the ledger folder `l` with its records, two of them in each other's place when `swapped`, under one checkpoint of another key.
+#[cfg(unix)]
+fn under_a_checkpoint_of_another_key(l: &Path, swapped: bool) {
+    let text = std::fs::read_to_string(l.join("records.log")).unwrap();
+    let mut records: Vec<&str> = text.lines().collect();
+    if swapped {
+        records.swap(1, 2);
+    }
+    std::fs::write(l.join("records.log"), format!("{}\n", records.join("\n"))).unwrap();
+    let mut log = entropa_core::transparency_log::TransparencyLog::new();
+    for r in records {
+        log.append(&hex::decode(r).unwrap());
+    }
+    let line = serde_json::to_string(&log.checkpoint(&Probe::spawn(), NOW)).unwrap();
+    std::fs::write(l.join("checkpoints.log"), format!("{line}\n")).unwrap();
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn oo12_a_last_checkpoint_the_node_did_not_sign_stops_a_record_a_replay_and_a_decision() {
+    const TITLE: &str = "A last checkpoint this node did not sign";
+    let decision = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic","output":"o","run_id":"r","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":1,"cost_micro_usd":1}"#;
+    for swapped in [false, true] {
+        let n = node();
+        for i in 0..4 {
+            record_work(&n.dir, &n.bob, &finding(i), NOW).unwrap();
+            entropa_gate::node::record(&n.dir, decision).unwrap();
+        }
+        under_a_checkpoint_of_another_key(&n.dir.join("ledger"), swapped);
+        under_a_checkpoint_of_another_key(&n.dir.join("work"), swapped);
+        let read = |sub: &str| {
+            let f = |name: &str| std::fs::read(n.dir.join(sub).join(name)).unwrap();
+            (f("records.log"), f("checkpoints.log"))
+        };
+        let before = (read("work"), read("ledger"));
+
+        let e = entropa_gate::node::record(&n.dir, decision).unwrap_err();
+        assert!(format!("{e:?}").contains(TITLE), "{e:?}");
+        // a new event, and one the ledger holds already: neither is judged by what this ledger says
+        for i in [4, 1] {
+            match record_work(&n.dir, &n.bob, &finding(i), NOW) {
+                Err(WorkError::Io(m)) => assert!(m.contains(TITLE), "{m}"),
+                other => panic!("event {i}: {other:?}"),
+            }
+        }
+        assert_eq!(outbox_pending(&n.dir), 0);
+        // events that wait, one of them held by the ledger already: all go on waiting
+        queue(&n, [5, 2, 6].into_iter());
+        match replay_outbox(&n.dir, NOW) {
+            Err(WorkError::Io(m)) => assert!(m.contains(TITLE), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(outbox_pending(&n.dir), 3);
+        // a new one waits behind them
+        let r = record_work(&n.dir, &n.bob, &finding(7), NOW);
+        assert_eq!(r, Err(WorkError::Queued));
+        assert_eq!(outbox_pending(&n.dir), 4);
+        assert_eq!((read("work"), read("ledger")), before);
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn oo13_a_replay_at_a_ledger_that_takes_nothing_leaves_every_event_waiting() {
+    let n = node();
+    for i in 0..4 {
+        record_work(&n.dir, &n.bob, &finding(i), NOW).unwrap();
+    }
+    queue(&n, 4..7);
+    let (rec, cps) = (
+        n.dir.join("work/records.log"),
+        n.dir.join("work/checkpoints.log"),
+    );
+    let (r, c) = (
+        std::fs::read_to_string(&rec).unwrap(),
+        std::fs::read_to_string(&cps).unwrap(),
+    );
+    let first = c.split_inclusive('\n').next().unwrap();
+    let cut = &r[..r.len() - 9];
+    for (what, records, checkpoints, says) in [
+        (
+            "whole records too many",
+            r.as_str(),
+            first.to_string(),
+            true,
+        ),
+        ("a cut record among them", cut, first.to_string(), true),
+        (
+            "a checkpoint of no sense",
+            r.as_str(),
+            "zz\n".to_string(),
+            false,
+        ),
+    ] {
+        std::fs::write(&rec, records).unwrap();
+        std::fs::write(&cps, &checkpoints).unwrap();
+        match replay_outbox(&n.dir, NOW) {
+            Err(WorkError::Io(m)) if says => {
+                assert!(m.contains("docs/RUNBOOK-FAILURES.md"), "{what}: {m}")
+            }
+            Err(WorkError::Queued) if !says => {}
+            other => panic!("{what}: {other:?}"),
+        }
+        assert_eq!(outbox_pending(&n.dir), 3, "{what}");
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), records, "{what}");
+        assert_eq!(
+            std::fs::read_to_string(&cps).unwrap(),
+            checkpoints,
+            "{what}"
+        );
+    }
+    std::fs::write(&rec, &r).unwrap();
+    std::fs::write(&cps, &c).unwrap();
+    assert_eq!(replay_outbox(&n.dir, NOW), Ok(3));
+    assert_eq!(ids(&n.dir), names(0..7));
+}

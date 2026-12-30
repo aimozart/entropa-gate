@@ -310,6 +310,8 @@ pub struct FileStore {
     core: Core,
     read_only: bool,
     repairs: Vec<String>,
+    /// How long each ledger file was when a read-only opening read it.
+    read: [Option<u64>; 3],
     /// This opening moved a cut last record line aside: that was the one record a stopped writer leaves.
     cut_record: bool,
     /// Set when a write failed: the file may end with part of a line, so every later write is refused until the store is opened
@@ -318,6 +320,28 @@ pub struct FileStore {
 }
 
 const POISONED: &str = "a write failed on this handle; open the store again";
+
+/// Whether the checkpoint `cp` of the ledger folder `name` is signed with the key `pubkey_hex`; if not, why nothing is appended there.
+/// It says which of the two it is as far as the line shows it; the path is never named.
+fn signed_by(cp: &AnyCheckpoint, pubkey_hex: &str, name: &str) -> Result<(), LedgerError> {
+    let (ok, names) = match cp {
+        AnyCheckpoint::V1(c) => (c.verify_signature(pubkey_hex), &c.proposer_pubkey),
+        AnyCheckpoint::V2(c) => (c.verify_signature(pubkey_hex), &c.proposer_pubkey),
+        AnyCheckpoint::V3(c) => (c.verify_signature(pubkey_hex), &c.proposer_pubkey),
+    };
+    if ok {
+        return Ok(());
+    }
+    let which = if names == pubkey_hex {
+        "it names this key, but its signature does not fit: the file was changed"
+    } else {
+        "it names another key: the node has another key now than when the ledger was made, or the file was changed"
+    };
+    Err(LedgerError::Verify(format!(
+        "the last checkpoint in {name}/checkpoints.log was not signed by this node's key, so nothing was written; {which} \
+         (docs/RUNBOOK-FAILURES.md, \"A last checkpoint this node did not sign\")"
+    )))
+}
 
 /// Why nothing is appended to the ledger folder `name` when more than one of its `records` has no checkpoint (the last one covers
 /// `covered`): a stopped writer leaves one at most, so a person has to find out what happened. The path is never named.
@@ -577,7 +601,7 @@ impl FileStore {
     /// also when whole records without a checkpoint stand before it. The appends of the node core then refuse this store (see
     /// [`FileStore::cut_record_moved`]), but one opened again no longer knows of the cut line.
     pub fn open(dir: &Path) -> Result<FileStore, LedgerError> {
-        FileStore::open_writer(dir, false)
+        FileStore::open_writer(dir, false, None)
     }
 
     /// [`FileStore::open`] for a caller that is about to append. A stopped writer leaves one record without a checkpoint at most,
@@ -585,10 +609,29 @@ impl FileStore {
     /// `LedgerError::Verify` ([`too_many_uncovered`]) before anything is moved. With no line cut a ledger with more still opens:
     /// the append itself refuses it.
     pub fn open_to_append(dir: &Path) -> Result<FileStore, LedgerError> {
-        FileStore::open_writer(dir, true)
+        FileStore::open_writer(dir, true, None)
     }
 
-    fn open_writer(dir: &Path, to_append: bool) -> Result<FileStore, LedgerError> {
+    /// [`FileStore::open_to_append`] for a caller that signs with the key `pubkey_hex`: also refused when the last checkpoint is not
+    /// signed with it (see [`FileStore::last_checkpoint_is_of`]), before anything is moved.
+    pub fn open_to_append_as(dir: &Path, pubkey_hex: &str) -> Result<FileStore, LedgerError> {
+        FileStore::open_writer(dir, true, Some(pubkey_hex))
+    }
+
+    /// Fails with `LedgerError::Verify` when there is a last checkpoint and it is not signed with the key `pubkey_hex`. A writer asks
+    /// before it signs the next one: that one covers every record that is there, in the order they are in.
+    pub fn last_checkpoint_is_of(&self, pubkey_hex: &str) -> Result<(), LedgerError> {
+        match self.core.checkpoints.last() {
+            Some(cp) => signed_by(cp, pubkey_hex, &self.name()),
+            None => Ok(()),
+        }
+    }
+
+    fn open_writer(
+        dir: &Path,
+        to_append: bool,
+        signer: Option<&str>,
+    ) -> Result<FileStore, LedgerError> {
         crate::durable::create_dir_durably(dir).map_err(io)?;
         let lock = take_writer_lock(dir)?;
         #[cfg(any(test, feature = "sync-seam"))]
@@ -600,10 +643,14 @@ impl FileStore {
             read_only: false,
             repairs: Vec::new(),
             cut_record: false,
+            read: [None; 3],
             poisoned: false,
         };
-        store.repair_cut_tails(to_append)?;
+        store.repair_cut_tails(to_append, signer)?;
         store.load()?;
+        if let Some(key) = signer {
+            store.last_checkpoint_is_of(key)?;
+        }
         Ok(store)
     }
 
@@ -662,11 +709,15 @@ impl FileStore {
                 read_only: true,
                 repairs: Vec::new(),
                 cut_record: false,
+                read: [None; 3],
                 poisoned: false,
             };
             let mut read = [None; 3];
             let e = match store.load_into(&mut read) {
-                Ok(()) => return Ok(store),
+                Ok(()) => {
+                    store.read = read;
+                    return Ok(store);
+                }
                 // a cut line or a checkpoint ahead of the records: what a read during an append sees; read again only while a file
                 // is still changing, at most READ_ATTEMPTS reads in all. Never for anything else, and never a repair or a write.
                 Err(LoadError::Partial(e) | LoadError::Ahead(e)) if attempt < READ_ATTEMPTS => e,
@@ -685,6 +736,11 @@ impl FileStore {
         &self.repairs
     }
 
+    /// For a store opened for reading only: whether a ledger file has another length than when it was read, as beside a writer.
+    pub fn files_changed(&self) -> bool {
+        !unchanged_since(&self.dir, &self.read)
+    }
+
     /// Whether this opening moved a cut last line of `records.log` aside. With whole records without a checkpoint before it, more was
     /// left than one stopped writer leaves.
     pub fn cut_record_moved(&self) -> bool {
@@ -693,8 +749,13 @@ impl FileStore {
 
     /// WRITER open only: a last line that a crash or a full disk cut off (no newline at the end) of `records.log` or
     /// `checkpoints.log` is saved to `<file>.partial-<n>` (synced) and then dropped. A cut record line that a stored checkpoint
-    /// counts (an acknowledged record was damaged) is refused, and nothing is changed. `to_append`: see [`FileStore::open_to_append`].
-    fn repair_cut_tails(&mut self, to_append: bool) -> Result<(), LedgerError> {
+    /// counts (an acknowledged record was damaged) is refused, and nothing is changed. `to_append`: see [`FileStore::open_to_append`],
+    /// and `signer`: see [`FileStore::open_to_append_as`].
+    fn repair_cut_tails(
+        &mut self,
+        to_append: bool,
+        signer: Option<&str>,
+    ) -> Result<(), LedgerError> {
         let read = |f: &str| match fs::read(self.dir.join(f)) {
             Ok(b) => Ok(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -708,18 +769,24 @@ impl FileStore {
         if rec_cut.is_some() || to_append {
             let whole = records.iter().filter(|b| **b == b'\n').count();
             let mut covered = 0;
+            let mut last = None;
             let cp_keep = cp_cut.map_or(checkpoints.len(), |(k, _)| k);
             let text = std::str::from_utf8(&checkpoints[..cp_keep])
                 .map_err(|_| corrupt("a checkpoint line is not text"))?;
             for line in text.lines() {
-                covered = match crate::raw::parse_checkpoint_text(line)? {
+                let cp = crate::raw::parse_checkpoint_text(line)?;
+                covered = match &cp {
                     AnyCheckpoint::V1(c) => c.size,
                     AnyCheckpoint::V2(c) => c.size,
                     AnyCheckpoint::V3(c) => c.size,
                 };
+                last = Some(cp);
                 if rec_cut.is_some() && covered > whole {
                     return Err(corrupt("a cut record line is counted by a checkpoint"));
                 }
+            }
+            if let (Some(cp), Some(key)) = (&last, signer) {
+                signed_by(cp, key, &self.name())?;
             }
             let there = whole + usize::from(rec_cut.is_some());
             if to_append && there > covered.saturating_add(1) {
