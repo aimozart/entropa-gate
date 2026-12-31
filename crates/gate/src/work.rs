@@ -2483,6 +2483,13 @@ fn judged(
     directory: &Directory,
     now: u64,
 ) -> Result<Vec<u8>, WorkError> {
+    // before any other judgement of a time, as each of them would name another reason. A denial only takes away, so it is taken when this clock
+    // can count it
+    let before = replay(&log, directory, now);
+    let ahead = e.event.ts > now.saturating_add(entropa_approvals::MAX_SKEW_SECS);
+    if ahead || !matches!(e.event.body, Body::Deny { .. }) {
+        clock_right(&before).map_err(|e| WorkError::Io(e.to_string()))?;
+    }
     // a decision or consume is dated by its signer; it is recorded only when that time is not more than the clock skew
     // behind this node's clock, nor behind the newest event already recorded or this node's clock, whichever is earlier
     // (replay bounds the time only from above; an event dated up to the skew ahead must not lift the bar above the clock's)
@@ -2501,7 +2508,7 @@ fn judged(
     // whether the approval a use is of rests on a revoked key: it opens nothing, so its use is not taken either
     let revoked = matches!(e.event.body, Body::Consume)
         && check_request(
-            &replay(&log, directory, now),
+            &before,
             &e.event.request_id,
             now,
             &AttestationPolicy {
@@ -2615,7 +2622,23 @@ pub(crate) fn approvals_seen(dir: &Path, now: u64) -> Res<(Vec<SignedEvent>, Dir
         .map_err(|e| GateError::Invalid(format!("no approvals directory: {e}")))?;
     let (log, events) = approvals_log(dir, Some(now))?;
     let state = replay(&log, &directory, now);
+    clock_right(&state)?;
     Ok((events, directory, state))
+}
+
+/// This node judged the time of every event before it recorded it, so one that is dated ahead now says that the node's clock was set back since.
+/// By such a clock an approval that ran out unused would be open again, and a recorded use or denial would not count yet. So nothing is
+/// read as open and only a denial is taken, until the clock is right. The one place for it: every read of the state ([`approvals_seen`]) and
+/// the door ([`judged`]) ask here.
+fn clock_right(state: &State) -> Res<()> {
+    match state.dated_ahead() {
+        None => Ok(()),
+        Some((index, ts)) => Err(GateError::Verify(format!(
+            "this node's clock is behind its approvals ledger (record {index} is dated {}): set the clock. Until it is right nothing is open \
+             and only a denial is taken (docs/RUNBOOK-APPROVALS.md)",
+            crate::shown::date(ts)
+        ))),
+    }
 }
 
 /// The recorded approval events, in ledger order, after the approvals ledger's checkpoints are checked.

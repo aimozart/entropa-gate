@@ -329,10 +329,17 @@ fn ru9_a_used_approval_is_shut_for_an_asker_whose_clock_is_behind_its_use() {
     let used = ApprovalEvent::consume(&p.bob_id, NOW + 1_000, &id).v3();
     record_approval(&a.dir, &signed(&p.bob, &used), NOW + 1_000).unwrap();
     for behind in [900, 699, 500, 2] {
-        let got = merge_allowed(&a.dir, NOW + behind);
+        if behind == 900 {
+            let got = merge_allowed(&a.dir, NOW + behind);
+            assert_eq!(got, GateDecision::Blocked(BlockReason::AlreadyUsed));
+            continue;
+        }
+        // further behind than an event may be dated ahead: the node reads nothing as open and says why
+        let got = approvals_state(&a.dir, NOW + behind).map(|_| "a state");
+        let why = got.expect_err("a clock behind its ledger").to_string();
         assert!(
-            matches!(got, GateDecision::Blocked(_)),
-            "asked at {behind}: {got:?}"
+            why.contains("this node's clock is behind its approvals ledger"),
+            "asked at {behind}: {why}"
         );
     }
 }

@@ -70,6 +70,14 @@ investigated.
 
 An event is dated by its signer, and one that is too far behind the node's clock is refused, so the signer makes a new one.
 
+## "This node's clock is behind its approvals ledger"
+
+The node judged the time of every event before it recorded it, so an event that is dated ahead now means that the clock was set back since. Nothing is
+open and only a denial is taken, as by such a clock an approval that ran out would be open again, and a recorded use would not count yet. Set the
+clock right (the message names the time of the record); everything is then as before, and nothing in the ledger has changed. If the clock is right
+and the message stays, the clock was ahead when that event was recorded, maybe long ago: one such event shuts the node until the time it names has
+come. Then wait; a denial can still be recorded. Nothing is repaired by hand: do not change, cut or move the ledger, and do not set the clock ahead.
+
 ## Look before you sign
 
 `entropa-gate work request --dir NODE` lists the requests that are still open, and `entropa-gate work request --dir NODE --id ID` shows one of them as the
