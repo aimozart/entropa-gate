@@ -52,6 +52,9 @@ These are limits of this engine. They are not a measurement of any product or de
   credential cut across two fields.
 - Some credential key names are not recognised: a random value assigned to one of them is allowed with an advisory hint.
 - A value written after a placeholder (`password=<your-password> VALUE`) or after a `->` arrow is allowed.
+- A value is tied to a credential name only when `=`, `:` or `:=` stands directly between the two. Written another way (an arrow with blanks or quotes, a
+  typed declaration, a function call, a command line flag, a blank), or inside the value of another credential name, a value of no known
+  format can be allowed.
 
 The other measured results and known misses are in
 [KNOWN-LIMITS](https://github.com/aimozart/entropa-gate/blob/main/docs/public/KNOWN-LIMITS.md) and

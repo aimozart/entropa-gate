@@ -54,7 +54,7 @@ printf 'What is the capital of France?' | python3 examples/model-integration/ent
 Stand-in answer: your prompt had 30 characters.
 exit 0
 ```
-(The stand-in is not a model: it answers with a fixed sentence about the prompt's length.) A prompt that carries a secret-shaped string never leaves the machine:
+(The stand-in is not a model: it answers with a fixed sentence about the prompt's length.) A prompt that carries a secret of a format the guard knows, such as this access key, is stopped before it leaves the machine (the guard misses others, see [KNOWN-LIMITS](public/KNOWN-LIMITS.md)):
 ```
 printf 'Use the key AKIAIOSFODNN7EXAMPLE please' | python3 examples/model-integration/entropa_wrap.py --dir demo-ledger --url http://127.0.0.1:18931/v1/chat; echo "exit $?"
 ```
