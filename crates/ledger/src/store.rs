@@ -1267,49 +1267,7 @@ impl FileStore {
         if keep >= n {
             return Ok(None);
         }
-        let path = self.dir.join("records.log");
-        let bytes = fs::read(&path).map_err(io)?;
-        let mut off = 0;
-        if keep > 0 {
-            let mut seen = 0;
-            for (i, b) in bytes.iter().enumerate() {
-                if *b == b'\n' {
-                    seen += 1;
-                    if seen == keep {
-                        off = i + 1;
-                        break;
-                    }
-                }
-            }
-            if seen < keep {
-                return Err(corrupt("the record file is shorter than the store"));
-            }
-        }
-        let tail = &bytes[off..];
-        if !tail.ends_with(b"\n") || tail.iter().filter(|b| **b == b'\n').count() != n - keep {
-            return Err(corrupt("the record file does not match the store"));
-        }
-        let mut k = 1;
-        let (side, mut f) = loop {
-            let side = format!("records.log.uncovered-{k}");
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(self.dir.join(&side))
-            {
-                Ok(f) => break (side, f),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => k += 1,
-                Err(e) => return Err(io(e)),
-            }
-        };
-        // the bytes are kept before anything is dropped
-        f.write_all(tail).map_err(io)?;
-        f.sync_all().map_err(io)?;
-        crate::durable::sync_dir(&self.dir)
-            .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))?;
-        let w = OpenOptions::new().write(true).open(&path).map_err(io)?;
-        w.set_len(off as u64).map_err(io)?;
-        w.sync_all().map_err(io)?;
+        let side = set_lines_aside(&self.dir, keep, n - keep)?;
         self.core = Core::default();
         self.load()?;
         Ok(Some(format!(
@@ -1453,9 +1411,62 @@ impl LedgerStore for FileStore {
     }
 }
 
-/// What a writer knows about one of its files after writing it: enough to see, cheaply, that nobody changed it since.
+/// Moves the `lines` whole record lines after the first `keep` out of `dir/records.log`: their bytes are saved first to
+/// `records.log.uncovered-<n>` (synced), then they are dropped. Refused when the file does not hold exactly these lines. The caller holds
+/// the writer locks and has made sure that no checkpoint covers them. Returns the name of the new file. For the writers of this workspace.
+#[doc(hidden)]
+pub fn set_lines_aside(dir: &Path, keep: usize, lines: usize) -> Result<String, LedgerError> {
+    let path = dir.join("records.log");
+    let bytes = fs::read(&path).map_err(io)?;
+    let mut off = 0;
+    if keep > 0 {
+        let mut seen = 0;
+        for (i, b) in bytes.iter().enumerate() {
+            if *b == b'\n' {
+                seen += 1;
+                if seen == keep {
+                    off = i + 1;
+                    break;
+                }
+            }
+        }
+        if seen < keep {
+            return Err(corrupt("the record file is shorter than the store"));
+        }
+    }
+    let tail = &bytes[off..];
+    if !tail.ends_with(b"\n") || tail.iter().filter(|b| **b == b'\n').count() != lines {
+        return Err(corrupt("the record file does not match the store"));
+    }
+    let mut k = 1;
+    let (side, mut f) = loop {
+        let side = format!("records.log.uncovered-{k}");
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(&side))
+        {
+            Ok(f) => break (side, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => k += 1,
+            Err(e) => return Err(io(e)),
+        }
+    };
+    // the bytes are kept before anything is dropped
+    f.write_all(tail).map_err(io)?;
+    f.sync_all().map_err(io)?;
+    crate::durable::sync_dir(dir)
+        .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))?;
+    let w = OpenOptions::new().write(true).open(&path).map_err(io)?;
+    w.set_len(off as u64).map_err(io)?;
+    w.sync_all().map_err(io)?;
+    Ok(side)
+}
+
+/// What a writer knows about one of its files after writing it: enough to see, cheaply, that nobody changed it since. An older line edited in
+/// place to the same length, with the modification time put back, is not seen. For the writers of this workspace.
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Fingerprint {
+pub struct Fingerprint {
     len: u64,
     /// (device, inode) on Unix; (0, 0) elsewhere, where the length, time and last line remain.
     id: (u64, u64),
@@ -1467,7 +1478,9 @@ struct Fingerprint {
 /// The longest tail read to find a file's last line: a record line is at most 2 * 64 KiB of hex plus its newline.
 const TAIL_BYTES: u64 = 2 * MAX_RECORD_BYTES as u64 + 2;
 
-fn fingerprint(path: &Path) -> Result<Option<Fingerprint>, LedgerError> {
+/// The [`Fingerprint`] of a ledger file as it is now; `None` when there is none. For the writers of this workspace.
+#[doc(hidden)]
+pub fn fingerprint(path: &Path) -> Result<Option<Fingerprint>, LedgerError> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = match fs::File::open(path) {
         Ok(f) => f,

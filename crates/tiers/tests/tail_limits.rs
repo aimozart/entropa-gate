@@ -1,6 +1,6 @@
 //! The stated limits of the tiers appender about the one record it may find after the last checkpoint (KNOWN-LIMITS): an event it
-//! signed before with the same content and time is taken for a copy and refused; a single genuine event of its key is covered
-//! wherever it came from. A change here changes that text. Synthetic data only.
+//! signed before with the same content and time is taken for a copy and refused; a single genuine event of its key is set
+//! aside, wherever it came from. A change here changes that text. Synthetic data only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use entropa_core::Probe;
 use entropa_ledger::{
@@ -85,23 +85,23 @@ fn tl1_the_same_event_again_with_its_writer_stopped_is_refused() {
 }
 
 #[test]
-fn tl2_a_genuine_event_of_the_same_key_from_another_ledger_is_covered() {
+fn tl2_a_genuine_event_of_the_same_key_from_another_ledger_is_set_aside() {
     let (d, other) = (four("tl2"), dir("tl2-other"));
     let w = writer(&other, "tl2");
     w.append_event(&fields(7, &key_id("tl2"))).unwrap();
     let l = d.join("evidence-ledger/records.log");
     std::fs::write(&l, files(&d).0 + &files(&other).0).unwrap();
     assert_eq!(writer(&d, "tl2").repair(), Ok(true));
-    assert_eq!(verified(&d, "tl2").unwrap(), "OK records=5 checkpoints=5");
+    assert_eq!(verified(&d, "tl2").unwrap(), "OK records=4 checkpoints=4");
 }
 
 #[test]
-fn tl3_one_genuine_record_left_without_any_checkpoint_is_covered() {
+fn tl3_one_genuine_record_left_without_any_checkpoint_is_set_aside() {
     let d = four("tl3");
     let e = d.join("evidence-ledger");
     let one = files(&d).0.lines().nth(2).unwrap().to_string();
     std::fs::write(e.join("records.log"), one + "\n").unwrap();
     std::fs::rename(e.join("checkpoints.log"), e.join("moved-away")).unwrap();
     assert_eq!(writer(&d, "tl3").repair(), Ok(true));
-    assert_eq!(verified(&d, "tl3").unwrap(), "OK records=1 checkpoints=1");
+    assert_eq!(verified(&d, "tl3").unwrap(), "OK records=0 checkpoints=0");
 }

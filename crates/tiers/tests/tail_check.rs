@@ -142,7 +142,7 @@ fn tc2_a_line_that_is_not_an_event_as_this_writer_writes_it_is_refused() {
 }
 
 #[test]
-fn tc3_two_records_after_the_last_checkpoint_are_refused_and_one_is_covered_again() {
+fn tc3_two_records_after_the_last_checkpoint_are_refused_and_one_is_set_aside() {
     let d = four("tc3");
     let (_, c) = files(&d);
     let lines: Vec<&str> = c.lines().collect();
@@ -158,7 +158,7 @@ fn tc3_two_records_after_the_last_checkpoint_are_refused_and_one_is_covered_agai
         &format!("{}\n{}\n{}\n", lines[0], lines[1], lines[2]),
     );
     assert_eq!(writer(&d, "tc3").repair(), Ok(true));
-    assert_eq!(verified(&d, "tc3").unwrap(), "OK records=4 checkpoints=4");
+    assert_eq!(verified(&d, "tc3").unwrap(), "OK records=3 checkpoints=3");
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn tc6_a_killed_writer_leaves_a_ledger_the_next_one_repairs_first_append_or_late
                 .unwrap();
             assert!(!ended.success(), "the child was to be killed");
             assert!(verified(&d, "tc6").is_err(), "a record has no checkpoint");
-            let mut n = before + 1;
+            let mut n = before;
             if by_repair {
                 assert_eq!(writer(&d, "tc6").repair(), Ok(true), "after {before}");
             } else {
