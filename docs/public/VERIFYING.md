@@ -9,9 +9,15 @@ Three steps. They need no network and no account. The commands below were run on
 
 ## The steps
 
-1. **Check the program** before you run it: compare its sha256 with the signed manifest, and check the signature with the release public key (fingerprint obtained from a second place). The manifest tool is `entropa-release verify`, and `minisign` verifies the separate signature for people who prefer a common tool. [evidence: docs/evidence/s2e/]
+1. **Check the program** before you run it: compare its sha256 with the signed manifest, and check the signature with the release public key (fingerprint obtained from a second place). The manifest tool is `entropa-release verify`, and `minisign` verifies the separate signature for people who prefer a common tool. The two are not equally strong for a check years from now, see below. [evidence: docs/evidence/s2e/]
 2. **Unpack the ledger**: `mkdir led && tar -xf ledger.tar -C led`. The archive holds exactly three files: a marker file, the records and the checkpoints; it never holds a key. [evidence: docs/evidence/ls2/]
 3. **Verify**: `entropa-mockview verify led PUBLIC_KEY_HEX`. It prints `OK records=N checkpoints=N` when every record and every checkpoint post-quantum (PQC, ML-DSA-65, NIST FIPS 204) signature verifies, followed by `Verified against log key FINGERPRINT`, the fingerprint of the key you gave (compare it with the one you expect), and a short refusal with a non-zero exit status otherwise. [evidence: crates/mockview/src/main.rs, docs/evidence/ls2small/real-1k.txt]
+
+## Checking a release years from now
+
+- `minisign` signs with Ed25519, a classical signature, over the file `SHA256SUMS`. The signed manifest `MANIFEST.json` and the ledgers use ML-DSA-65, which is post-quantum. Whoever has a large enough quantum computer one day can work out an Ed25519 private key from its public key, and then sign a changed package as if it were an old one. So the longer ago a release was made, the less a `minisign` signature alone shows. [evidence: docs/RELEASE-KEY-STEPS.md, crates/release/src/lib.rs]
+- For such a check use the manifest: `entropa-release verify` with the ML-DSA key, by a program you have from elsewhere than the package. `install.sh` checks only the `minisign` signature when it is given that key and finds `minisign`. [evidence: packaging/pkg1/install.sh]
+- Neither signature says when it was made. The sha256 of a package, noted today where nobody can change it, shows later that a file is the same one, whatever becomes of the keys. [evidence: docs/RELEASE-KEY-STEPS.md]
 
 ## What it checks, and what it does not
 
