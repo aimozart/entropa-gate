@@ -1,0 +1,118 @@
+== ci.yml: what stands outside the jobs
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *" # nightly: mutation testing and fuzz smoke
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+env:
+  AT1_CASES: "1000"
+  AT2_CASES: "2000"
+  AT3_CASES: "2000"
+  EG1_CASES: "2000"
+  H13_CASES: "2000"
+  H1_CASES: "2000"
+  DLP_CASES: "2000"
+  WTP_CASES: "2000"
+  ENTROPA_REQUIRE_TOOLS: "1"
+  AT_BATTERY_PER_CLASS: "30"
+  INCREMENTAL_BIG_APPENDS: "300"
+  HARDENING_CASES: "20000"
+  TRY_CONTRACT_CALLS: "2000"
+  CRASH_CASES: "100"
+  STATE_CASES: "16"
+  IN_DEV_PASS_ENV: "AT1_CASES AT2_CASES AT3_CASES EG1_CASES H13_CASES H1_CASES DLP_CASES WTP_CASES ENTROPA_REQUIRE_TOOLS AT_BATTERY_PER_CLASS INCREMENTAL_BIG_APPENDS HARDENING_CASES TRY_CONTRACT_CALLS CRASH_CASES STATE_CASES"
+jobs:
+== ci.yml: check-lint: the job
+  check-lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+== ci.yml: check-test: the job
+  check-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+== ci.yml: check-test-all: the job
+  check-test-all:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+== ci.yml: check: the job
+  check:
+    if: always()
+    needs: [check-lint, check-test, check-test-all]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: every part of the gate succeeded
+        run: |
+          test "${{ needs.check-lint.result }}" = success
+          test "${{ needs.check-test.result }}" = success
+          test "${{ needs.check-test-all.result }}" = success
+== ci.yml: browser-verifier: the job
+  browser-verifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+== ci.yml: tools-tests: the job
+  tools-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+== ci.yml: package: the job
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+== ci.yml: sbom: the job
+  sbom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+== platforms.yml: what stands outside the jobs
+name: platforms
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  AT1_CASES: "1000"
+  AT2_CASES: "2000"
+  AT3_CASES: "2000"
+  EG1_CASES: "2000"
+  H13_CASES: "2000"
+jobs:
+== platforms.yml: windows: the job
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      ENTROPA_REQUIRE_TOOLS: "0"
+    defaults:
+      run:
+        shell: bash
+== platforms.yml: macos: the job
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      ENTROPA_REQUIRE_TOOLS: "0"
+    defaults:
+      run:
+        shell: bash
+== no-process-files.yml: what stands outside the jobs
+name: no-process-files
+on: [push, pull_request]
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+== no-process-files.yml: guard: the job
+  guard:
+    runs-on: ubuntu-latest
