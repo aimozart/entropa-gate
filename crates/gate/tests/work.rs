@@ -1857,6 +1857,66 @@ fn t51_a_work_export_refuses_a_pipe_or_a_folder_where_a_file_goes_before_it_writ
 // Unix only: makes a node key, and key files are refused off Unix
 #[cfg(unix)]
 #[test]
+fn t54_a_work_export_refuses_a_ledger_of_which_only_one_file_is_there_and_names_the_other() {
+    let mut wrong = Vec::new();
+    for sub in ["work", "approvals"] {
+        for (gone, also_said) in [("records.log", ""), ("checkpoints.log", "the next record")] {
+            let n = node();
+            let a = appr_dir(&n, None, true);
+            record_work(&n.dir, &bob(&n), &req("red_commit"), NOW).unwrap();
+            ask(&n, &a, ActionClass::Publish, NOW);
+            std::fs::remove_file(n.dir.join(sub).join(gone)).unwrap();
+            let out = n._t.path().join("out");
+            match export_work(&n.dir, &out).map_err(|e| e.to_string()) {
+                Ok(()) => wrong.push(format!("{sub} without {gone}: exported")),
+                Err(e) if !(e.contains(sub) && e.contains(gone) && e.contains(also_said)) => {
+                    wrong.push(format!("{sub} without {gone}: not said: {e}"));
+                }
+                Err(_) => {}
+            }
+            if out.exists() {
+                wrong.push(format!("{sub} without {gone}: something was written"));
+            }
+            // a stop between the first record and its checkpoint leaves the same files, and the next record repairs them
+            if gone == "checkpoints.log" {
+                if sub == "work" {
+                    record_work(&n.dir, &bob(&n), &req("red_commit"), NOW + 1).unwrap();
+                } else {
+                    ask(&n, &a, ActionClass::Publish, NOW + 1);
+                }
+                if let Err(e) = export_work(&n.dir, &out) {
+                    wrong.push(format!("{sub} after the next record: {e}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn t55_a_ledger_folder_with_no_files_or_only_an_empty_record_file_is_exported_as_a_new_one() {
+    for with_file in [false, true] {
+        let n = node();
+        for sub in ["work", "approvals"] {
+            std::fs::create_dir(n.dir.join(sub)).unwrap();
+            if with_file {
+                std::fs::write(n.dir.join(sub).join("records.log"), "").unwrap();
+            }
+        }
+        let out = n._t.path().join("out");
+        export_work(&n.dir, &out).unwrap();
+        assert_eq!(
+            verify_work(&out).unwrap(),
+            "OK records=0 checkpoints=0 root="
+        );
+    }
+}
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
 fn t52_an_outbox_entry_with_a_key_given_twice_is_set_aside_and_never_recorded() {
     let mut wrong = Vec::new();
     let id = format!("{:032x}", 2);

@@ -72,3 +72,18 @@ fn ml2_no_ledger_folder_is_a_ledger_not_started() {
     assert_eq!(v["records"].as_array().map(Vec::len), Some(0));
     assert!(plan_sync(&d.join("ledger"), &urls()).unwrap().is_none());
 }
+
+#[test]
+fn ml3_a_ledger_of_which_only_one_file_is_there_is_not_exported() {
+    for gone in ["records.log", "checkpoints.log"] {
+        let (d, pk) = node("ml3");
+        assert!(
+            entropa_platinum::export_decisions_with(&d, &pk).is_ok(),
+            "control"
+        );
+        std::fs::rename(d.join("ledger").join(gone), d.join("away")).unwrap();
+        assert!(verify_with(&d, &pk).is_err(), "verify without {gone}");
+        let r = entropa_platinum::export_decisions_with(&d, &pk);
+        assert!(r.is_err(), "export without {gone}");
+    }
+}

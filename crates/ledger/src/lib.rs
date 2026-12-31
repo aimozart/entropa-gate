@@ -64,7 +64,7 @@ pub use raw::{
     MAX_RECORD_LINE,
 };
 pub use store::{
-    header_is_lost, too_many_uncovered, FileStore, LedgerStore, MemoryStore, WarmWriter,
+    header_is_lost, too_many_uncovered, FileStore, Found, LedgerStore, MemoryStore, WarmWriter,
     HOLDS_VERSION_2,
 };
 pub use vocab::{

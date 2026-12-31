@@ -712,6 +712,34 @@ pub fn append_record_v2_to(
     append_checked(store, signer, record, ts)
 }
 
+/// Signs the checkpoint that a stopped writer left out, over the one record after the last checkpoint of a store the caller has opened
+/// for writing. The caller has looked at that record and answers for it. Nothing is written when no record waits, and more than one is
+/// refused, as an append refuses it.
+pub fn finish_uncovered(
+    store: &mut FileStore,
+    signer: &dyn CheckpointSigner,
+    ts: u64,
+) -> Result<(), NodeError> {
+    let at = |stage| move |e: LedgerError| NodeError::Store(stage, format!("{e:?}"));
+    store
+        .last_checkpoint_is_of(&signer.pubkey_hex())
+        .map_err(at(StoreStage::Open))?;
+    version_1_only(store)?;
+    if may_set_aside(store)? == store.len() {
+        return Ok(());
+    }
+    let (record, before) = store
+        .len()
+        .checked_sub(1)
+        .and_then(|n| Some((store.record(n)?, n)))
+        .ok_or_else(|| NodeError::Io("store changed while reading".into()))?;
+    let cp = sign_next(store, before, signer, &record, ts)?;
+    store.sync_records().map_err(at(StoreStage::Append))?;
+    store
+        .put_checkpoint_v2(&cp)
+        .map_err(at(StoreStage::Checkpoint))
+}
+
 /// Writes `record`, which the caller has checked, under a v2 checkpoint of every record. What an earlier crash left without its
 /// checkpoint is set aside first.
 fn append_checked(

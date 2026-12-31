@@ -54,7 +54,9 @@ To revoke one, write the whole directory again (it replaces the one before; a ke
 ```
 `entropa-gate work directory --dir DIR --file FILE`. To refuse everything from now on, `revoked_at` is the number of events in the log:
 `wc -l < DIR/approvals/records.log` (0 if there is no such file); take a
-lower one if the key may have been misused before. It answers `stored`; a line `warning: ... STILL ACTIVE` or `ACTIVE AGAIN`
+lower one if the key may have been misused before. If a stop left the last event without its checkpoint (`wc -l` counts one more in
+`records.log` than the last line of `checkpoints.log` names as `size`), take that `size`: the waiting event may be set aside, and with
+the higher number the revoked key could still record one event in its place. It answers `stored`; a line `warning: ... STILL ACTIVE` or `ACTIVE AGAIN`
 means that the key is not revoked. An event signed with a revoked key is then answered `refused: revoked`.
 
 ## Tokens of the work ledger

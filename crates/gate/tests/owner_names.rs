@@ -638,6 +638,7 @@ fn k3_waiting_events_stop_the_first_switch_only_and_get_the_names_in_force_at_th
             .unwrap();
         f.try_lock().unwrap();
         assert_eq!(finding(&d, &token, i).0, 3, "queued");
+        f.unlock().unwrap();
     };
     let set = |tenant| {
         let more = [
@@ -769,6 +770,8 @@ fn one_waits(d: &Path, token: &Path) -> std::path::PathBuf {
     let text = std::fs::read_to_string(&at).unwrap();
     assert_eq!(text.matches("builder-agent").count(), 1, "{text}");
     std::fs::write(&at, text.replace("builder-agent", "x-late")).unwrap();
+    // given up by name: a program another test starts at this moment holds a copy of the open file until it runs
+    f.unlock().unwrap();
     at
 }
 fn work_names(d: &Path) -> (i32, String, String) {
@@ -838,6 +841,7 @@ fn k8_events_that_wait_behind_a_stopped_switch_do_not_keep_it_from_being_finishe
             .unwrap();
         f.try_lock().unwrap();
         assert_eq!(finding(&d, &token, 1).0, 3, "queued");
+        f.unlock().unwrap();
     }
     assert_eq!(run(&d, &["work", "replay"], &[], "").0, 1);
     assert_eq!(outbox_pending(&d), 1);
