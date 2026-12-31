@@ -2,6 +2,7 @@
 //! counts only; the ledger verifies offline from a copy, a changed byte fails, and a later copy must extend the one verified before.
 //! Approvals given on a keyless human's word are recorded only for publish, merge and deploy. Test keys only; no network.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod in_version_3;
 use entropa_approvals::{
     check, encode as encode_approval, sign as sign_approval, ActionClass, Actor, AttestationPolicy,
     Body, Directory, Event as ApprovalEvent, GateDecision, Role,
@@ -14,6 +15,7 @@ use entropa_gate::work::{
 };
 use entropa_ledger::{Handle, Severity, WorkCode};
 use entropa_tokens::{empty_revocations, issue_a, issue_revocations, Claims, Reason, Tier};
+use in_version_3::InVersion3;
 use std::path::{Path, PathBuf};
 
 const NOW: u64 = 1_800_000_000;
@@ -485,12 +487,12 @@ fn signed(k: &Probe, e: &ApprovalEvent) -> String {
 }
 /// bob asks for `class` on subject H1; returns the request id.
 fn ask(n: &Node, a: &Appr, class: ActionClass, ts: u64) -> String {
-    let e = ApprovalEvent::request_for_node(&node_id_of(n), &a.bob_id, ts, class, H1, "work", 3600);
+    let e = ApprovalEvent::request_v3(&node_id_of(n), &a.bob_id, ts, class, H1, "work", 3600);
     record_approval(&n.dir, &signed(&a.bob, &e), ts).unwrap();
     e.request_id
 }
 fn attested(n: &Node, a: &Appr, rid: &str, ts: u64) -> Result<u64, WorkError> {
-    let e = ApprovalEvent::approve(&a.alice_id, ts, rid, Some(&a.human), None).v2();
+    let e = ApprovalEvent::approve(&a.alice_id, ts, rid, Some(&a.human), None).v3();
     record_approval(&n.dir, &signed(&a.alice, &e), ts)
 }
 
@@ -563,7 +565,7 @@ fn t9b_after_the_human_has_a_key_and_the_grant_is_removed_a_new_attestation_is_r
     let human_key = Probe::from_signing_key_hex(&"0c".repeat(32)).unwrap();
     let a2 = appr_dir(&n, Some(&human_key), false);
     let r2 = ask(&n, &a2, ActionClass::Merge, NOW + 2);
-    let e = ApprovalEvent::approve(&a2.alice_id, NOW + 3, &r2, Some(&a.human), None).v2();
+    let e = ApprovalEvent::approve(&a2.alice_id, NOW + 3, &r2, Some(&a.human), None).v3();
     assert_eq!(
         record_approval(&n.dir, &signed(&a2.alice, &e), NOW + 3),
         Err(WorkError::Refused("attestation_not_permitted"))
@@ -583,7 +585,7 @@ fn t10_an_approval_signed_by_the_humans_own_key_is_recorded_and_a_changed_byte_i
     let human_key = Probe::from_signing_key_hex(&"0c".repeat(32)).unwrap();
     let a = appr_dir(&n, Some(&human_key), false);
     let rid = ask(&n, &a, ActionClass::Delete, NOW);
-    let e = ApprovalEvent::approve(&a.human, NOW + 1, &rid, None, None).v2();
+    let e = ApprovalEvent::approve(&a.human, NOW + 1, &rid, None, None).v3();
     let good = signed(&human_key, &e);
     let mut bad = good.clone();
     let at = bad.rfind("\"sig\"").unwrap() + 12;
@@ -1486,7 +1488,7 @@ fn t37_a_trust_revocation_or_directory_file_others_can_write_or_a_link_is_not_tr
                 std::os::unix::fs::symlink(&elsewhere, &p).unwrap();
             }
         }
-        let e = ApprovalEvent::request_for_node(
+        let e = ApprovalEvent::request_v3(
             &node_id_of(&n),
             &a.bob_id,
             NOW,
@@ -1580,7 +1582,7 @@ fn t39_a_node_directory_others_can_write_is_refused_at_record_replay_and_approve
         // approve
         let n = node();
         let a = appr_dir(&n, None, true);
-        let e = ApprovalEvent::request_for_node(
+        let e = ApprovalEvent::request_v3(
             &node_id_of(&n),
             &a.bob_id,
             NOW,
@@ -1759,7 +1761,7 @@ fn t49_no_approval_is_recorded_beside_an_approvals_ledger_that_does_not_open() {
         ask(&n, &a, ActionClass::Publish, NOW);
         let at = n.dir.join("approvals");
         damage(what, &at);
-        let e = ApprovalEvent::request_for_node(
+        let e = ApprovalEvent::request_v3(
             &node_id_of(&n),
             &a.bob_id,
             NOW + 1,

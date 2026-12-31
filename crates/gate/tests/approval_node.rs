@@ -1,6 +1,7 @@
-//! An approval is for one node: a request names the node it is for (approval events version 2), and a node records
-//! only version 2 events, and only requests for itself.
+//! An approval is for one node: a request names the node it is for (from version 2 of the approval events on), and a node
+//! records only requests for itself.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod in_version_3;
 use entropa_approvals::{
     check, encode as encode_approval, node_id, sign as sign_approval, ActionClass, Actor,
     AttestationPolicy, BlockReason, Directory, Event as ApprovalEvent, GateDecision, Role,
@@ -9,6 +10,7 @@ use entropa_core::Probe;
 use entropa_gate::work::{
     approvals_state, configure, read_approvals, record_approval, set_directory, WorkError,
 };
+use in_version_3::InVersion3;
 use std::path::{Path, PathBuf};
 
 const NOW: u64 = 1_800_000_000;
@@ -74,9 +76,8 @@ fn signed(k: &Probe, e: &ApprovalEvent) -> String {
 }
 /// A request for `node` and the human's approval of it, as the two signed payloads.
 fn pair(p: &People, node: &str) -> (String, String, String) {
-    let ask =
-        ApprovalEvent::request_for_node(node, &p.bob_id, NOW, ActionClass::Merge, H1, "work", 3600);
-    let yes = ApprovalEvent::approve(&p.human_id, NOW + 1, &ask.request_id, None, None).v2();
+    let ask = ApprovalEvent::request_v3(node, &p.bob_id, NOW, ActionClass::Merge, H1, "work", 3600);
+    let yes = ApprovalEvent::approve(&p.human_id, NOW + 1, &ask.request_id, None, None).v3();
     (signed(&p.bob, &ask), signed(&p.human, &yes), ask.request_id)
 }
 fn merge_allowed(dir: &Path, now: u64) -> GateDecision {
@@ -179,7 +180,7 @@ fn an3_an_approval_used_on_one_node_is_used_there_only() {
         record_approval(&n.dir, &yes, NOW + 1).unwrap();
     }
     let rid = pair(&p, &id_of(&a.dir)).2;
-    let used = ApprovalEvent::consume(&p.bob_id, NOW + 2, &rid).v2();
+    let used = ApprovalEvent::consume(&p.bob_id, NOW + 2, &rid).v3();
     record_approval(&a.dir, &signed(&p.bob, &used), NOW + 2).unwrap();
     assert!(matches!(
         merge_allowed(&a.dir, NOW + 3),

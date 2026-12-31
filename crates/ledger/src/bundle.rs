@@ -829,3 +829,47 @@ pub(crate) fn verify_counting(
         witnesses_unknown: unknown,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use entropa_core::Probe;
+
+    /// The bundles made here hold approval events of version 1. What reads a record takes those of every version, and hands on the digest that
+    /// the signature of that version is over.
+    #[test]
+    fn an_approval_event_of_every_version_is_read_with_the_digest_it_is_signed_over() {
+        let (bob, human) = (Probe::spawn(), Probe::spawn());
+        let (bob_id, human_id) = (
+            ap::key_id(&bob.pubkey_hex()),
+            ap::key_id(&human.pubkey_hex()),
+        );
+        let handles: BTreeMap<String, Handle> = [&bob_id, &human_id]
+            .map(|id| (id.clone(), Handle::BuilderAgent))
+            .into();
+        let (node, subject, class) = ("ab".repeat(32), "cd".repeat(32), ap::ActionClass::Merge);
+        let label = format!("{}:x", Tenant::Entropa.as_str());
+        for version in [1, 2, 3] {
+            let ask = match version {
+                1 => ap::Event::request(&bob_id, 1_000, class, &subject, &label, 3_600),
+                2 => ap::Event::request_for_node(
+                    &node, &bob_id, 1_000, class, &subject, &label, 3_600,
+                ),
+                _ => ap::Event::request_v3(&node, &bob_id, 1_000, class, &subject, &label, 3_600),
+            };
+            let yes = ap::Event::approve_request(&ask, &human_id, 1_001, None, None).unwrap();
+            let mut ctx = Ctx::default();
+            for (kind, key, e) in [("request", &bob, &ask), ("approve", &human, &yes)] {
+                let payload = ap::encode(&ap::sign(key, e).unwrap()).unwrap();
+                let d =
+                    describe(&format!("approval.{kind}"), &payload, &handles, &mut ctx).unwrap();
+                assert!(
+                    entropa_core::verify_hex(&key.pubkey_hex(), &d.digest, &d.sig),
+                    "{version} {kind}"
+                );
+                assert_eq!((d.ts, d.signer.as_ref()), (e.ts, Some(&e.actor)));
+            }
+        }
+    }
+}

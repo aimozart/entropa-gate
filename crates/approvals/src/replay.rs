@@ -16,7 +16,10 @@ pub const MAX_SKEW_SECS: u64 = 300;
 pub(crate) struct Decided {
     approved: bool,
     signer: String,
-    attested: bool,
+    /// The keyless human the signer spoke for.
+    principal: Option<String>,
+    /// Whether the directory held revokes the signer or the principal, from whatever index on.
+    revoked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +64,8 @@ pub fn replay(log: &TransparencyLog, directory: &Directory, now: u64) -> State {
             reject(&mut state, index, RejectReason::Malformed);
             continue;
         };
+        // the line begins it, not what is said of it: a change of the directory must not open the older questions again
+        state.version_3_begun |= signed.event.version == 3;
         if label != format!("approval.{}", type_of(&signed.event)) {
             reject_event(&mut state, index, RejectReason::Malformed, &signed.event);
             continue;
@@ -75,6 +80,19 @@ pub fn replay(log: &TransparencyLog, directory: &Directory, now: u64) -> State {
         ) {
             reject_event(&mut state, index, reason, &signed.event);
         }
+    }
+    let revoked = |id: &String| {
+        directory
+            .actors
+            .get(id)
+            .is_some_and(|a| a.revoked_at.is_some())
+    };
+    for d in state
+        .requests
+        .iter_mut()
+        .filter_map(|r| r.decision.as_mut())
+    {
+        d.revoked = revoked(&d.signer) || d.principal.as_ref().is_some_and(revoked);
     }
     state
 }
@@ -109,22 +127,18 @@ fn apply(
     if e.ts > now.saturating_add(MAX_SKEW_SECS) {
         return Err(RejectReason::FutureTimestamp);
     }
+    if e.version < 3 && state.version_3_begun {
+        return Err(RejectReason::OlderVersion);
+    }
     match &e.body {
         Body::Request {
             action_class,
             subject_hash,
             subject_ref: _,
             valid_for_secs,
-            node,
+            node: _,
         } => {
-            if e.request_id
-                != codec::derive_request_id(
-                    &e.actor,
-                    *action_class,
-                    subject_hash,
-                    e.ts,
-                    node.as_deref(),
-                )
+            if codec::derived_id(e).as_ref() != Some(&e.request_id)
                 || state.requests.iter().any(|r| r.request_id == e.request_id)
             {
                 return Err(RejectReason::Malformed);
@@ -186,7 +200,8 @@ fn apply(
             req.decision = Some(Decided {
                 approved,
                 signer: e.actor.clone(),
-                attested: on_behalf_of.is_some(),
+                principal: on_behalf_of.clone(),
+                revoked: false,
             });
             Ok(())
         }
@@ -218,14 +233,21 @@ fn apply(
 }
 
 fn evaluate(state: &State, req: &ReqState, now: u64, policy: &AttestationPolicy) -> GateDecision {
-    let Some(d) = &req.decision else {
-        return GateDecision::Blocked(BlockReason::Pending);
-    };
-    if !d.approved {
+    if req.decision.as_ref().is_some_and(|d| !d.approved) {
         return GateDecision::Blocked(BlockReason::Denied);
     }
     if req.consumed {
         return GateDecision::Blocked(BlockReason::AlreadyUsed);
+    }
+    if req.version < 3 && state.version_3_begun {
+        return GateDecision::Blocked(BlockReason::OlderVersion);
+    }
+    let Some(d) = &req.decision else {
+        return GateDecision::Blocked(BlockReason::Pending);
+    };
+    // before the end is looked at: a writer refuses the use of such an approval also when it comes a little late
+    if d.revoked {
+        return GateDecision::Blocked(BlockReason::ApproverRevoked);
     }
     if now > req.ts.saturating_add(req.valid_for_secs) {
         return GateDecision::Blocked(BlockReason::Expired);
@@ -233,7 +255,7 @@ fn evaluate(state: &State, req: &ReqState, now: u64, policy: &AttestationPolicy)
     // An attestation opens the gate for `direction` only: never for the hard-rule
     // classes, and never for any other class either, whatever the policy lists. The policy can only
     // narrow this further.
-    if d.attested
+    if d.principal.is_some()
         && (req.class != ActionClass::Direction
             || req.class.is_hard_rule()
             || !policy.accepted_for.contains(&req.class))
@@ -247,14 +269,34 @@ fn evaluate(state: &State, req: &ReqState, now: u64, policy: &AttestationPolicy)
     GateDecision::Allowed {
         request_id: req.request_id.clone(),
         approver: d.signer.clone(),
-        attested: d.attested,
+        attested: d.principal.is_some(),
     }
+}
+
+/// What the gate says of the one request `request_id` at `now`, whatever other requests ask for the same action. For showing it to a person:
+/// whoever acts asks [`check`], with the class and the subject of the action.
+pub fn check_request(
+    state: &State,
+    request_id: &str,
+    now: u64,
+    policy: &AttestationPolicy,
+) -> GateDecision {
+    state
+        .requests
+        .iter()
+        .find(|r| r.request_id == request_id)
+        .map_or(GateDecision::Blocked(BlockReason::NoRequest), |r| {
+            evaluate(state, r, now, policy)
+        })
 }
 
 /// Ask the gate whether an action of `class` on exactly `subject_hash` is approved at `now`.
 ///
 /// `Allowed` is not yet leave to act: record the use first ([`Event::consume`]), and act only when it is recorded. Between this answer and
 /// the use the directory or the log can change; a refused use means no action.
+///
+/// An approval that is not used yet is not `Allowed` once the directory given to [`replay`] revokes a key it rests on, from whatever index on:
+/// the signer's, or the person's it speaks for ([`BlockReason::ApproverRevoked`]). With another directory the answer is another one.
 ///
 /// A request that an event names which does not count is never `Allowed` ([`State::unsettled_by`]). So a program that puts events into its log
 /// without asking [`replay`] first whether they count lets anybody shut a request.

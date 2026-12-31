@@ -5,6 +5,7 @@
 //! never repairs. Fixed keys and synthetic data.
 #![cfg(unix)] // Unix only: makes node keys, and key files are refused off Unix
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod in_version_3;
 use entropa_approvals::{
     check, encode, key_id, node_id, sign, ActionClass, Actor, AttestationPolicy, BlockReason,
     Directory, Event, GateDecision, ReasonCode, Role, MAX_SKEW_SECS,
@@ -13,6 +14,7 @@ use entropa_core::Probe;
 use entropa_gate::work::{
     approvals_state, configure, read_approvals, record_approval, set_directory, WorkError,
 };
+use in_version_3::InVersion3;
 use std::path::{Path, PathBuf};
 
 const NOW: u64 = 1_800_000_000;
@@ -72,7 +74,7 @@ impl Node {
     }
     fn ask(&self, subject: u8, at: u64) -> Event {
         let bob = key_id(&self.bob.pubkey_hex());
-        Event::request_for_node(
+        Event::request_v3(
             &self.id,
             &bob,
             at,
@@ -91,12 +93,12 @@ impl Node {
         let id = &ask.request_id;
         let (k, e) = match kind {
             "request" => (&self.bob, ask.clone()),
-            "approve" => (&self.human, Event::approve(&human, at, id, None, None).v2()),
+            "approve" => (&self.human, Event::approve(&human, at, id, None, None).v3()),
             "deny" => (
                 &self.human,
-                Event::deny(&human, at, id, ReasonCode::NotAuthorised, None, None).v2(),
+                Event::deny(&human, at, id, ReasonCode::NotAuthorised, None, None).v3(),
             ),
-            _ => (&self.bob, Event::consume(&bob, at, id).v2()),
+            _ => (&self.bob, Event::consume(&bob, at, id).v3()),
         };
         encode(&sign(k, &e).unwrap()).unwrap()
     }
@@ -311,7 +313,7 @@ fn ar4_a_waiting_record_that_does_not_check_is_left_for_a_person() {
                 None,
             );
             (
-                encode(&sign(&n.bob, &e.v2()).unwrap()).unwrap(),
+                encode(&sign(&n.bob, &e.v3()).unwrap()).unwrap(),
                 "approval.deny",
             )
         }),
@@ -326,7 +328,7 @@ fn ar4_a_waiting_record_that_does_not_check_is_left_for_a_person() {
                 None,
             );
             (
-                encode(&sign(&k, &e.v2()).unwrap()).unwrap(),
+                encode(&sign(&k, &e.v3()).unwrap()).unwrap(),
                 "approval.deny",
             )
         }),
@@ -340,7 +342,7 @@ fn ar4_a_waiting_record_that_does_not_check_is_left_for_a_person() {
                 None,
             );
             (
-                encode(&sign(&n.bob, &e.v2()).unwrap()).unwrap(),
+                encode(&sign(&n.bob, &e.v3()).unwrap()).unwrap(),
                 "approval.deny",
             )
         }),
@@ -353,7 +355,7 @@ fn ar4_a_waiting_record_that_does_not_check_is_left_for_a_person() {
         ("a consume by another than the requester", |n, ask| {
             let e = Event::consume(&key_id(&n.human.pubkey_hex()), NOW + 2, &ask.request_id);
             (
-                encode(&sign(&n.human, &e.v2()).unwrap()).unwrap(),
+                encode(&sign(&n.human, &e.v3()).unwrap()).unwrap(),
                 "approval.consume",
             )
         }),
@@ -832,7 +834,7 @@ fn ar16_a_disk_that_is_full_after_the_repair_leaves_a_cut_new_record_and_loses_n
 fn ar17_a_waiting_record_this_node_would_not_record_is_left_for_a_person() {
     let (n, _, _) = with_last("request");
     let bob = key_id(&n.bob.pubkey_hex());
-    let other = Event::request_for_node(
+    let other = Event::request_v3(
         &node_id(&probe(0xe1).pubkey_hex()),
         &bob,
         NOW + 2,
@@ -861,7 +863,7 @@ fn ar17_a_waiting_record_this_node_would_not_record_is_left_for_a_person() {
     set_directory(&n.dir, &d).unwrap();
     let bob = key_id(&n.bob.pubkey_hex());
     for (class, left) in [(ActionClass::Merge, false), (ActionClass::Spend, true)] {
-        let ask = Event::request_for_node(&n.id, &bob, NOW, class, &hash(6), "work", 3600);
+        let ask = Event::request_v3(&n.id, &bob, NOW, class, &hash(6), "work", 3600);
         n.send(&n.event("request", &ask, NOW), NOW).unwrap();
         let by = key_id(&n.human.pubkey_hex());
         let deny = Event::deny(
@@ -872,7 +874,7 @@ fn ar17_a_waiting_record_this_node_would_not_record_is_left_for_a_person() {
             Some(&human),
             None,
         );
-        let e = encode(&sign(&n.human, &deny.v2()).unwrap()).unwrap();
+        let e = encode(&sign(&n.human, &deny.v3()).unwrap()).unwrap();
         waits(&n, &e, "approval.deny");
         if left {
             left_alone(&n, "a deny on a human's word", NOW + 3);
@@ -979,7 +981,7 @@ fn ar21_nothing_is_moved_aside_when_the_waiting_record_does_not_check() {
         None,
         None,
     );
-    let forged = encode(&sign(&n.bob, &deny.v2()).unwrap()).unwrap();
+    let forged = encode(&sign(&n.bob, &deny.v3()).unwrap()).unwrap();
     waits(&n, &forged, "approval.deny");
     let p = n.file("checkpoints.log");
     let mut text = std::fs::read_to_string(&p).unwrap();
@@ -1067,6 +1069,8 @@ fn ar23_a_repair_stopped_before_the_record_was_dropped_is_done_again_beside_what
 
 /// The program that repairs is the one that is killed, for every kind of the waiting event. What stands in the files says
 /// what it was writing: the kill fell inside the repair when that was not yet the event given to it.
+/// The repair of a waiting deny or consume is one line and one sync: a stop in it leaves what a stop before it leaves. For those two only a stop
+/// that left the cut checkpoint line moved aside is counted as one inside the repair.
 #[test]
 fn ar24_the_program_killed_during_the_repair_loses_nothing_and_the_next_event_ends_it() {
     let mut x: u64 = 0x0a24_0001;
@@ -1076,13 +1080,14 @@ fn ar24_the_program_killed_during_the_repair_loses_nothing_and_the_next_event_en
         while tries < 20 || (inside == 0 && tries < 300) {
             tries += 1;
             let at = killed_repair(&mut x, kind, tries + i);
-            inside += usize::from(!at.starts_with("the new"));
+            inside += usize::from(!at.starts_with("the new") && at != NOT_TOLD);
             *hit.entry(at).or_insert(0) += 1;
         }
         println!("{kind}: {tries} kills fell on {hit:?}");
         assert!(inside > 0, "{kind}: no kill inside the repair");
     }
 }
+const NOT_TOLD: &str = "before the repair or in it";
 fn killed_repair(x: &mut u64, kind: &str, round: usize) -> &'static str {
     use std::io::Write;
     let t = clock();
@@ -1130,7 +1135,11 @@ fn killed_repair(x: &mut u64, kind: &str, round: usize) -> &'static str {
         f.starts_with("records.log") && String::from_utf8_lossy(b).contains(&waiting)
     });
     assert!(kept, "{what}: the waiting record is lost");
-    let at = stopped_at(&n, keep, &waiting, &next);
+    let begun = n.files().iter().any(|(f, _)| f.contains(".partial-"));
+    let at = match stopped_at(&n, keep, &waiting, &next) {
+        a if a.starts_with("the new") || !finished(kind) || begun => a,
+        _ => NOT_TOLD,
+    };
     let recorded = now.contains(&hex::encode(&next)) && now.ends_with('\n');
     if !now.ends_with('\n') {
         // the new record was being written: a cut record line is a person's, and this test is about the others

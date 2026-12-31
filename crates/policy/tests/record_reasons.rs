@@ -26,7 +26,17 @@ fn rr1_each_reason_of_the_gate_stands_in_the_record_by_its_own_word() {
             "none",
             "gate_subject_mismatch",
         ),
+        (
+            BlockReason::OlderVersion,
+            "older_version",
+            "gate_older_version",
+        ),
         (BlockReason::Unsettled, "unsettled", "gate_unsettled"),
+        (
+            BlockReason::ApproverRevoked,
+            "approver_revoked",
+            "gate_approver_revoked",
+        ),
     ] {
         let d = decide(&e, &r, &blocked(b));
         assert_eq!(d.outcome, Outcome::Deny, "{b:?}");

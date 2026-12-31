@@ -53,7 +53,7 @@ pub fn escape(s: &str) -> String {
 }
 
 /// Unix seconds as `YYYY-MM-DD HH:MM:SS UTC` (civil date from days, no library).
-fn utc(ts: u64) -> String {
+pub(crate) fn utc(ts: u64) -> String {
     let (days, rem) = ((ts / 86400) as i64, ts % 86400);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

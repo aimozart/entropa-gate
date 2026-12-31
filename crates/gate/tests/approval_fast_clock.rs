@@ -4,12 +4,14 @@
 //! a few seconds before now is refused until the clock catches up. An honest event dated 10 s before the node's clock,
 //! inside the allowance, must be recorded whatever another actor dated theirs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod in_version_3;
 use entropa_approvals::{
     encode as encode_approval, node_id, sign as sign_approval, ActionClass, Actor, Directory,
     Event as ApprovalEvent, ReasonCode, Role,
 };
 use entropa_core::Probe;
 use entropa_gate::work::{configure, record_approval, set_directory};
+use in_version_3::InVersion3;
 use std::path::{Path, PathBuf};
 
 const NOW: u64 = 1_800_000_000;
@@ -62,7 +64,7 @@ fn fc1_an_event_dated_ahead_by_one_actor_does_not_block_an_in_window_event_of_an
     set_directory(&dir, &d).unwrap();
     // bob asks twice, dated a minute before NOW
     let ask = |h: &str| {
-        let a = ApprovalEvent::request_for_node(
+        let a = ApprovalEvent::request_v3(
             &id_of(&dir),
             &id(&bob),
             NOW - 60,
@@ -76,7 +78,7 @@ fn fc1_an_event_dated_ahead_by_one_actor_does_not_block_an_in_window_event_of_an
     };
     let (r1, r2) = (ask(H1), ask(H2));
     // carol decides the first, dated as far ahead as the writer allows
-    let ahead = ApprovalEvent::approve(&id(&carol), NOW + 300, &r1, None, None).v2();
+    let ahead = ApprovalEvent::approve(&id(&carol), NOW + 300, &r1, None, None).v3();
     record_approval(&dir, &signed(&carol, &ahead), NOW).unwrap();
     // dana denies the second, dated 10 s before the node's clock: inside the allowance
     let no = ApprovalEvent::deny(
@@ -87,7 +89,7 @@ fn fc1_an_event_dated_ahead_by_one_actor_does_not_block_an_in_window_event_of_an
         None,
         None,
     )
-    .v2();
+    .v3();
     let r = record_approval(&dir, &signed(&dana, &no), NOW);
     assert!(
         r.is_ok(),

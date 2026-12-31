@@ -98,6 +98,8 @@ of that ledger fails too. The message names the kind of the last record. Usually
 the writers, copy the directory, and put each ledger back into its own folder. If nobody restored anything, do as in **As below**.
 Only the last record is looked at here. The approvals ledger has a check of its own: every record there must be an approval event, or the ledger
 is not used at all (`record N is not an approval event`): nothing is recorded, and no approval in it counts, until this is put right.
+A program built from 30 December 2026 on that does not know approval events of version 3 yet says the same of a ledger that holds one: there nothing is wrong with the files, and the
+program is to be updated (docs/RUNBOOK-APPROVALS.md). Newer programs say so themselves (`a newer version than this program knows`).
 
 ### A ledger with version 2 records
 `this ledger holds version 2 records, or was being changed to them`: this call reads such a ledger but writes version 1 records

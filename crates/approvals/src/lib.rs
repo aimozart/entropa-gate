@@ -19,8 +19,9 @@ mod replay;
 
 pub use codec::{
     append_event, canonical_bytes, decode, encode, key_id, node_id, sign, signing_digest,
+    NEWER_VERSION,
 };
-pub use replay::{check, replay, MAX_SKEW_SECS};
+pub use replay::{check, check_request, replay, MAX_SKEW_SECS};
 
 /// A marker no code path returns. Kept so that existing test helpers still compile.
 pub const NOT_IMPLEMENTED: &str = "not yet implemented";
@@ -151,7 +152,8 @@ pub enum Body {
 /// An unsigned event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    /// Event format version: 1 (bound to no node) or 2 (a request names its node; the other events follow their request).
+    /// Event format version: 1 (bound to no node), 2 (a request names its node) or 3 (its id covers the lifetime and the label too); the other
+    /// events follow their request.
     pub version: u8,
     /// Request id (derived for requests).
     pub request_id: String,
@@ -211,6 +213,90 @@ impl Event {
                 node: Some(node.into()),
             },
         }
+    }
+    /// A version 3 request: its derived id covers every field, the lifetime and the label (`subject_ref`) too, so an approval of it is an
+    /// approval of these terms. The label stays the requester's own word for the hash.
+    pub fn request_v3(
+        node: &str,
+        actor: &str,
+        ts: u64,
+        class: ActionClass,
+        subject_hash: &str,
+        subject_ref: &str,
+        valid_for_secs: u64,
+    ) -> Event {
+        Event {
+            version: 3,
+            request_id: codec::derive_request_id_v3(
+                actor,
+                class,
+                subject_hash,
+                ts,
+                node,
+                valid_for_secs,
+                subject_ref,
+            ),
+            actor: actor.into(),
+            ts,
+            body: Body::Request {
+                action_class: class,
+                subject_hash: subject_hash.into(),
+                subject_ref: subject_ref.into(),
+                valid_for_secs,
+                node: Some(node.into()),
+            },
+        }
+    }
+    /// The approval of `request`, in its version. It takes the request and not its id, so that whoever approves holds the terms (an
+    /// id alone does not compile):
+    ///
+    /// ```compile_fail,E0308
+    /// use entropa_approvals::Event;
+    /// let _ = Event::approve_request("0123", "0123456789abcdef", 0, None, None);
+    /// ```
+    ///
+    /// Refused when `request` is not a request, or not one whose id comes from its fields.
+    pub fn approve_request(
+        request: &Event,
+        actor: &str,
+        ts: u64,
+        on_behalf_of: Option<&str>,
+        basis_hash: Option<&str>,
+    ) -> Result<Event, ApprovalError> {
+        let answer = Event::approve(actor, ts, &request.request_id, on_behalf_of, basis_hash);
+        answer.to(request)
+    }
+    /// The denial of `request`, made and refused like [`Event::approve_request`].
+    pub fn deny_request(
+        request: &Event,
+        actor: &str,
+        ts: u64,
+        reason: ReasonCode,
+        on_behalf_of: Option<&str>,
+        basis_hash: Option<&str>,
+    ) -> Result<Event, ApprovalError> {
+        Event::deny(
+            actor,
+            ts,
+            &request.request_id,
+            reason,
+            on_behalf_of,
+            basis_hash,
+        )
+        .to(request)
+    }
+    /// The use of the approval of `request`, made and refused like [`Event::approve_request`].
+    pub fn consume_request(request: &Event, actor: &str, ts: u64) -> Result<Event, ApprovalError> {
+        Event::consume(actor, ts, &request.request_id).to(request)
+    }
+    /// This answer in the version of `request`, which must be a request whose fields and id are good.
+    fn to(mut self, request: &Event) -> Result<Event, ApprovalError> {
+        if !matches!(request.body, Body::Request { .. }) {
+            return Err(ApprovalError::Invalid("not a request".into()));
+        }
+        codec::validate(request)?;
+        self.version = request.version;
+        Ok(self)
     }
     /// The same approval, denial or consume as a version 2 event, for a version 2 request (a request is made version 2
     /// only by [`Event::request_for_node`]).
@@ -350,6 +436,8 @@ pub enum RejectReason {
     AttestationNotPermitted,
     /// Consume without a valid approval, twice, or by an actor other than the requester.
     BadConsume,
+    /// An event of version 1 or 2 after one of version 3: ask again.
+    OlderVersion,
 }
 
 /// A rejected record.
@@ -367,6 +455,8 @@ pub struct State {
     /// Records that looked like approval events but were not valid.
     pub rejected: Vec<Rejected>,
     pub(crate) requests: Vec<replay::ReqState>,
+    /// A version 3 event stands in the log, whether it counts or not.
+    pub(crate) version_3_begun: bool,
     /// For a request id: the first event naming it that was rejected.
     pub(crate) unsettled: BTreeMap<String, Rejected>,
 }
@@ -420,7 +510,12 @@ pub enum BlockReason {
     SubjectMismatch,
     /// Approved only by attestation, which this class does not accept.
     AttestationNotAccepted,
+    /// The request is of version 1 or 2 and the log has gone on to version 3: ask again.
+    OlderVersion,
     /// It would be open, but an event that names this request does not count ([`State::unsettled_by`]), most often because the directory was
     /// changed after it was recorded. What it said is not known to be wrong, so the request stays shut.
     Unsettled,
+    /// Approved and not used, but a key the approval rests on (the signer's, or the person's it speaks for) is revoked in the directory held,
+    /// from whatever record number on: ask again.
+    ApproverRevoked,
 }

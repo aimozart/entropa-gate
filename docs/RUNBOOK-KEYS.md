@@ -59,13 +59,19 @@ lower one if the key may have been misused before. If a stop left the last event
 the higher number the revoked key could still record one event in its place. It answers `stored`; a line `warning: ... STILL ACTIVE` or `ACTIVE AGAIN`
 means that the key is not revoked. An event signed with a revoked key is then answered `refused: revoked`.
 
+**An approval that is not used yet ends with the key of its approver**, whatever number stands in `revoked_at`, also one the log has not reached:
+the gate answers `ApproverRevoked` and the node refuses its use (`approver_revoked`). The same holds for an approval on the word of a person
+without a key, when that person's entry is revoked. What was used or denied before stays so. Whoever still needs the action asks again, and somebody
+else approves. **Never take a revocation out again:** an unused approval of that key is then open again until it runs out, and a denial cannot be
+put on top of it, as the request is decided already. The node warns when a new directory does that (`ACTIVE AGAIN`).
+
 A number lower than the events the key has signed makes those events stop counting. Per request that such an event belongs to:
 - approved and not used yet: it is shut;
 - used: it stays shut, also when another approver approves it. The record of the use stays in the ledger;
 - denied: it stays shut.
 
 An approval or a use of such a request is refused with `unsettled`; a denial is taken. Whoever still needs the action asks again (a new
-request). A number above all of them leaves every answer as it was, and so does the old directory put back, unless a denial was recorded in
+request). A number above all of them leaves every answer as it was but for the approvals that are not used, and so does the old directory put back, unless a denial was recorded in
 between: an approval that was not used yet then stays shut. Taking a key out of the directory does the
 same to everything it ever signed, so revoke a key and never take it out.
 

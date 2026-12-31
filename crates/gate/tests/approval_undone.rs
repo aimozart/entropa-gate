@@ -1,6 +1,7 @@
 //! A change of the approvals directory that only takes something away (a key revoked from a lower record number, a class dropped, an entry taken
 //! out) must not open a request again that was used or denied: an event that stops counting is no reason to act.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod in_version_3;
 use entropa_approvals::{
     check, encode as encode_approval, node_id, sign as sign_approval, ActionClass, Actor,
     AttestationPolicy, BlockReason, Directory, Event as ApprovalEvent, GateDecision, ReasonCode,
@@ -8,6 +9,7 @@ use entropa_approvals::{
 };
 use entropa_core::Probe;
 use entropa_gate::work::{approvals_state, configure, record_approval, set_directory, WorkError};
+use in_version_3::InVersion3;
 use std::path::{Path, PathBuf};
 
 const NOW: u64 = 1_800_000_000;
@@ -73,9 +75,8 @@ fn signed(k: &Probe, e: &ApprovalEvent) -> String {
 }
 /// A request for `node` and the human's approval of it, as the two signed payloads.
 fn pair(p: &People, node: &str) -> (String, String, String) {
-    let ask =
-        ApprovalEvent::request_for_node(node, &p.bob_id, NOW, ActionClass::Merge, H1, "work", 3600);
-    let yes = ApprovalEvent::approve(&p.human_id, NOW + 1, &ask.request_id, None, None).v2();
+    let ask = ApprovalEvent::request_v3(node, &p.bob_id, NOW, ActionClass::Merge, H1, "work", 3600);
+    let yes = ApprovalEvent::approve(&p.human_id, NOW + 1, &ask.request_id, None, None).v3();
     (signed(&p.bob, &ask), signed(&p.human, &yes), ask.request_id)
 }
 fn merge_allowed(dir: &Path, now: u64) -> GateDecision {
@@ -139,7 +140,7 @@ fn asked(approved: bool) -> Asked {
             None,
             None,
         );
-        x.record(&signed(&x.p.human, &no.v2()), NOW + 1).unwrap();
+        x.record(&signed(&x.p.human, &no.v3()), NOW + 1).unwrap();
     }
     assert_eq!(
         merge_allowed(&x.a.dir, NOW + 3),
@@ -156,7 +157,7 @@ impl Asked {
     fn usage(&self, t: u64) -> String {
         signed(
             &self.p.bob,
-            &ApprovalEvent::consume(&self.p.bob_id, t, &self.id).v2(),
+            &ApprovalEvent::consume(&self.p.bob_id, t, &self.id).v3(),
         )
     }
     fn change(&self, f: impl Fn(&People, &mut Directory)) {
@@ -179,7 +180,7 @@ impl Asked {
             "{what}: used again"
         );
         let other = entropa_approvals::key_id(&self.second.pubkey_hex());
-        let yes = ApprovalEvent::approve(&other, NOW + 6, &self.id, None, None).v2();
+        let yes = ApprovalEvent::approve(&other, NOW + 6, &self.id, None, None).v3();
         let taken = self.record(&signed(&self.second, &yes), NOW + 6);
         shut(NOW + 7, "another approver approved");
         assert!(taken.is_err(), "{what}: the other approval was recorded");
@@ -293,7 +294,13 @@ fn ru8_a_change_that_leaves_every_event_of_a_request_counting_changes_no_answer(
         merge_allowed(&x.a.dir, NOW + 4),
         GateDecision::Blocked(BlockReason::Denied)
     );
-    // versions 1 and 2: an approval not used yet is open after its approver left in good order, and another request does not feel a change on this one
+}
+
+/// Every event still counts, and yet an approval that is not used is shut when its approver leaves, also in good order: by a reason of its own.
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn ru14_an_unused_approval_is_shut_when_its_approver_leaves_in_good_order() {
     let (p, second) = (people("1"), Probe::spawn());
     let a = node(&p);
     set_directory(&a.dir, &both(&p, &second)).unwrap();
@@ -303,10 +310,10 @@ fn ru8_a_change_that_leaves_every_event_of_a_request_counting_changes_no_answer(
     let mut d = both(&p, &second);
     revoke(&mut d, &p.human_id, 2);
     set_directory(&a.dir, &d).unwrap();
-    assert!(matches!(
+    assert_eq!(
         merge_allowed(&a.dir, NOW + 4),
-        GateDecision::Allowed { .. }
-    ));
+        GateDecision::Blocked(BlockReason::ApproverRevoked)
+    );
 }
 
 /// No change of the directory at all: whoever asks with a clock that stands between the approval and the use does not see the use yet.
@@ -319,7 +326,7 @@ fn ru9_a_used_approval_is_shut_for_an_asker_whose_clock_is_behind_its_use() {
     let (ask, yes, id) = pair(&p, &id_of(&a.dir));
     record_approval(&a.dir, &ask, NOW).unwrap();
     record_approval(&a.dir, &yes, NOW + 1).unwrap();
-    let used = ApprovalEvent::consume(&p.bob_id, NOW + 1_000, &id).v2();
+    let used = ApprovalEvent::consume(&p.bob_id, NOW + 1_000, &id).v3();
     record_approval(&a.dir, &signed(&p.bob, &used), NOW + 1_000).unwrap();
     for behind in [900, 699, 500, 2] {
         let got = merge_allowed(&a.dir, NOW + behind);
@@ -389,7 +396,7 @@ fn ru11_a_use_refused_because_the_request_is_unsettled_is_no_leave_to_act() {
     record_approval(&a.dir, &ask, NOW).unwrap();
     record_approval(&a.dir, &yes, NOW + 1).unwrap();
     let allowed = |now| matches!(merge_allowed(&a.dir, now), GateDecision::Allowed { .. });
-    let usage = |t| signed(&p.bob, &ApprovalEvent::consume(&p.bob_id, t, &id).v2());
+    let usage = |t| signed(&p.bob, &ApprovalEvent::consume(&p.bob_id, t, &id).v3());
     assert!(allowed(NOW + 2));
     let mut d = directory(&p);
     revoke(&mut d, &p.human_id, 1);
@@ -416,7 +423,7 @@ fn ru12_the_door_says_unsettled_for_an_approval_and_a_use_and_takes_a_denial() {
         let x = asked(approved);
         x.change(|p, d| revoke(d, &p.human_id, 1));
         let other = entropa_approvals::key_id(&x.second.pubkey_hex());
-        let yes = ApprovalEvent::approve(&other, NOW + 4, &x.id, None, None).v2();
+        let yes = ApprovalEvent::approve(&other, NOW + 4, &x.id, None, None).v3();
         for (what, event) in [
             ("an approval", signed(&x.second, &yes)),
             ("a use", x.usage(NOW + 4)),
@@ -428,7 +435,7 @@ fn ru12_the_door_says_unsettled_for_an_approval_and_a_use_and_takes_a_denial() {
             );
         }
         let no = ApprovalEvent::deny(&other, NOW + 5, &x.id, ReasonCode::TooRisky, None, None);
-        x.record(&signed(&x.second, &no.v2()), NOW + 5).unwrap();
+        x.record(&signed(&x.second, &no.v3()), NOW + 5).unwrap();
         assert_eq!(
             merge_allowed(&x.a.dir, NOW + 6),
             GateDecision::Blocked(BlockReason::Denied)
@@ -462,7 +469,7 @@ fn ru13_a_waiting_use_or_denial_whose_signer_was_revoked_is_finished_when_the_di
         x.change(|_, d| of(d));
         let other = entropa_approvals::key_id(&x.second.pubkey_hex());
         let no = ApprovalEvent::deny(&other, NOW + 4, &x.id, ReasonCode::TooRisky, None, None);
-        let next = signed(&x.second, &no.v2());
+        let next = signed(&x.second, &no.v3());
         for _ in 0..2 {
             let got = x.record(&next, NOW + 4);
             assert!(matches!(got, Err(WorkError::Io(_))), "{got:?}");

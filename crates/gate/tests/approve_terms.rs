@@ -1,6 +1,7 @@
-//! `work approve` prints the terms it recorded. An approval signs the request id, which does not cover the request's
-//! lifetime or its short label, so the command names what the ledger holds for that id. Test keys only; no network.
+//! `work approve` prints the terms it recorded, as the ledger holds them. The request id covers them all, the lifetime and the short label
+//! too, so an approval of the terms somebody was shown is none of other terms. Test keys only; no network.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod utc;
 use entropa_approvals::{
     encode, node_id, sign, ActionClass, Actor, Directory, Event as ApprovalEvent, Role,
 };
@@ -67,21 +68,29 @@ fn ap1_the_request_and_its_decision_print_the_terms_the_ledger_holds() {
         .unwrap()
         .as_secs();
     let ask = |label: &str, secs: u64| {
-        ApprovalEvent::request_for_node(&node, &bob_id, now, ActionClass::Merge, H1, label, secs)
+        ApprovalEvent::request_v3(&node, &bob_id, now, ActionClass::Merge, H1, label, secs)
     };
-    // the approver is shown one request; another with the same id is the one recorded
+    // the approver is shown one request; another, of other terms, is the one recorded
     let (shown, recorded) = (ask("docs-typo", 60), ask("release-2", 604_800));
-    assert_eq!(shown.request_id, recorded.request_id, "setup");
+    assert_ne!(shown.request_id, recorded.request_id);
     let id = &recorded.request_id;
     let terms = format!(
-        "request={id} class=merge subject={H1} ref=release-2 valid_for_secs=604800 expires={}",
-        now + 604_800
+        "request={id} class=merge subject={H1} ref=release-2 valid_for_secs=604800 expires={}\n\
+         asked by {bob_id} (ai) for node {node}, usable for 7 days, until {}",
+        now + 604_800,
+        utc::utc(now + 604_800)
     );
     let (code, out) = approve(&dir, &bob, &recorded);
     assert_eq!(code, 0);
     assert_eq!(out, format!("recorded index=0\n{terms}\n"));
-    let yes = ApprovalEvent::approve(&human_id, now + 1, &shown.request_id, None, None).v2();
-    let (code, out) = approve(&dir, &human, &yes);
+    let yes = |ask| ApprovalEvent::approve_request(ask, &human_id, now + 1, None, None).unwrap();
+    let (code, out) = approve(&dir, &human, &yes(&shown));
+    assert_eq!(
+        (code, out.as_str()),
+        (1, ""),
+        "an approval of what was shown"
+    );
+    let (code, out) = approve(&dir, &human, &yes(&recorded));
     assert_eq!(code, 0);
     assert_eq!(out, format!("recorded index=1\n{terms}\n"));
 }

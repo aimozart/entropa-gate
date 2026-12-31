@@ -11,8 +11,9 @@
 use crate::keys::load;
 use crate::{owner, GateError, Res};
 use entropa_approvals::{
-    append_event, decode as decode_approval, replay, ActionClass, Actor, Body, Directory,
-    RejectReason, Role, SignedEvent, State,
+    append_event, check_request, decode as decode_approval, replay, ActionClass, Actor,
+    AttestationPolicy, BlockReason, Body, Directory, GateDecision, RejectReason, Role, SignedEvent,
+    State,
 };
 use entropa_core::key_read::HeldLock;
 use entropa_core::merkle::{leaf_hash, root as merkle_root};
@@ -1934,7 +1935,7 @@ fn both_or_none(sub: &str, logs: &[Option<ReadFile>]) -> Res<()> {
     )))
 }
 
-fn role_str(r: Role) -> &'static str {
+pub(crate) fn role_str(r: Role) -> &'static str {
     match r {
         Role::Human => "human",
         Role::Ai => "ai",
@@ -2208,6 +2209,7 @@ struct FoundApprovals {
 #[derive(Clone, Copy)]
 struct Waiting {
     kind: &'static str,
+    version: u8,
     /// Whether it gets its checkpoint: a deny and a consume only take permission away. A request or an approve never counted, and its
     /// sender, who was not answered, sends it again.
     finish: bool,
@@ -2241,6 +2243,7 @@ fn approvals_found(
                 .map_err(|code| person(&format!("the record after it does not check ({code})")))?;
             Some(Waiting {
                 kind: approval_kind(&e.event.body),
+                version: e.event.version,
                 finish: matches!(e.event.body, Body::Deny { .. } | Body::Consume),
             })
         }
@@ -2272,8 +2275,18 @@ fn approvals_in(store: &dyn LedgerStore, pubkey: &str) -> Res<(TransparencyLog, 
         let record = store
             .record(i)
             .ok_or_else(|| GateError::Verify("record missing".into()))?;
-        let event = decode_record(&record)
-            .ok()
+        let read = decode_record(&record).ok();
+        if let Some(Err(entropa_approvals::ApprovalError::Invalid(m))) =
+            read.as_ref().map(|(p, _)| decode_approval(p))
+        {
+            if m == entropa_approvals::NEWER_VERSION {
+                return Err(GateError::Verify(format!(
+                    "the approvals ledger: record {i} is an approval event of a newer version than this program knows, so the ledger is \
+                     not used and nothing was recorded: update the program (docs/RUNBOOK-APPROVALS.md)"
+                )));
+            }
+        }
+        let event = read
             .and_then(|(p, label)| Some((decode_approval(&p).ok()?, label?)))
             .filter(|(e, label)| *label == format!("approval.{}", approval_kind(&e.event.body)))
             .ok_or_else(|| {
@@ -2297,7 +2310,7 @@ fn approval_kind(body: &Body) -> &'static str {
     }
 }
 
-fn reject_code(r: RejectReason) -> &'static str {
+pub(crate) fn reject_code(r: RejectReason) -> &'static str {
     match r {
         RejectReason::Malformed => "bad_event",
         RejectReason::UnknownActor => "unknown_actor",
@@ -2311,17 +2324,19 @@ fn reject_code(r: RejectReason) -> &'static str {
         RejectReason::FutureTimestamp => "clock_ahead",
         RejectReason::AttestationNotPermitted => "attestation_not_permitted",
         RejectReason::BadConsume => "bad_consume",
+        RejectReason::OlderVersion => "older_version",
     }
 }
 
-/// The id of this node as a version 2 approval request must name it ([`entropa_approvals::node_id`] of the node's public
+/// The id of this node as an approval request must name it ([`entropa_approvals::node_id`] of the node's public
 /// key).
 pub fn node_id(dir: &Path) -> Res<String> {
     Ok(entropa_approvals::node_id(&load(dir)?.pubkey_hex()))
 }
 
-/// Record one signed approval event (request, approve, deny, consume), checked first: the event is version 2 and a request
-/// names this node ([`node_id`]), otherwise `unsupported_version` or `wrong_node`; it replays without rejection after the
+/// Record one signed approval event (request, approve, deny, consume), checked first: the event is version 3, or a denial or use of version 2
+/// before the first event of version 3 is recorded, and a request names this node ([`node_id`]), otherwise `unsupported_version`,
+/// `older_version` or `wrong_node`; it replays without rejection after the
 /// events already recorded, under the current directory; and an approval or denial on a keyless human's word is for a
 /// class in [`ATTESTED_CLASSES`]; an approval or a use is not for a request that is `unsettled` ([`State::unsettled_by`]): undo the change of
 /// the directory, or ask again; a decision or consume dated more than [`entropa_approvals::MAX_SKEW_SECS`] before `now`
@@ -2338,9 +2353,7 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
         return Err(BAD);
     }
     let e = decode_approval(signed_event.trim()).map_err(|_| BAD)?;
-    if e.event.version != 2 {
-        return Err(WorkError::Refused("unsupported_version"));
-    }
+    taken_version(&e.event).map_err(WorkError::Refused)?;
     let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
     for_this_node(&e, &probe.pubkey_hex()).map_err(WorkError::Refused)?;
     let directory = load_directory(dir).map_err(|_| WorkError::Refused("not_configured"))?;
@@ -2423,8 +2436,13 @@ fn open_approvals(
     let aside = store
         .set_aside_records_after(covered)
         .map_err(|e| approvals_unwritten(NodeError::Store(StoreStage::Append, format!("{e:?}"))))?;
+    let then = if w.version < 3 {
+        "ask again as version 3"
+    } else {
+        "it must be sent again"
+    };
     say(&format!(
-        "{left} set aside, so it must be sent again: {}",
+        "{left} set aside, so {then}: {}",
         aside.unwrap_or_default()
     ));
     let (log, events) =
@@ -2432,9 +2450,19 @@ fn open_approvals(
     Ok((store, log, events))
 }
 
-/// A node records version 2 events only, and only requests that name this node: an approval is for one node.
+/// A node takes events of version 3. Of version 2 it takes a denial and a use, which only take permission away; the replay ends that with the
+/// first event of version 3 (`older_version`).
+fn taken_version(e: &entropa_approvals::Event) -> Result<(), &'static str> {
+    match (e.version, &e.body) {
+        (3, _) | (2, Body::Deny { .. } | Body::Consume) => Ok(()),
+        _ => Err("unsupported_version"),
+    }
+}
+
+/// An event of a ledger of approvals names its node from version 2 on, and only requests that name this node are for it: an approval is for
+/// one node.
 fn for_this_node(e: &SignedEvent, pubkey: &str) -> Result<(), &'static str> {
-    if e.event.version != 2 {
+    if !matches!(e.event.version, 2 | 3) {
         return Err("unsupported_version");
     }
     match &e.event.body {
@@ -2470,6 +2498,16 @@ fn judged(
         }
     }
     attested_class(e, events).map_err(WorkError::Refused)?;
+    // whether the approval a use is of rests on a revoked key: it opens nothing, so its use is not taken either
+    let revoked = matches!(e.event.body, Body::Consume)
+        && check_request(
+            &replay(&log, directory, now),
+            &e.event.request_id,
+            now,
+            &AttestationPolicy {
+                accepted_for: Vec::new(),
+            },
+        ) == GateDecision::Blocked(BlockReason::ApproverRevoked);
     let index = append_event(&mut log, e).map_err(|_| WorkError::Refused("bad_event"))?;
     let state = replay(&log, directory, now);
     // unsettled before this event; a denial only takes away, so it is taken there too
@@ -2481,6 +2519,9 @@ fn judged(
         return Err(WorkError::Refused("unsettled"));
     }
     taken(&state, index).map_err(WorkError::Refused)?;
+    if revoked {
+        return Err(WorkError::Refused("approver_revoked"));
+    }
     Ok(log
         .record(index)
         .ok_or_else(|| WorkError::Io("the record was not built".into()))?
@@ -2529,10 +2570,13 @@ fn attested_class(e: &SignedEvent, events: &[SignedEvent]) -> Result<(), &'stati
     Ok(())
 }
 
-/// The terms the ledger holds for the request that the recorded event at `index` names or answers. An approval signs the
-/// request id, which covers neither the lifetime nor the short label, so a caller shows these.
+/// The terms the ledger holds for the request that the recorded event at `index` names or answers, for a person: a line of `name=value`, a line in
+/// plain words (who asked, for which node, how long and until when), and, for a request of version 1 or 2, one that says that the approver's
+/// signature does not cover the lifetime and the short label. So a caller shows all of it.
 pub fn approval_terms(dir: &Path, index: u64) -> Res<String> {
     let events = read_approvals(dir)?;
+    // only the asker's role is taken from it
+    let directory = load_directory(dir).unwrap_or_default();
     let missing = || GateError::Invalid("no such request".into());
     let id = &usize::try_from(index)
         .ok()
@@ -2548,11 +2592,12 @@ pub fn approval_terms(dir: &Path, index: u64) -> Res<String> {
                 subject_hash,
                 subject_ref,
                 valid_for_secs,
-                ..
+                node,
             } if &s.event.request_id == id => Some(format!(
-                "request={id} class={} subject={subject_hash} ref={subject_ref} valid_for_secs={valid_for_secs} expires={}",
+                "request={id} class={} subject={subject_hash} ref={subject_ref} valid_for_secs={valid_for_secs} expires={}\n{}",
                 action_class.as_str(),
-                s.event.ts.saturating_add(*valid_for_secs)
+                s.event.ts.saturating_add(*valid_for_secs),
+                crate::shown::in_plain_words(&directory, &s.event, *valid_for_secs, node.as_deref())
             )),
             _ => None,
         })
@@ -2561,9 +2606,16 @@ pub fn approval_terms(dir: &Path, index: u64) -> Res<String> {
 
 /// Replay the approvals ledger under the current directory. Refused when a record in it is no approval event.
 pub fn approvals_state(dir: &Path, now: u64) -> Res<State> {
+    Ok(approvals_seen(dir, now)?.2)
+}
+
+/// The events of the approvals ledger, the directory in force, and what the one makes of the other at `now`.
+pub(crate) fn approvals_seen(dir: &Path, now: u64) -> Res<(Vec<SignedEvent>, Directory, State)> {
     let directory = load_directory(dir)
         .map_err(|e| GateError::Invalid(format!("no approvals directory: {e}")))?;
-    Ok(replay(&approvals_log(dir, Some(now))?.0, &directory, now))
+    let (log, events) = approvals_log(dir, Some(now))?;
+    let state = replay(&log, &directory, now);
+    Ok((events, directory, state))
 }
 
 /// The recorded approval events, in ledger order, after the approvals ledger's checkpoints are checked.

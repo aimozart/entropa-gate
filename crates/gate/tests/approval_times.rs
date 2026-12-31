@@ -2,12 +2,14 @@
 //! the clock-skew allowance (300 s) before the node's clock, or before the newest event already recorded. Replay of a log
 //! written before this is unchanged.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod in_version_3;
 use entropa_approvals::{
     check, encode as encode_approval, node_id, sign as sign_approval, ActionClass, Actor,
     AttestationPolicy, Directory, Event as ApprovalEvent, GateDecision, ReasonCode, Role,
 };
 use entropa_core::Probe;
 use entropa_gate::work::{approvals_state, configure, record_approval, set_directory, WorkError};
+use in_version_3::InVersion3;
 use std::path::{Path, PathBuf};
 
 const NOW: u64 = 1_800_000_000;
@@ -92,7 +94,7 @@ fn refused(r: Result<u64, WorkError>) -> &'static str {
 const SKEW: u64 = 300;
 /// A request at NOW valid for an hour, recorded at NOW, and its id.
 fn asked(p: &People, n: &Node) -> String {
-    let ask = ApprovalEvent::request_for_node(
+    let ask = ApprovalEvent::request_v3(
         &id_of(&n.dir),
         &p.bob_id,
         NOW,
@@ -107,7 +109,7 @@ fn asked(p: &People, n: &Node) -> String {
 fn approve(p: &People, rid: &str, ts: u64) -> String {
     signed(
         &p.human,
-        &ApprovalEvent::approve(&p.human_id, ts, rid, None, None).v2(),
+        &ApprovalEvent::approve(&p.human_id, ts, rid, None, None).v3(),
     )
 }
 
@@ -169,7 +171,7 @@ fn at3_a_consume_or_denial_older_than_the_newest_logged_event_by_more_than_the_s
     let rid = asked(&p, &n);
     record_approval(&n.dir, &approve(&p, &rid, NOW + 1000), NOW + 1000).unwrap();
     // the node clock is behind the log (a clock set back): the bar is the clock's, the earlier of the two
-    let consume = |ts: u64| signed(&p.bob, &ApprovalEvent::consume(&p.bob_id, ts, &rid).v2());
+    let consume = |ts: u64| signed(&p.bob, &ApprovalEvent::consume(&p.bob_id, ts, &rid).v3());
     assert_eq!(
         refused(record_approval(
             &n.dir,
@@ -180,7 +182,7 @@ fn at3_a_consume_or_denial_older_than_the_newest_logged_event_by_more_than_the_s
         "301 s before the node clock, which is behind the newest logged event"
     );
     // a denial of another request, back-dated against the log, is refused the same way
-    let ask2 = ApprovalEvent::request_for_node(
+    let ask2 = ApprovalEvent::request_v3(
         &id_of(&n.dir),
         &p.bob_id,
         NOW + 1000,
@@ -198,7 +200,7 @@ fn at3_a_consume_or_denial_older_than_the_newest_logged_event_by_more_than_the_s
         None,
         None,
     )
-    .v2();
+    .v3();
     assert_eq!(
         refused(record_approval(&n.dir, &signed(&p.human, &no), NOW + 1000)),
         "time_before_log"
@@ -219,7 +221,7 @@ fn at4_an_in_window_decision_and_consume_written_on_time_are_recorded() {
     assert!(record_approval(&n.dir, &approve(&p, &rid, NOW + 5), NOW + 6).is_ok());
     let used = signed(
         &p.bob,
-        &ApprovalEvent::consume(&p.bob_id, NOW + 7, &rid).v2(),
+        &ApprovalEvent::consume(&p.bob_id, NOW + 7, &rid).v3(),
     );
     assert!(record_approval(&n.dir, &used, NOW + 8).is_ok());
 }
@@ -229,16 +231,9 @@ fn at5_replay_of_a_log_written_before_the_rule_is_unchanged() {
     // a log built with the library, not the writer: a consume back-dated behind a newer event, as an old log may hold
     let p = people("5");
     let node = "0".repeat(64);
-    let ask = ApprovalEvent::request_for_node(
-        &node,
-        &p.bob_id,
-        NOW,
-        ActionClass::Merge,
-        H1,
-        "work",
-        3600,
-    );
-    let ask2 = ApprovalEvent::request_for_node(
+    let ask =
+        ApprovalEvent::request_v3(&node, &p.bob_id, NOW, ActionClass::Merge, H1, "work", 3600);
+    let ask2 = ApprovalEvent::request_v3(
         &node,
         &p.bob_id,
         NOW + 2000,
@@ -247,8 +242,8 @@ fn at5_replay_of_a_log_written_before_the_rule_is_unchanged() {
         "work",
         3600,
     );
-    let yes = ApprovalEvent::approve(&p.human_id, NOW + 1, &ask.request_id, None, None).v2();
-    let used = ApprovalEvent::consume(&p.bob_id, NOW + 100, &ask.request_id).v2();
+    let yes = ApprovalEvent::approve(&p.human_id, NOW + 1, &ask.request_id, None, None).v3();
+    let used = ApprovalEvent::consume(&p.bob_id, NOW + 100, &ask.request_id).v3();
     let mut log = entropa_core::transparency_log::TransparencyLog::new();
     for (k, e) in [
         (&p.bob, &ask),

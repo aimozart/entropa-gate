@@ -15,6 +15,16 @@ fn invalid(field: &str, rule: &str) -> ApprovalError {
     ApprovalError::Invalid(format!("{field}: {rule}"))
 }
 
+/// What [`decode`] says of an event of a version above those this program knows: the event may well be good, and the program too old.
+pub const NEWER_VERSION: &str = "v: a newer version than this program knows";
+
+fn unknown_version(v: u64) -> ApprovalError {
+    if v > 3 {
+        return ApprovalError::Invalid(NEWER_VERSION.into());
+    }
+    invalid("v", "unsupported schema version")
+}
+
 /// First 16 hex characters of BLAKE3 over the public key bytes (empty for non-hex input).
 pub fn key_id(pubkey_hex: &str) -> String {
     match hex::decode(pubkey_hex) {
@@ -65,6 +75,62 @@ pub(crate) fn derive_request_id(
     hex::encode(h.finalize().as_bytes())
 }
 
+/// The derived id of a version 3 request: it covers the lifetime and the label as well. BLAKE3 over the domain and every field, each as its
+/// length (4 bytes, big-endian) and its bytes, so that nothing can move from one field to the next.
+pub(crate) fn derive_request_id_v3(
+    actor: &str,
+    class: ActionClass,
+    subject_hash: &str,
+    ts: u64,
+    node: &str,
+    valid_for_secs: u64,
+    subject_ref: &str,
+) -> String {
+    let mut h = blake3::Hasher::new();
+    for part in [
+        "entropa-approval-request-id-v3",
+        actor,
+        class.as_str(),
+        subject_hash,
+        &ts.to_string(),
+        node,
+        &valid_for_secs.to_string(),
+        subject_ref,
+    ] {
+        h.update(&(part.len() as u32).to_be_bytes());
+        h.update(part.as_bytes());
+    }
+    hex::encode(h.finalize().as_bytes())
+}
+
+/// The id a request must have by its own fields and version; `None` for an event that is no request.
+pub(crate) fn derived_id(e: &Event) -> Option<String> {
+    let Body::Request {
+        action_class,
+        subject_hash,
+        subject_ref,
+        valid_for_secs,
+        node,
+    } = &e.body
+    else {
+        return None;
+    };
+    let node = node.as_deref();
+    Some(if e.version == 3 {
+        derive_request_id_v3(
+            &e.actor,
+            *action_class,
+            subject_hash,
+            e.ts,
+            node.unwrap_or_default(),
+            *valid_for_secs,
+            subject_ref,
+        )
+    } else {
+        derive_request_id(&e.actor, *action_class, subject_hash, e.ts, node)
+    })
+}
+
 fn reason_name(r: ReasonCode) -> &'static str {
     match r {
         ReasonCode::NotAuthorised => "not_authorised",
@@ -108,9 +174,9 @@ fn token_ok(s: &str) -> bool {
 }
 
 /// Validate every field of an event (also used before encoding).
-fn validate(e: &Event) -> Result<(), ApprovalError> {
-    if !matches!(e.version, 1 | 2) {
-        return Err(invalid("v", "unsupported schema version"));
+pub(crate) fn validate(e: &Event) -> Result<(), ApprovalError> {
+    if !matches!(e.version, 1..=3) {
+        return Err(unknown_version(u64::from(e.version)));
     }
     if !lower_hex(&e.request_id, 64) {
         return Err(invalid("request_id", "must be 64 lowercase hex characters"));
@@ -129,27 +195,28 @@ fn validate(e: &Event) -> Result<(), ApprovalError> {
     };
     match &e.body {
         Body::Request {
-            action_class,
+            action_class: _,
             subject_hash,
             subject_ref,
             valid_for_secs,
             node,
         } => {
-            // version 1 names no node; version 2 names one, and its request id must be the one derived with it
+            // version 1 names no node; versions 2 and 3 name one, and their request id must be the one derived with it, in version 3
+            // with the lifetime and the label too
             match (e.version, node) {
                 (1, None) => {}
-                (2, Some(n)) if lower_hex(n, 64) => {
-                    let derived =
-                        derive_request_id(&e.actor, *action_class, subject_hash, e.ts, Some(n));
-                    if e.request_id != derived {
+                (2 | 3, Some(n)) if lower_hex(n, 64) => {
+                    if derived_id(e).as_deref() != Some(e.request_id.as_str()) {
                         return Err(invalid(
                             "request_id",
                             "not derived from the request and its node",
                         ));
                     }
                 }
-                (2, Some(_)) => return Err(invalid("node", "must be 64 lowercase hex characters")),
-                (2, None) => return Err(invalid("node", "missing")),
+                (2 | 3, Some(_)) => {
+                    return Err(invalid("node", "must be 64 lowercase hex characters"))
+                }
+                (2 | 3, None) => return Err(invalid("node", "missing")),
                 _ => return Err(invalid("node", "a version 1 request names no node")),
             }
             if !lower_hex(subject_hash, 64) {
@@ -250,14 +317,14 @@ fn sorted_json(m: Map<String, Value>) -> String {
 }
 
 /// The digest that is signed: `BLAKE3("entropa-approval-v1" 0x00 || u32be(len) || canonical bytes)`, and
-/// `"entropa-approval-v2"` for a version 2 event.
+/// `"entropa-approval-v2"` or `"entropa-approval-v3"` for an event of that version.
 pub fn signing_digest(event: &Event) -> [u8; 32] {
     let bytes = canonical_bytes(event);
     let mut h = blake3::Hasher::new();
-    h.update(if event.version == 2 {
-        b"entropa-approval-v2\0"
-    } else {
-        b"entropa-approval-v1\0"
+    h.update(match event.version {
+        3 => b"entropa-approval-v3\0",
+        2 => b"entropa-approval-v2\0",
+        _ => b"entropa-approval-v1\0",
     });
     h.update(&(bytes.len() as u32).to_be_bytes());
     h.update(&bytes);
@@ -315,6 +382,8 @@ pub fn decode(payload: &str) -> Result<SignedEvent, ApprovalError> {
     let version: u8 = match m.get("v").and_then(Value::as_u64) {
         Some(1) => 1,
         Some(2) => 2,
+        Some(3) => 3,
+        Some(v) => return Err(unknown_version(v)),
         _ => return Err(invalid("v", "unsupported schema version")),
     };
     let kind = take_str(&m, "type")?.to_string();
