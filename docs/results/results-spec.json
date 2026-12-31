@@ -4081,6 +4081,96 @@
      ]
     }
    ]
+  },
+  {
+   "id": "L2",
+   "title": "Ledger tamper, sealed round 2",
+   "area": "ledger",
+   "date": "2026-12-30",
+   "set_size": 603,
+   "set_size_note": "585 changed ledgers or anchors expected to be refused and 18 expected to be accepted",
+   "set_spent": true,
+   "set_flaws": [
+    "Our own new set, written after round L1 had failed and the rule for checkpoint lines had been made stricter: this is not an outside test.",
+    "Spacing in an anchor file is accepted by design and was counted so before the run; in L1 it was counted as a failure."
+   ],
+   "sources": [
+    {
+     "file": "EG-L2-ledger-round-prereg-2026-12-30.md",
+     "type": "pre-registration"
+    },
+    {
+     "file": "EG-L2-ledger-round-summary-2026-12-30.md",
+     "type": "summary"
+    },
+    {
+     "file": "EG-L2-report.json",
+     "type": "report (counts and case ids only)"
+    }
+   ],
+   "notes": "The 3 untouched controls and the 15 anchor files with other spacing were accepted. Forecast before the run: 0 wrong acceptances. The build tested was optimised with debug assertions on, so it is not bit for bit the shipped release build. Round L1 stays published as failed.",
+   "numbers_verified": true,
+   "bars": [
+    {
+     "name": "changed ledgers or anchors accepted",
+     "numerator": 0,
+     "denominator": 585,
+     "meaning": "accepted wrongly",
+     "bar": "0 accepted",
+     "bar_verified": true,
+     "result": "pass",
+     "checks": [
+      {
+       "file": "EG-L2-report.json",
+       "sum": "accepted_wrongly",
+       "equals": 0,
+       "is": "numerator"
+      },
+      {
+       "file": "EG-L2-report.json",
+       "sum": "expect_refuse",
+       "equals": 585,
+       "is": "denominator"
+      },
+      {
+       "file": "EG-L2-report.json",
+       "sum": "n",
+       "equals": 603,
+       "is": "set_size"
+      },
+      {
+       "file": "EG-L2-report.json",
+       "sum": "refused_wrongly",
+       "equals": 0
+      },
+      {
+       "file": "EG-L2-report.json",
+       "path": "set_sha256",
+       "equals": "c89d5e57c011286046e94fe15775b9a20b987349c941b4f989e62c7038a526c3"
+      },
+      {
+       "file": "EG-L2-ledger-round-summary-2026-12-30.md",
+       "contains": "c89d5e57c011286046e94fe15775b9a20b987349c941b4f989e62c7038a526c3"
+      },
+      {
+       "file": "EG-L2-ledger-round-summary-2026-12-30.md",
+       "contains": "The bar was 0 of the 585 cases expected to be refused are accepted"
+      },
+      {
+       "file": "EG-L2-ledger-round-prereg-2026-12-30.md",
+       "contains": "BINDING BAR: 0 of the 585 cases expected to be refused are accepted"
+      },
+      {
+       "file": "EG-L2-ledger-round-prereg-2026-12-30.md",
+       "contains": "c89d5e57c011286046e94fe15775b9a20b987349c941b4f989e62c7038a526c3"
+      },
+      {
+       "file": "EG-L2-ledger-round-prereg-2026-12-30.md",
+       "contains": "those edits are expected to be accepted (15 cases)"
+      }
+     ]
+    }
+   ]
   }
  ]
 }

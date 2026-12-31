@@ -1,0 +1,225 @@
+{
+  "schema": "ledger-tamper-report-v1",
+  "set_sha256": "c89d5e57c011286046e94fe15775b9a20b987349c941b4f989e62c7038a526c3",
+  "records": 31,
+  "cases": 603,
+  "classes": {
+    "anchor_number": {
+      "n": 6,
+      "expect_refuse": 6,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "anchor_second_line": {
+      "n": 16,
+      "expect_refuse": 16,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "anchor_spacing_allowed": {
+      "n": 15,
+      "expect_refuse": 0,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "control": {
+      "n": 3,
+      "expect_refuse": 0,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "cut_at_line_checkpoints": {
+      "n": 10,
+      "expect_refuse": 10,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "cut_at_line_records": {
+      "n": 10,
+      "expect_refuse": 10,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "delete_anchor": {
+      "n": 12,
+      "expect_refuse": 12,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "delete_checkpoints": {
+      "n": 12,
+      "expect_refuse": 12,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "delete_records": {
+      "n": 12,
+      "expect_refuse": 12,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "drop_line": {
+      "n": 20,
+      "expect_refuse": 20,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "dup_line": {
+      "n": 20,
+      "expect_refuse": 20,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "flip_anchor": {
+      "n": 24,
+      "expect_refuse": 24,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "flip_checkpoints": {
+      "n": 24,
+      "expect_refuse": 24,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "flip_records": {
+      "n": 24,
+      "expect_refuse": 24,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "form_checkpoints": {
+      "n": 157,
+      "expect_refuse": 157,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "form_records": {
+      "n": 27,
+      "expect_refuse": 27,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "insert_anchor": {
+      "n": 14,
+      "expect_refuse": 14,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "insert_checkpoints": {
+      "n": 14,
+      "expect_refuse": 14,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "insert_records": {
+      "n": 14,
+      "expect_refuse": 14,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "line_end_checkpoints": {
+      "n": 8,
+      "expect_refuse": 8,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "line_end_records": {
+      "n": 8,
+      "expect_refuse": 8,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "number_checkpoints": {
+      "n": 33,
+      "expect_refuse": 33,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "replace_fork": {
+      "n": 3,
+      "expect_refuse": 3,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "replace_other": {
+      "n": 3,
+      "expect_refuse": 3,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "splice_fork": {
+      "n": 20,
+      "expect_refuse": 20,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "splice_other": {
+      "n": 20,
+      "expect_refuse": 20,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "structure_checkpoints": {
+      "n": 24,
+      "expect_refuse": 24,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "swap_lines": {
+      "n": 20,
+      "expect_refuse": 20,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "truncate_anchor": {
+      "n": 10,
+      "expect_refuse": 10,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "truncate_checkpoints": {
+      "n": 10,
+      "expect_refuse": 10,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    },
+    "truncate_records": {
+      "n": 10,
+      "expect_refuse": 10,
+      "accepted_wrongly": 0,
+      "refused_wrongly": 0,
+      "failed": []
+    }
+  }
+}

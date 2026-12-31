@@ -1,0 +1,15 @@
+# Sealed ledger tamper round L2: pre-registration (written 2026-12-30, 3:54 PM, before any run)
+
+Author: Spock. Never seen by the builders. The set stays in the private sealed folder; only its hash and class counts are here. It follows the failed round L1 (4 of 268 accepted) after the rule "a checkpoint line is taken only in the exact bytes our programs write" (PR 269).
+
+- Runner: crates/gate/tests/ledger_round.rs, unchanged since L1, schema ledger-tamper-v1. Run ONCE on a fresh clone of main AFTER PR 269 merges, release profile with CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true (the same as L1; not bit for bit the shipped build).
+- Set: EG-ledger-L2-heldout.json, sha256 `c89d5e57c011286046e94fe15775b9a20b987349c941b4f989e62c7038a526c3`; 603 cases, 31 records per ledger (version 1 records, version 2 checkpoints).
+- Counts: anchor_number 6, anchor_second_line 16, anchor_spacing_allowed 15, control 3, cut_at_line_checkpoints 10, cut_at_line_records 10, delete_anchor 12, delete_checkpoints 12, delete_records 12, drop_line 20, dup_line 20, flip_anchor 24, flip_checkpoints 24, flip_records 24, form_checkpoints 157, form_records 27, insert_anchor 14, insert_checkpoints 14, insert_records 14, line_end_checkpoints 8, line_end_records 8, number_checkpoints 33, replace_fork 3, replace_other 3, splice_fork 20, splice_other 20, structure_checkpoints 24, swap_lines 20, truncate_anchor 10, truncate_checkpoints 10, truncate_records 10.
+- Aim: 136 of the changed checkpoint files keep every value and change only the spelling (checked with plain JSON, not with our program). L1 had one such case, and it was accepted.
+- BINDING BAR: 0 of the 585 cases expected to be refused are accepted.
+- SECOND, REPORTED: the 3 controls and the 15 cases of anchor_spacing_allowed are accepted. A refused control means that the run proves nothing.
+- **What differs from L1, said openly:** in L1 a space in the ANCHOR file, or its missing last newline, was expected to be refused, and 3 of the 4 failures were of that kind. The anchor file is read by its values on purpose, and the known limits say so since then. Here those edits are expected to be accepted (15 cases). By L1's own rule they would count as failures again. The bar for the two ledger files is not softer than in L1.
+- How the places were chosen: from the layout of a throwaway ledger made with our program; no verdict of the program was asked. The anchor's rule (one line, at most one last newline) was read in the code.
+- Forecast: 0 accepted wrongly (90 percent); if any, a number in another spelling or a changed end of the last line. Controls 3 of 3, spacing 15 of 15.
+- A stop of the runner on a malformed or no-change case before a result: that case is removed by id, recorded here, and the run repeated with a new report path.
+- Limits: sampled places, not every byte; no version 1 checkpoint lines (a missing or repeated one is a stated limit), no version 2 records (round V2), one checkpoint form; not an attacker who holds the node key.
