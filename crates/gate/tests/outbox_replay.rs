@@ -218,17 +218,17 @@ fn oo4_a_stop_at_any_step_of_one_event_loses_no_event_and_records_none_twice() {
 // Unix only: makes a node key, and key files are refused off Unix
 #[cfg(unix)]
 #[test]
-fn oo5_an_event_given_again_after_a_stop_is_answered_as_a_duplicate() {
+fn oo5_an_event_given_again_after_a_stop_is_recorded_and_then_a_duplicate() {
     let n = node();
     record_work(&n.dir, &n.bob, &finding(1), NOW).unwrap();
     record_work(&n.dir, &n.bob, &finding(2), NOW).unwrap();
     drop_last_line(&n.dir.join("work/checkpoints.log"));
     let again = || record_work(&n.dir, &n.bob, &finding(2), NOW);
+    // no checkpoint covers the record: it is set aside, and the event is recorded
+    assert_eq!(again().map(|r| r.index), Ok(1));
     assert_eq!(again(), Err(WorkError::Refused("duplicate_event")));
-    // the next append of another event sets the record aside, and then the event is recorded when it is given once more
     record_work(&n.dir, &n.bob, &finding(3), NOW).unwrap();
-    assert_eq!(ids(&n.dir), ["f-1", "f-3"]);
-    assert_eq!(again().map(|r| r.index), Ok(2));
+    assert_eq!(ids(&n.dir), ["f-1", "f-2", "f-3"]);
 }
 
 /// A replay killed at seeded moments, again and again, until the queue is empty.

@@ -691,7 +691,7 @@ pub fn record_work(
         return Err(WorkError::Queued);
     }
     // the receipt is the one the append made under the writer lock, never a later re-read
-    let appended = append_pending(dir, &mut ledger, &pending, Holds::Any);
+    let appended = append_pending(dir, &mut ledger, &pending, GivenBy::Caller);
     drop(ledger);
     match appended {
         Ok(Some(r)) => Ok(WorkReceipt {
@@ -1162,14 +1162,14 @@ fn event_key(writer: &str, ts: u64, meta: &WorkMeta) -> String {
     format!("{writer}|{ts}|{}", work_json(meta))
 }
 
-/// Which records count as holding an event when it is looked for before an append.
+/// Who gives an event to the ledger. For both, only a record under a checkpoint holds an event: one that a stopped writer left without
+/// its checkpoint is set aside by the next append, and its caller was never told that it was recorded.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Holds {
-    /// Only a record a checkpoint covers. A record a stopped writer left without its checkpoint is set aside by the next append,
-    /// so an event waiting in the outbox may leave it only when a covered record holds it.
-    Covered,
-    /// Any record in the file.
-    Any,
+enum GivenBy {
+    /// The outbox. A record without a checkpoint that does not decode is set aside as well: the event is still in the outbox.
+    Outbox,
+    /// The caller of `work record`. Such a record is an error: it might hold anything, and a person has to look.
+    Caller,
 }
 
 /// The work ledger as one call uses it: opened for writing, read and checked whole once, at the call's first append, and then held
@@ -1261,18 +1261,17 @@ impl OpenLedger {
         Ok(l)
     }
 
-    /// Whether the ledger already holds this event (same writer handle, time and work block). An event not found before a record
-    /// that does not decode is an error: that record might hold it.
-    fn holds(&self, key: &str, holds: Holds) -> Result<bool, WorkError> {
-        let upto = match holds {
-            Holds::Covered => covered_records(self.writer.store()),
-            Holds::Any => self.writer.store().len(),
-        };
-        if self.events.get(key).is_some_and(|i| *i < upto) {
+    /// Whether a record under a checkpoint already holds this event (same writer handle, time and work block). An event not found
+    /// is an error when a record that does not decode might hold it (see [`GivenBy`]).
+    fn holds(&self, key: &str, by: GivenBy) -> Result<bool, WorkError> {
+        let covered = covered_records(self.writer.store());
+        if self.events.get(key).is_some_and(|i| *i < covered) {
             return Ok(true);
         }
         match self.undecodable {
-            Some(i) if i < upto => Err(WorkError::Io("the work ledger does not decode".into())),
+            Some(i) if i < covered || by == GivenBy::Caller => {
+                Err(WorkError::Io("the work ledger does not decode".into()))
+            }
             _ => Ok(false),
         }
     }
@@ -1333,7 +1332,7 @@ fn append_pending(
     dir: &Path,
     ledger: &mut WorkLedger,
     v: &Value,
-    holds: Holds,
+    by: GivenBy,
 ) -> Result<Option<Receipt>, WorkError> {
     let malformed = || WorkError::Io("an outbox entry is malformed".into());
     if ledger.signer.is_none() {
@@ -1355,7 +1354,7 @@ fn append_pending(
         Some(o) => o,
         none => none.insert(OpenLedger::open(dir, &probe.pubkey_hex())?),
     };
-    if open.holds(&key, holds)? {
+    if open.holds(&key, by)? {
         return Ok(None);
     }
     match open.append(probe, key_id, (writer, ts, meta), key) {
@@ -1647,7 +1646,7 @@ impl WorkLedger {
                     continue;
                 }
             };
-            let appended = append_pending(dir, self, &v, Holds::Covered)?.is_some();
+            let appended = append_pending(dir, self, &v, GivenBy::Outbox)?.is_some();
             match move_into(&p, &dir.join("outbox/done")) {
                 Ok(()) => {}
                 // another writer moved it after it was appended once (the check above is under the writer lock)
