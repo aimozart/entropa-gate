@@ -173,7 +173,14 @@ impl FileStateStore {
         let p = self.dir.join(format!("{}.state", file_id(log_id)));
         let tmp = self.dir.join(format!("{}.tmp", file_id(log_id)));
         // on disk before the caller can return a statement for it: sync the file, rename, sync the directory
-        let mut f = std::fs::File::create(&tmp).map_err(|_| fail("cannot write the state"))?;
+        // what a stop left at that name goes away first, so a link or a second name of another file is never written through
+        match std::fs::remove_file(&tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(fail("cannot write the state"));
+            }
+            _ => {}
+        }
+        let mut f = std::fs::File::create_new(&tmp).map_err(|_| fail("cannot write the state"))?;
         use std::io::Write;
         f.write_all(state_text(new, log_timestamp).as_bytes())
             .map_err(|_| fail("cannot write the state"))?;

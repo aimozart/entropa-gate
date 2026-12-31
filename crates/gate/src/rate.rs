@@ -9,8 +9,8 @@ use std::time::Duration;
 const FILE: &str = "work-rate.json";
 const LOCK: &str = ".work-rate.lock";
 const WINDOW_SECS: u64 = 60;
-/// How long a call waits for the count of another one, which is a small read and write.
-const WAITS: Duration = Duration::from_secs(2);
+/// How long a call waits for the count of others, each of which is a small read and write.
+const WAITS: Duration = Duration::from_secs(5);
 /// The largest count read, and the most tokens in it: more is refused, never forgotten.
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 const MAX_TOKENS: usize = 10_000;
@@ -56,7 +56,10 @@ fn parse(bytes: &[u8]) -> Option<Calls> {
             let [at, n] = pair.as_array()?.as_slice() else {
                 return None;
             };
-            of.insert(at.as_u64()?, n.as_u64()?);
+            // the last one would count and the others be forgotten
+            if of.insert(at.as_u64()?, n.as_u64()?).is_some() {
+                return None;
+            }
         }
         calls.insert(id.clone(), of);
     }
@@ -84,6 +87,7 @@ pub fn admit(dir: &Path, token_id: &str, cap: u64, now: u64) -> Result<(), WorkE
         })
     })?;
     let mut calls = read(dir)?;
+    let mut set_back = false;
     for times in calls.values_mut() {
         // a time ahead of the clock (it was set back) counts as now, so it holds a caller for one window at most
         let ahead: u64 = times
@@ -91,6 +95,7 @@ pub fn admit(dir: &Path, token_id: &str, cap: u64, now: u64) -> Result<(), WorkE
             .values()
             .fold(0, |a, n| a.saturating_add(*n));
         if ahead > 0 {
+            set_back = true;
             let at_now = times.entry(now).or_insert(0);
             *at_now = at_now.saturating_add(ahead);
         }
@@ -108,8 +113,10 @@ pub fn admit(dir: &Path, token_id: &str, cap: u64, now: u64) -> Result<(), WorkE
             .entry(now)
             .or_insert(0) += 1;
     }
-    // written also when it is refused: a time ahead of the clock is then counted from now on
-    write(dir, &text(&calls))?;
+    // a refused call changes nothing, unless a time was ahead of the clock: that one is counted from now on
+    if taken || set_back {
+        write(dir, &text(&calls))?;
+    }
     if taken {
         Ok(())
     } else {
@@ -117,21 +124,26 @@ pub fn admit(dir: &Path, token_id: &str, cap: u64, now: u64) -> Result<(), WorkE
     }
 }
 
-/// Replaces the file whole. The new text goes to one fixed name first, under the lock, so a stop leaves no more than that file behind.
+/// Replaces the file whole. The new text goes to one fixed name first, under the lock, so a stop leaves no more than that file behind. It
+/// is on disk before it gets its name, so a power cut leaves no empty count, which would refuse every call. The folder is synced
+/// after that, so a call that was let through stays counted.
 fn write(dir: &Path, text: &str) -> Result<(), WorkError> {
     use std::io::Write;
     let fail = || WorkError::Io(unwritable());
     let new = dir.join(format!(".{FILE}.new"));
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    // never through a link somebody left at that name
-    if std::fs::symlink_metadata(&new).is_ok_and(|m| !m.file_type().is_file()) {
-        return Err(fail());
+    // never through a link somebody left at that name. What a stop left there goes away by its name, so that another file which has this
+    // as a second name is not written
+    match std::fs::symlink_metadata(&new) {
+        Ok(m) if !m.file_type().is_file() => return Err(fail()),
+        Ok(_) => std::fs::remove_file(&new).map_err(|_| fail())?,
+        Err(_) => {}
     }
     let mut f = o.open(&new).map_err(|_| fail())?;
     f.write_all(text.as_bytes())
@@ -140,4 +152,35 @@ fn write(dir: &Path, text: &str) -> Result<(), WorkError> {
     drop(f);
     std::fs::rename(&new, dir.join(FILE)).map_err(|_| fail())?;
     entropa_ledger::durable::sync_dir(dir).map_err(|_| fail())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    #[cfg(unix)]
+    use super::*;
+    #[cfg(unix)]
+    use entropa_ledger::durable::seam;
+
+    /// The count is on disk under its name before the call goes on; a refused call writes nothing.
+    // Unix only: off Unix nobody can tell who owns the count, so the second call is refused
+    #[cfg(unix)]
+    #[test]
+    fn a_counted_call_syncs_the_folder_of_the_count_and_a_refused_one_does_not() {
+        let t = tempfile::tempdir().unwrap();
+        let syncs = |cap| {
+            let before = seam::count();
+            let r = admit(t.path(), "0a", cap, 1_800_000_000);
+            (r.is_ok(), seam::count() - before)
+        };
+        assert_eq!(syncs(2), (true, 1));
+        assert_eq!(syncs(2), (true, 1));
+        assert_eq!(syncs(2), (false, 0));
+        // a folder that cannot be synced lets no call through
+        seam::fail_next();
+        assert!(matches!(
+            admit(t.path(), "0b", 2, 1_800_000_000),
+            Err(WorkError::Io(_))
+        ));
+    }
 }

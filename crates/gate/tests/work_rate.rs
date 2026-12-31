@@ -297,3 +297,70 @@ fn rc8_a_node_folder_that_cannot_be_written_records_nothing_and_says_why() {
     assert_eq!(outbox_pending(&n.dir), 0);
     assert!(n.give(&token, 0, n.now).is_ok());
 }
+
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rc9_a_count_with_the_same_second_twice_is_refused_like_the_same_token_twice() {
+    let id = format!("{:032x}", 1);
+    for text in [
+        format!(r#"{{"calls":{{"{id}":[[AT,3],[AT,1]]}},"v":1}}"#),
+        format!(r#"{{"calls":{{"{id}":[[AT,3]],"{id}":[[AT,1]]}},"v":1}}"#),
+    ] {
+        let n = Node::new();
+        let token = n.token(1, 3);
+        let text = text.replace("AT", &n.now.to_string());
+        std::fs::write(n.dir.join(FILE), &text).unwrap();
+        std::fs::set_permissions(n.dir.join(FILE), PermissionsExt::from_mode(0o600)).unwrap();
+        let r = n.give(&token, 0, n.now);
+        let Err(WorkError::Io(m)) = &r else {
+            panic!("{text}: {r:?}")
+        };
+        assert!(m.contains("cannot be read"), "{m}");
+        assert_eq!((n.count(), outbox_pending(&n.dir)), (0, 0));
+    }
+}
+
+/// A second name of another file stands where the new count is written: that file is left as it is.
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rc10_the_count_is_never_written_into_a_file_that_has_another_name_too() {
+    let n = Node::new();
+    let other = n.dir.join("other-file");
+    std::fs::write(&other, "kept").unwrap();
+    std::fs::hard_link(&other, n.dir.join(".work-rate.json.new")).unwrap();
+    n.give(&n.token(1, 5), 0, n.now).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"kept");
+    assert!(!n.dir.join(".work-rate.json.new").exists());
+    let count = std::fs::read_to_string(n.dir.join(FILE)).unwrap();
+    assert!(count.contains(&format!("{:032x}", 1)), "{count}");
+}
+
+/// Many programs at once: a call waits up to 5 seconds for the count, and after that nothing of it is kept.
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn rc11_a_call_waits_five_seconds_for_the_count_and_is_then_kept_nowhere() {
+    for (held_for, taken) in [(3_500, true), (12_000, false)] {
+        let n = Node::new();
+        let lock = std::fs::File::create(n.dir.join(".work-rate.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let start = std::time::Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(held_for));
+            drop(lock);
+        });
+        let r = n.give(&n.token(1, 5), 0, n.now);
+        assert_eq!(r.is_ok(), taken, "{held_for}: {r:?}");
+        if let Err(e) = r {
+            let WorkError::Io(m) = &e else {
+                panic!("{e:?}")
+            };
+            assert!(m.contains("for 5 s") && m.contains("try again"), "{m}");
+            let took = start.elapsed().as_millis();
+            assert!((4_500..9_000).contains(&took), "{took}");
+            assert_eq!((n.count(), outbox_pending(&n.dir)), (0, 0));
+        }
+    }
+}

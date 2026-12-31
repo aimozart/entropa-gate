@@ -179,6 +179,8 @@ with your notes of the event and move them out of the directory when it is close
   minute. When it comes back again and again, look at what the holder of the token does, or have a token with a higher `rate_cap` issued.
 - `work record` says that `work-rate.json` cannot be written: the count of the token's calls is kept in the node's own folder, so that folder must be writable
   for its owner. Make it so and give the event again; nothing was recorded.
+- `work record` says that another process has held `.work-rate.lock` for 5 s: many calls came at once, or one that holds it is stopped. Nothing was recorded;
+  give the event again. When it stays so, look for a stopped `entropa-gate` process.
 - `work record` says `work-rate.json cannot be read`: the count of each token's calls is damaged, a link, or can be written by others. Nothing is recorded
   until it is right. Find out who changed it, then move it away: the count starts at zero, and the node makes a new one.
 
