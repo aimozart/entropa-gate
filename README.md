@@ -115,7 +115,7 @@ A committed Nix flake and lock give the pinned development toolchain on x86_64 L
 Short quotations of PCI DSS v4.0.1 requirement text identify the requirements mapped; copyright PCI SSC; no other third-party standards text is included.
 
 ## Contributing and security
-Contributions are not open yet; see `CONTRIBUTING.md`. To report a security problem privately, use the contact form at https://entropa.space/contact; see `SECURITY.md`.
+Contributions are not open yet; see `CONTRIBUTING.md`. To report a security problem privately, use "Report a vulnerability" under "Security" on the GitHub page of this repository; see `SECURITY.md`.
 
 ## Credits
 Built with AI engineering co-authors **Mr. Spock**, **Mr. Scotty**, **Mr. Sulu** and **Uhura**, who wrote, checked and tested this code alongside the maintainer. Their work is credited in the commit trailers.
