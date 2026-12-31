@@ -1,7 +1,7 @@
 //! What a node's approvals ledger holds for a request, for whoever is asked to approve it. It reads and writes nothing, and shows nothing of a
 //! ledger that does not verify.
 use crate::explorer::utc;
-use crate::work::{approvals_seen, reject_code, role_str};
+use crate::work::{approvals_seen, reject_code, role_str, Seen};
 use crate::{GateError, Res};
 use entropa_approvals::{
     check_request, ActionClass, AttestationPolicy, BlockReason, Body, Directory, Event,
@@ -105,7 +105,12 @@ fn standing(state: &State, e: &Event, end: u64, now: u64) -> (String, bool) {
 
 /// The request `id`, every term of it on a line of its own.
 pub fn request(dir: &Path, id: &str, now: u64) -> Res<String> {
-    let (events, directory, state) = approvals_seen(dir, now)?;
+    let Seen {
+        events,
+        directory,
+        state,
+        now,
+    } = approvals_seen(dir, now)?;
     // an older program took an answer that came before its request, so the first event of an id need not be the request
     let asked = events
         .iter()
@@ -178,7 +183,9 @@ pub fn in_plain_words(directory: &Directory, e: &Event, secs: u64, node: Option<
 
 /// The requests something can still come of, one line each.
 pub fn open_requests(dir: &Path, now: u64) -> Res<String> {
-    let (events, _, state) = approvals_seen(dir, now)?;
+    let Seen {
+        events, state, now, ..
+    } = approvals_seen(dir, now)?;
     let lines: Vec<String> = events
         .iter()
         .map(|s| &s.event)

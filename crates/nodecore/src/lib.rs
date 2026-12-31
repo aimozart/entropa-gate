@@ -17,8 +17,8 @@ use entropa_ledger::{
     council_fields, decode_any, encode_event, evidence_fields, is_version_2, platinum_fields,
     sign_event, too_many_uncovered, verify_any, AgentMeta, ControlCode, CouncilStep, Decision,
     EventFields, EvidenceRecord, FileStore, Handle, Kind, LabelCode, LedgerError, LedgerKind,
-    LedgerStore, OwnerRules, PlatinumDecision, Provider, ReasonCode, WarmWriter, HELD_ELSEWHERE,
-    HOLDS_VERSION_2, OTHER_KEY_ID,
+    LedgerStore, OwnerRules, PlatinumDecision, Provider, ReadBefore, ReasonCode, WarmWriter,
+    HELD_ELSEWHERE, HOLDS_VERSION_2, OTHER_KEY_ID,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -1043,6 +1043,39 @@ fn open_level(ledger: &Path) -> Result<Option<(FileStore, bool)>, NodeError> {
     let store = FileStore::open_if_there(ledger)
         .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
     Ok(store.map(|s| (s, false)))
+}
+
+/// Opens a ledger of which no part may be left out, for reading only: it is looked at again, as often as for [`open_verified`], until its last
+/// checkpoint covers every record. The store is not checked. What stays without a checkpoint is in it, for the caller to refuse. When a
+/// later look, or the last opening, does not find everything that an earlier one read, counted by a checkpoint or not, it is refused
+/// ([`NodeError::Verify`]).
+pub fn open_whole(ledger: &Path) -> Result<Option<FileStore>, NodeError> {
+    let mut before = ReadBefore::default();
+    for n in 1..=LEVEL_READS {
+        // what a look refuses is said by the opening below
+        let Ok(look) = FileStore::look_after(ledger, &mut before) else {
+            break;
+        };
+        let Some((store, cut)) = look else {
+            return Ok(None);
+        };
+        if !cut && covered_records(&store) == store.len() {
+            return Ok(Some(store));
+        }
+        if n == LEVEL_READS || !changes(&store) {
+            break;
+        }
+    }
+    FileStore::open_if_there_after(ledger, &mut before).map_err(|e| {
+        if before.gone() {
+            NodeError::Verify(
+                "what was read of it a moment ago is no longer there: a repair set a line aside, or an older copy or another ledger was put in its place. Ask again"
+                    .into(),
+            )
+        } else {
+            NodeError::Store(StoreStage::Open, format!("{e:?}"))
+        }
+    })
 }
 
 /// Waits until a file of the ledger is not as `store` read it; false when nothing changed for [`LEVEL_IDLE_WAITS`] waits.

@@ -2203,12 +2203,21 @@ fn parse_directory(text: &str) -> Result<Directory, &'static str> {
 
 /// The approvals ledger as an in-memory log (records as stored) with the event in each record, after its checkpoints are checked under
 /// the node key. A record that is no approval event is refused by its number: a replay passes over it, but the files of another ledger,
-/// which the same key signed, may lie there. The whole ledger or a refusal: it is never answered from its sealed part
-/// ([`FileStore::sealed_part`]), since a denial or a revocation that is being written must not be left out.
+/// which the same key signed, may lie there. Beside a writer it is looked at again until its last checkpoint covers every record. The
+/// whole ledger or a refusal: it is never answered from its sealed part ([`FileStore::sealed_part`]), since a denial or a revocation that
+/// is being written must not be left out.
 fn approvals_log(dir: &Path, now: Option<u64>) -> Res<(TransparencyLog, Vec<SignedEvent>)> {
     let at = dir.join(APPROVALS);
-    let Some(store) = FileStore::open_if_there(&at)
-        .map_err(|_| GateError::Verify(format!("{APPROVALS_MALFORMED}{}", left_there(dir, now))))?
+    let Some(store) = entropa_nodecore::open_whole(&at).map_err(|e| {
+        GateError::Verify(match e {
+            entropa_nodecore::NodeError::Verify(m) => {
+                format!(
+                    "the approvals ledger: {m}; if nobody was repairing it, a person has to look (docs/RUNBOOK-APPROVALS.md)"
+                )
+            }
+            _ => format!("{APPROVALS_MALFORMED}{}", left_there(dir, now)),
+        })
+    })?
     else {
         return Ok((TransparencyLog::new(), Vec::new()));
     };
@@ -2667,19 +2676,42 @@ pub fn approval_terms(dir: &Path, index: u64) -> Res<String> {
         .ok_or_else(missing)
 }
 
-/// Replay the approvals ledger under the current directory. Refused when a record in it is no approval event.
+/// Replay the approvals ledger under the current directory. Refused when a record in it is no approval event. Beside a writer this can take
+/// some seconds: read the clock again before the answer is asked about a time ([`entropa_approvals::check`]).
 pub fn approvals_state(dir: &Path, now: u64) -> Res<State> {
-    Ok(approvals_seen(dir, now)?.2)
+    Ok(approvals_seen(dir, now)?.state)
 }
 
-/// The events of the approvals ledger, the directory in force, and what the one makes of the other at `now`.
-pub(crate) fn approvals_seen(dir: &Path, now: u64) -> Res<(Vec<SignedEvent>, Directory, State)> {
-    let directory = load_directory(dir)
-        .map_err(|e| GateError::Invalid(format!("no approvals directory: {e}")))?;
+/// The approvals ledger as it was found whole.
+pub(crate) struct Seen {
+    pub(crate) events: Vec<SignedEvent>,
+    /// The directory in force then.
+    pub(crate) directory: Directory,
+    /// What the one makes of the other at `now`.
+    pub(crate) state: State,
+    /// The time at which it was found so.
+    pub(crate) now: u64,
+}
+
+/// Reads the approvals ledger at `now`, or at the later moment at which it was found whole ([`approvals_log`]). The directory is the one of
+/// that moment too: who was revoked meanwhile opens nothing.
+pub(crate) fn approvals_seen(dir: &Path, now: u64) -> Res<Seen> {
+    let started = std::time::Instant::now();
+    let directory = || {
+        load_directory(dir).map_err(|e| GateError::Invalid(format!("no approvals directory: {e}")))
+    };
+    directory()?;
     let (log, events) = approvals_log(dir, Some(now))?;
+    let directory = directory()?;
+    let now = now.saturating_add(started.elapsed().as_secs());
     let state = replay(&log, &directory, now);
     clock_right(&state)?;
-    Ok((events, directory, state))
+    Ok(Seen {
+        events,
+        directory,
+        state,
+        now,
+    })
 }
 
 /// This node judged the time of every event before it recorded it, so one that is dated ahead now says that the node's clock was set back since.
