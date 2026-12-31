@@ -1267,7 +1267,7 @@ impl FileStore {
         if keep >= n {
             return Ok(None);
         }
-        let side = set_lines_aside(&self.dir, keep, n - keep)?;
+        let side = set_lines_aside(&self.dir, keep, n - keep, false)?;
         self.core = Core::default();
         self.load()?;
         Ok(Some(format!(
@@ -1412,10 +1412,19 @@ impl LedgerStore for FileStore {
 }
 
 /// Moves the `lines` whole record lines after the first `keep` out of `dir/records.log`: their bytes are saved first to
-/// `records.log.uncovered-<n>` (synced), then they are dropped. Refused when the file does not hold exactly these lines. The caller holds
-/// the writer locks and has made sure that no checkpoint covers them. Returns the name of the new file. For the writers of this workspace.
+/// `records.log.uncovered-<n>` (synced), then they are dropped. Refused when the file does not hold exactly these lines, and, before anything
+/// is saved, when it cannot be written. With `once`, when the last of those files before the first free number (counted up from 1) holds these
+/// bytes already, left by a stop or a failure before the cut, it is synced again and no second copy is made (on Unix; elsewhere a second copy
+/// is made); a file behind a gap in the numbers is not looked at. Without `once` every call makes a file of its own, which is evidence of each
+/// stop. The caller holds the writer locks and has made sure that no checkpoint covers the lines. Returns the name of the file they are in.
+/// For the writers of this workspace.
 #[doc(hidden)]
-pub fn set_lines_aside(dir: &Path, keep: usize, lines: usize) -> Result<String, LedgerError> {
+pub fn set_lines_aside(
+    dir: &Path,
+    keep: usize,
+    lines: usize,
+    once: bool,
+) -> Result<String, LedgerError> {
     let path = dir.join("records.log");
     let bytes = fs::read(&path).map_err(io)?;
     let mut off = 0;
@@ -1438,28 +1447,61 @@ pub fn set_lines_aside(dir: &Path, keep: usize, lines: usize) -> Result<String, 
     if !tail.ends_with(b"\n") || tail.iter().filter(|b| **b == b'\n').count() != lines {
         return Err(corrupt("the record file does not match the store"));
     }
+    let w = OpenOptions::new().write(true).open(&path).map_err(io)?;
     let mut k = 1;
-    let (side, mut f) = loop {
+    let (side, made) = loop {
         let side = format!("records.log.uncovered-{k}");
         match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(dir.join(&side))
         {
-            Ok(f) => break (side, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => k += 1,
+            Ok(f) => break (side, Some(f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                k += 1;
+                let next = dir.join(format!("records.log.uncovered-{k}"));
+                if once
+                    && fs::symlink_metadata(next).is_err()
+                    && holds_alone(&dir.join(&side), tail)
+                {
+                    break (side, None);
+                }
+            }
             Err(e) => return Err(io(e)),
         }
     };
     // the bytes are kept before anything is dropped
-    f.write_all(tail).map_err(io)?;
+    let f = match made {
+        Some(mut f) => {
+            f.write_all(tail).map_err(io)?;
+            f
+        }
+        None => fs::File::open(dir.join(&side)).map_err(io)?,
+    };
     f.sync_all().map_err(io)?;
     crate::durable::sync_dir(dir)
         .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))?;
-    let w = OpenOptions::new().write(true).open(&path).map_err(io)?;
-    w.set_len(off as u64).map_err(io)?;
-    w.sync_all().map_err(io)?;
+    w.set_len(off as u64)
+        .and_then(|()| w.sync_all())
+        .map_err(|e| {
+            LedgerError::Io(format!(
+                "the lines are saved to {side}, but records.log could not be cut: {e}"
+            ))
+        })?;
     Ok(side)
+}
+
+/// `path` is a file of its own, reached by no link and no other name (it could be the record file itself), and holds exactly `bytes`.
+#[cfg(unix)]
+fn holds_alone(path: &Path, bytes: &[u8]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() == bytes.len() as u64)
+        && fs::read(path).is_ok_and(|b| b == bytes)
+}
+#[cfg(not(unix))]
+fn holds_alone(_path: &Path, _bytes: &[u8]) -> bool {
+    false
 }
 
 /// What a writer knows about one of its files after writing it: enough to see, cheaply, that nobody changed it since. An older line edited in

@@ -398,3 +398,160 @@ fn ts10_a_change_that_leaves_no_trace_is_found_by_the_whole_look_within_a_thousa
     }
     panic!("1,001 appends, and the changed line was never seen");
 }
+
+/// A record line is taken only as this writer writes it, in lower-case hex and ended by one newline, as the readers take it: over any other
+/// it would write on into a ledger that no longer verifies.
+#[test]
+fn ts11_a_record_line_in_another_form_is_refused_by_every_writer_before_anything_is_written() {
+    type Change = fn(&str) -> String;
+    let changes: [(&str, Change); 3] = [
+        ("one letter in capitals", |l| {
+            let at = l.find(|c: char| c.is_ascii_lowercase()).unwrap();
+            format!("{}{}{}", &l[..at], l[at..=at].to_uppercase(), &l[at + 1..])
+        }),
+        ("all in capitals", |l| l.to_uppercase()),
+        ("a carriage return at its end", |l| format!("{l}\r")),
+    ];
+    for (what, change) in changes {
+        // the last record stands without its checkpoint in the second round
+        for (at, waiting) in [(0usize, false), (3, false), (5, false), (6, true)] {
+            let what = format!("{what}, line {at}");
+            let (d, open) = Dir::with("a", 0, 6);
+            if waiting {
+                d.stopped("a", 6);
+            }
+            let mut l = d.lines("records.log");
+            l[at] = change(&l[at]);
+            std::fs::write(d.at("records.log"), l.join("\n") + "\n").unwrap();
+            assert!(d.verified("a").is_err(), "{what}: the reader takes it");
+            let before = d.all();
+            let new = d.writer("a");
+            for r in [
+                new.append_event(&event(9, "a")).map(|_| ()),
+                new.repair().map(|_| ()),
+                open.append_event(&event(9, "a")).map(|_| ()),
+            ] {
+                let e = r.expect_err(&what);
+                assert!(e.contains("lower-case hex"), "{what}: {e}");
+            }
+            assert_eq!(d.all(), before, "{what}: nothing written");
+        }
+    }
+}
+
+#[test]
+fn ts12_a_record_line_changed_without_a_trace_is_found_by_the_whole_look_within_a_thousand_appends()
+{
+    let (d, w) = Dir::with("a", 0, 6);
+    let at = d.at("records.log");
+    let time = std::fs::metadata(&at).unwrap().modified().unwrap();
+    let mut l = d.lines("records.log");
+    l[0] = l[0].to_uppercase();
+    std::fs::write(&at, l.join("\n") + "\n").unwrap();
+    let f = std::fs::File::options().write(true).open(&at).unwrap();
+    f.set_modified(time).unwrap();
+    for i in 0..=1_000 {
+        let before = (i > 990).then(|| d.all());
+        if w.append_event(&event(10 + i, "a")).is_err() {
+            assert!(before.is_none_or(|b| b == d.all()), "nothing was written");
+            return;
+        }
+    }
+    panic!("1,001 appends, and the changed line was never seen");
+}
+
+/// A stop between the side file and the cut leaves the line in both. The next append cuts, and writes no second copy.
+#[test]
+fn ts13_a_line_that_is_kept_already_is_not_saved_a_second_time() {
+    for others in 0..3usize {
+        let (d, _) = Dir::with("a", 0, 2);
+        d.stopped("a", 2);
+        let left = d.lines("records.log").pop().unwrap() + "\n";
+        for k in 1..=others {
+            // of an earlier stop, or cut short by a full disk
+            std::fs::write(
+                d.at(&format!("records.log.uncovered-{k}")),
+                &left[..left.len() / (k + 1)],
+            )
+            .unwrap();
+        }
+        let kept = format!("records.log.uncovered-{}", others + 1);
+        std::fs::write(d.at(&kept), &left).unwrap();
+        let sides = || d.all().into_iter().filter(|(n, _)| n.contains("uncovered"));
+        let before: Vec<_> = sides().collect();
+        let w = d.writer("a");
+        assert_eq!(w.append_event(&event(3, "a")), Ok(2), "{others}");
+        assert_eq!(sides().collect::<Vec<_>>(), before, "{others}");
+        let said = w.set_aside();
+        assert!(said.len() == 1 && said[0].contains(&kept), "{said:?}");
+        assert_eq!(d.verified("a"), counts(3), "{others}");
+        // another line gets a file of its own
+        d.stopped("a", 30);
+        w.append_event(&event(31, "a")).unwrap();
+        assert_eq!(sides().count(), others + 2, "{others}");
+        // the newest file only: that an older one holds the line does not count
+        std::fs::write(d.at("records.log"), d.text("records.log") + &left).unwrap();
+        w.append_event(&event(32, "a")).unwrap();
+        assert_eq!(sides().count(), others + 3, "{others}");
+        assert_eq!(
+            d.text(&format!("records.log.uncovered-{}", others + 3)),
+            left
+        );
+    }
+}
+
+/// What looks like the kept copy and is the record file itself, under another name, is no copy.
+#[cfg(unix)]
+#[test]
+fn ts14_a_link_to_the_record_file_is_never_taken_for_the_kept_copy() {
+    for hard in [true, false] {
+        let d = Dir::new();
+        d.stopped("a", 0);
+        let left = d.text("records.log");
+        let (file, link) = (d.at("records.log"), d.at("records.log.uncovered-1"));
+        if hard {
+            std::fs::hard_link(&file, &link).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+        }
+        d.writer("a").append_event(&event(1, "a")).unwrap();
+        assert_eq!(d.text("records.log.uncovered-2"), left, "hard: {hard}");
+        assert_eq!(d.verified("a"), counts(1), "hard: {hard}");
+    }
+}
+
+/// A caller that asks again and again while a file cannot be written leaves nothing behind.
+#[cfg(unix)]
+#[test]
+fn ts15_a_file_that_cannot_be_written_refuses_the_append_before_anything_is_saved_or_cut() {
+    use std::os::unix::fs::PermissionsExt;
+    for file in ["records.log", "checkpoints.log"] {
+        for waiting in [false, true] {
+            let what = format!("{file}, waiting: {waiting}");
+            let (d, open) = Dir::with("a", 0, 3);
+            if waiting {
+                d.stopped("a", 3);
+            }
+            let mode = |m| {
+                let p = std::fs::Permissions::from_mode(m);
+                std::fs::set_permissions(d.at(file), p).unwrap();
+            };
+            mode(0o400);
+            let before = d.all();
+            for _ in 0..3 {
+                for w in [&open, &d.writer("a")] {
+                    let e = w.append_event(&event(5, "a")).expect_err(&what);
+                    assert!(e.contains(file), "{what}: {e}");
+                    assert_eq!(d.all(), before, "{what}");
+                }
+            }
+            if waiting {
+                assert!(d.writer("a").repair().is_err(), "{what}");
+                assert_eq!(d.all(), before, "{what}: repair");
+            }
+            mode(0o600);
+            assert_eq!(open.append_event(&event(5, "a")), Ok(3), "{what}");
+            assert_eq!(d.verified("a"), counts(4), "{what}");
+        }
+    }
+}
