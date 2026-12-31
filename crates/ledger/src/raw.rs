@@ -56,7 +56,8 @@ fn corrupt(what: &str) -> LedgerError {
 const LIVE_WAIT: Duration = Duration::from_millis(5);
 /// giving up after this many looks in a row with nothing added (0.2 s),
 const LIVE_IDLE_WAITS: u32 = 40;
-/// or after this many looks in all, while lines go on arriving.
+/// or after this many looks in all, while lines go on arriving; a line that is half there then still gets its 0.2 s, within
+/// [`SIGNING_LOOKS`].
 const LIVE_LOOKS: u32 = 400;
 /// Where all that is missing is the checkpoint of the last record, a writer may be waiting for a slow disk: this many looks with
 /// nothing added (5 s),
@@ -293,7 +294,8 @@ pub fn read_raw_with(
 /// Like [`read_raw_with`], for a ledger that a writer may be appending to. A record is written before the checkpoint over it, so a
 /// reader can meet a line that is not finished, or one file ahead of the other. While that is so, this reader goes ON reading where it
 /// stopped in both files, until they meet or a short time has passed (40 looks 5 ms apart with nothing added, 400 looks in all; 1,000 and
-/// 1,400 while only the last record's checkpoint is missing, see [`RawLedger::last_record_waits`]). It reads no line
+/// 1,400 while only the last record's checkpoint is missing, see [`RawLedger::last_record_waits`]; 40 and 1,400 while a line is
+/// half there, counted from its last bytes). It reads no line
 /// twice (each record goes to `on_record` once), leaves out nothing it has read, and decides nothing: a fault that stays is in the
 /// result, or is the same error, as with `read_raw_with`.
 pub fn read_raw_live(
@@ -349,11 +351,19 @@ fn read(
         let cut = records.cut() || signed.cut();
         let level = checkpoints.last().map_or(0, covered) == leaves.len();
         if added {
+            // what came in this look counts before it is asked whether the time is over
+            idle = 0;
             waits = None;
         }
         let mut over = looks >= LIVE_LOOKS || idle >= LIVE_IDLE_WAITS;
-        if live && over && !cut && looks < SIGNING_LOOKS && idle < SIGNING_IDLE_WAITS {
-            over = !*waits.get_or_insert_with(|| last_record_waits(&leaves, &checkpoints));
+        if live && over && looks < SIGNING_LOOKS {
+            over = if cut {
+                // a line that began to arrive gets its short time, however late it began
+                idle >= LIVE_IDLE_WAITS
+            } else {
+                idle >= SIGNING_IDLE_WAITS
+                    || !*waits.get_or_insert_with(|| last_record_waits(&leaves, &checkpoints))
+            };
         }
         if !live || (level && !cut) || over {
             if cut {
@@ -361,9 +371,7 @@ fn read(
             }
             break;
         }
-        if added {
-            idle = 0;
-        } else {
+        if !added {
             idle += 1;
             std::thread::sleep(LIVE_WAIT);
         }
