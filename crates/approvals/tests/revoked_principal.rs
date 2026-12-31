@@ -21,14 +21,11 @@ fn rp1_an_attestation_for_a_revoked_principal_is_rejected() {
     let got = check(&state, class, &subject("s1"), NOW, &policy_default());
     assert!(!matches!(got, GateDecision::Allowed { .. }), "{got:?}");
 
-    // revoked only after the attestation was recorded: it stands, as a signer's own earlier decision does
+    // revoked only after the attestation was recorded: the event counts, as a signer's own earlier decision does, and opens nothing any more
     let mut later = f.dir.clone();
     later.revoke(&f.principal_id, 2);
     let state = replay(&log, &later, NOW);
     assert!(state.rejected.is_empty(), "{:?}", state.rejected);
     let got = check(&state, class, &subject("s1"), NOW, &policy_default());
-    assert!(
-        matches!(got, GateDecision::Allowed { attested: true, .. }),
-        "{got:?}"
-    );
+    assert_eq!(got, GateDecision::Blocked(BlockReason::ApproverRevoked));
 }

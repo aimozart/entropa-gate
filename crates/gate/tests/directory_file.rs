@@ -2,9 +2,11 @@
 //! revocation written wrongly is never read as an active key.
 #![cfg_attr(unix, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #[cfg(unix)]
+mod in_version_3;
 use entropa_approvals::{ActionClass, Actor, Directory, Role};
-#[cfg(unix)]
 use entropa_gate::work::{set_directory, set_directory_file};
+#[cfg(unix)]
+use in_version_3::InVersion3;
 #[cfg(unix)]
 use serde_json::{json, Value};
 #[cfg(unix)]
@@ -259,7 +261,7 @@ fn df7_a_revocation_past_the_end_of_the_log_is_stored_with_a_warning_every_time(
             .trim(),
     );
     let ask = |h: &str| {
-        let e = Event::request_for_node(
+        let e = Event::request_v3(
             &node_id,
             &id,
             now,
@@ -306,7 +308,7 @@ fn df8_the_user_is_told_why_a_directory_is_refused_or_no_longer_loads() {
         1,
         &"11".repeat(32),
     )
-    .v2();
+    .v3();
     let event = entropa_approvals::encode(&entropa_approvals::sign(&key, &e).unwrap()).unwrap();
     let mut wrong = Vec::new();
     let (_, _, unset) = gate(&n, "approve", &[], &event);
@@ -365,7 +367,7 @@ fn df9_undoing_a_revocation_is_said_for_each_key() {
     let node_pub = std::fs::read_to_string(n.dir.join("node.pub")).unwrap();
     let node_id = node_id(node_pub.trim());
     let ask = |h: &str| {
-        let e = Event::request_for_node(
+        let e = Event::request_v3(
             &node_id,
             &id,
             now,

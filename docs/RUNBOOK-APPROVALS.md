@@ -69,3 +69,36 @@ investigated.
 7. Keep `records.log.set-aside` and the copy.
 
 An event is dated by its signer, and one that is too far behind the node's clock is refused, so the signer makes a new one.
+
+## Look before you sign
+
+`entropa-gate work request --dir NODE` lists the requests that are still open, and `entropa-gate work request --dir NODE --id ID` shows one of them as the
+ledger holds it: who asks (key id and role), for which node, the class, the hash of the subject, the label, how long and until when, and where it stands.
+Compare the hash with the thing itself: the label is the requester's own word. Both write nothing, and show nothing of a ledger that does not verify.
+
+## Going over to approval events of version 3
+
+The first event of version 3 in a node's approvals ledger is the change, and it cannot be undone. Up to then you can go back to the older
+program, after it you must not. A program built from 30 December 2026 on refuses the whole approvals ledger, also for reading, and says
+`record N is not an approval event`. **One built before that day does not refuse:** it passes over the events of version 3, records events of
+version 2 behind them, and goes on opening for approvals of version 2 that are not used yet. The current program counts nothing of what it
+adds, but the older one acts on it. Do the steps in this order:
+
+1. Update the program of whoever approves, and of everyone who checks a copy or a bundle of the ledger, the browser checker included. The
+   new programs read all versions.
+2. Back up the node directory (scripts/node-backup.sh), then update the node. From now on it refuses a request or an approval of version 2
+   with `unsupported_version`; it still takes a denial and a use.
+3. **Take every older program away from the node**: the one that was replaced, a second one that a timer or another user starts, and the one
+   you kept to go back to. To see what a program does, let it work on a copy, never on the node: `cp -a NODE COPY`, let the new program record
+   a first request of version 3 there, then give the program in question any other event for this node that is not in the ledger yet
+   (`entropa-gate work approve --dir COPY < event.json`). `record N is not an approval event` means that it refuses such a ledger; `recorded index=`
+   means that it passes over the event and must not be used after step 5; `refused:` with a short code says nothing: give it an event of version 2.
+4. Update whoever makes requests (`Event::request_v3`; the answers are made with `Event::approve_request` and `Event::deny_request`).
+5. Record a first request of version 3 at once, also when none is needed: it can be for anything and left to expire. Until then an open
+   approval of version 2 stays usable, and its approver did not sign its lifetime or its label.
+
+From that event on every open request of versions 1 and 2, of everybody, is shut (`older_version`): whoever still needs the action asks
+again. Any one requester of the directory can cause this, once; that is not a fault.
+
+A program of your own that calls `replay` of an older library, of whatever date, gets no refusal: it does not see the events of version 3, and it goes on
+allowing open approvals of version 2 until they expire, which is seven days at most. Update it with step 1.

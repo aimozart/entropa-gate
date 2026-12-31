@@ -1,0 +1,57 @@
+What six earlier builds of entropa-gate do with an approvals ledger that holds an event of version 3, each named by the day it was built,
+and what the program of this version makes of the ledger afterwards. Made by crates/gate/tests/older_programs.rs, which says how to repeat it.
+
+== before version 3, 30 December 2026
+a denial of version 2: exit 1, no file changed: verify failed: the approvals ledger: record 3 is not an approval event, so the ledger is not used and nothing was recorded (docs/RUNBOOK-FAILURES.md, "Another ledger's files in the folder")
+a use of version 2: exit 1, no file changed: verify failed: the approvals ledger: record 3 is not an approval event, so the ledger is not used and nothing was recorded (docs/RUNBOOK-FAILURES.md, "Another ledger's files in the folder")
+a request of version 2: exit 1, no file changed: verify failed: the approvals ledger: record 3 is not an approval event, so the ledger is not used and nothing was recorded (docs/RUNBOOK-FAILURES.md, "Another ledger's files in the folder")
+a request of version 3: exit 1, no file changed: refused: bad_event
+this program, the question of version 2 that was approved: Blocked(OlderVersion)
+this program, the question of version 2 that was open: Blocked(OlderVersion)
+this program, a new request of version 3: recorded
+
+== 30 December 2026, morning
+a denial of version 2: exit 1, no file changed: verify failed: the approvals ledger: record 3 is not an approval event, so the ledger is not used and nothing was recorded (docs/RUNBOOK-FAILURES.md, "Another ledger's files in the folder")
+a use of version 2: exit 1, no file changed: verify failed: the approvals ledger: record 3 is not an approval event, so the ledger is not used and nothing was recorded (docs/RUNBOOK-FAILURES.md, "Another ledger's files in the folder")
+a request of version 2: exit 1, no file changed: verify failed: the approvals ledger: record 3 is not an approval event, so the ledger is not used and nothing was recorded (docs/RUNBOOK-FAILURES.md, "Another ledger's files in the folder")
+a request of version 3: exit 1, no file changed: refused: bad_event
+this program, the question of version 2 that was approved: Blocked(OlderVersion)
+this program, the question of version 2 that was open: Blocked(OlderVersion)
+this program, a new request of version 3: recorded
+
+== 29 December 2026, evening
+a denial of version 2: exit 0, files changed: recorded index=4
+a use of version 2: exit 0, files changed: recorded index=5
+a request of version 2: exit 0, files changed: recorded index=6
+a request of version 3: exit 1, no file changed: refused: bad_event
+this program, the question of version 2 that was approved: Blocked(OlderVersion)
+this program, the question of version 2 that was open: Blocked(OlderVersion)
+this program, a new request of version 3: recorded
+
+== 29 December 2026, morning
+a denial of version 2: exit 0, files changed: recorded index=4
+a use of version 2: exit 0, files changed: recorded index=5
+a request of version 2: exit 0, files changed: recorded index=6
+a request of version 3: exit 1, no file changed: refused: bad_event
+this program, the question of version 2 that was approved: Blocked(OlderVersion)
+this program, the question of version 2 that was open: Blocked(OlderVersion)
+this program, a new request of version 3: recorded
+
+== 27 December 2026
+a denial of version 2: exit 0, files changed: recorded index=4
+a use of version 2: exit 0, files changed: recorded index=5
+a request of version 2: exit 0, files changed: recorded index=6
+a request of version 3: exit 1, no file changed: refused: bad_event
+this program, the question of version 2 that was approved: Blocked(OlderVersion)
+this program, the question of version 2 that was open: Blocked(OlderVersion)
+this program, a new request of version 3: recorded
+
+== 10 December 2026
+a denial of version 2: exit 1, no file changed: refused: bad_event
+a use of version 2: exit 1, no file changed: refused: bad_event
+a request of version 2: exit 1, no file changed: refused: bad_event
+a request of version 3: exit 1, no file changed: refused: bad_event
+this program, the question of version 2 that was approved: Blocked(OlderVersion)
+this program, the question of version 2 that was open: Blocked(OlderVersion)
+this program, a new request of version 3: recorded
+

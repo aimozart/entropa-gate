@@ -326,7 +326,7 @@ fn work_cmd(
 ) -> i32 {
     use crate::work::{self, WorkError};
     let usage = |err: &mut dyn Write| {
-        let _ = writeln!(err, "usage: entropa-gate work configure|revocations|record|replay|status|verify|export|directory|approve|node-id --dir DIR ...   (record and approve read one request on stdin)");
+        let _ = writeln!(err, "usage: entropa-gate work configure|revocations|record|replay|status|verify|export|directory|approve|request|node-id --dir DIR ...   (record and approve read one request on stdin)");
         2
     };
     let spec = match args.get(1).map(String::as_str) {
@@ -342,6 +342,11 @@ fn work_cmd(
         },
         Some("record") => Spec {
             once: &["--dir", "--token"],
+            many: &[],
+            flags: &[],
+        },
+        Some("request") => Spec {
+            once: &["--dir", "--id"],
             many: &[],
             flags: &[],
         },
@@ -505,6 +510,16 @@ fn work_cmd(
         }
         // the id an approval request for this node must name
         "node-id" => work::node_id(&dir),
+        // what the approvals ledger holds for a request, before anybody signs an answer
+        "request" => match need("--id") {
+            None => crate::shown::open_requests(&dir, now),
+            Some(id)
+                if id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                crate::shown::request(&dir, &id, now)
+            }
+            Some(_) => return usage(err),
+        },
         "approve" => {
             let Some(ev) = read_stdin(stdin) else {
                 return work_err(WorkError::Refused("bad_event"), err);

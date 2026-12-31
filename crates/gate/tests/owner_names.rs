@@ -3,6 +3,7 @@
 // off Unix every test here is left out, and what they share with it
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod in_version_3;
 use entropa_approvals::{encode, sign, ActionClass, Actor, Directory, Event, Role};
 use entropa_core::transparency_log::{decode_record, encode_record};
 use entropa_core::Probe;
@@ -11,6 +12,7 @@ use entropa_gate::work::{
 };
 use entropa_ledger::{Handle, LedgerStore};
 use entropa_tokens::{empty_revocations, issue_a, Claims, Tier};
+use in_version_3::InVersion3;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -721,7 +723,7 @@ fn k5_approvals_go_on_beside_a_named_work_ledger() {
     let node = entropa_gate::work::node_id(&d).unwrap();
     let hash = "ab".repeat(32);
     let ask = |t| {
-        Event::request_for_node(
+        Event::request_v3(
             &node,
             &id(&asks),
             t,
@@ -736,7 +738,7 @@ fn k5_approvals_go_on_beside_a_named_work_ledger() {
     let named = names(&d, &[&WORK[..], &NAMES, &["--auditors-read-v2"]].concat());
     assert_eq!(named.0, 0, "{}", named.2);
     assert_eq!(finding(&d, &token, 0).0, 0);
-    let yes = Event::approve(&id(&says), now(), &first.request_id, None, None).v2();
+    let yes = Event::approve(&id(&says), now(), &first.request_id, None, None).v3();
     assert_eq!(approve(&says, &yes).0, 0);
     let (code, _, err) = approve(&asks, &ask(now() - 3));
     assert_eq!(code, 0, "{err}");

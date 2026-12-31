@@ -2,12 +2,15 @@
 //! verify (and check that a later copy extends a root verified before), export without private keys, set the approvals directory
 //! and record a signed approval. Exit codes: 0 ok, 1 refused or failed, 2 usage, 3 queued. Test keys only; no network.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod in_version_3;
+mod utc;
 use entropa_approvals::{
     encode as encode_approval, sign as sign_approval, ActionClass, Actor, Directory,
     Event as ApprovalEvent, Role,
 };
 use entropa_core::Probe;
 use entropa_tokens::{empty_revocations, issue_a, Claims, Tier};
+use in_version_3::InVersion3;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -376,20 +379,21 @@ fn c7_the_directory_is_set_from_a_file_and_a_signed_approval_is_recorded_from_st
             .unwrap()
             .trim(),
     );
-    let ask =
-        ApprovalEvent::request_for_node(&node, &bob_id, t, ActionClass::Merge, H1, "work", 3600);
+    let ask = ApprovalEvent::request_v3(&node, &bob_id, t, ActionClass::Merge, H1, "work", 3600);
     let ok = |k: &Probe, e: &ApprovalEvent| encode_approval(&sign_approval(k, e).unwrap()).unwrap();
     let approve = |s: &str| gate(&["work", "approve", "--dir", &n.dir], s);
     let terms = format!(
-        "request={} class=merge subject={H1} ref=work valid_for_secs=3600 expires={}",
+        "request={} class=merge subject={H1} ref=work valid_for_secs=3600 expires={}\n\
+         asked by {bob_id} (ai) for node {node}, usable for 1 hour, until {}",
         ask.request_id,
-        t + 3600
+        t + 3600,
+        utc::utc(t + 3600)
     );
     assert_eq!(
         approve(&ok(&bob, &ask)).1.trim(),
         format!("recorded index=0\n{terms}")
     );
-    let yes = ApprovalEvent::approve(&human_id, t + 1, &ask.request_id, None, None).v2();
+    let yes = ApprovalEvent::approve(&human_id, t + 1, &ask.request_id, None, None).v3();
     let mut bad = ok(&human, &yes);
     let at = bad.rfind("\"sig\"").unwrap() + 12;
     let c = bad.as_bytes()[at];

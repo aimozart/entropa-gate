@@ -16,6 +16,7 @@ mod owner;
 pub mod pack_cmd;
 #[cfg(feature = "plant")]
 pub mod plant;
+mod shown;
 mod svg_allow;
 pub mod work;
 pub use entropa_nodecore::opts;
