@@ -444,3 +444,43 @@ fn wa11_the_same_content_at_another_time_is_a_new_event() {
     recorded(&n, 1, "a second later");
     assert_eq!(n.ids(), ["f-1", "f-1"]);
 }
+
+/// What a cut last line of either file is moved to is said, also by a call that is then refused as a duplicate, and by `record`.
+#[test]
+fn wa12_a_cut_line_that_is_moved_aside_is_said() {
+    for version_2 in [false, true] {
+        for file in ["records.log", "checkpoints.log"] {
+            for again in [false, true] {
+                let what = format!("version 2: {version_2}, {file}, a duplicate: {again}");
+                let n = Node::new(version_2);
+                recorded(&n, 1, &what);
+                recorded(&n, 2, &what);
+                let whole = std::fs::read(n.file(file)).unwrap();
+                let half = [&whole[..], b"7265"].concat();
+                std::fs::write(n.file(file), half).unwrap();
+                let (code, _, err) = answer(n.give(if again { 1 } else { 3 }));
+                assert_eq!(code, i32::from(again), "{what}: {err}");
+                assert_eq!(err.contains("duplicate_event"), again, "{what}: {err}");
+                let side = format!("{file}.partial-1");
+                assert_eq!(std::fs::read(n.file(&side)).unwrap(), b"7265", "{what}");
+                let said = format!(
+                    "ledger: dropped a partial last line of {file} (4 bytes, cut off by a crash or a full disk), saved to {side}"
+                );
+                let lines = err.lines().filter(|l| *l == said).count();
+                assert_eq!(lines, 1, "{what}: {err}");
+                // and once only
+                let (_, _, err) = answer(n.give(4));
+                assert!(!err.contains("partial"), "{what}: {err}");
+            }
+        }
+        let n = Node::new(version_2);
+        let decision = r#"{"label":"nl_query","decision":"allow","reason":"guard_passed","input":"synthetic question","output":"SELECT 1","run_id":"run-1","provider":"vertex","model_id":"m","input_tokens":1,"output_tokens":4,"cost_micro_usd":9,"ts":1700000000}"#;
+        let one = || answer(n.start(&["record"], decision));
+        assert_eq!(one().0, 0);
+        let p = n.dir.join("ledger/checkpoints.log");
+        std::fs::write(&p, [&std::fs::read(&p).unwrap()[..], b"{\"r"].concat()).unwrap();
+        let (code, _, err) = one();
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains("saved to checkpoints.log.partial-1"), "{err}");
+    }
+}

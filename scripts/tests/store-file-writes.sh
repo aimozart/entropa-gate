@@ -44,7 +44,10 @@ crates/ledger/src/switch.rs lock_becomes_folder create_dir 1       # the same fo
 crates/ledger/src/switch.rs lock_becomes_folder rename 1           # into that place; the ledger directory is synced after
 crates/ledger/src/switch.rs exchange rename_with 1                 # into that place in one step; synced after by its caller
 crates/tiers/src/append.rs lock create_new 2                       # lock files: no data, made again when missing
-crates/gate/src/work.rs revocations_lock create_new 1              # lock file: no data, made again when missing
+crates/gate/src/work.rs held_lock create_new 1                     # lock files (revocations, rate count): no data, made again when missing
+crates/gate/src/rate.rs write create 1                             # the count of calls, under a second name, synced before the rename
+crates/gate/src/rate.rs write truncate 1                           # the same: what a stop left there is written over
+crates/gate/src/rate.rs write rename 1                             # into place (directory synced)
 crates/platinum/src/lib.rs new_private_dir dir_builder 1           # a snapshot's private copy for reading: scratch
 crates/platinum/src/lib.rs copy_private create_new 1               # a snapshot's private copy for reading: scratch
 crates/gate/src/plant.rs plant fs_write 1                          # test helper behind feature `plant`

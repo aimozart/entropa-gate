@@ -580,8 +580,7 @@ fn rn17_sets_and_records_side_by_side_no_refusal_by_chance_and_none_accepted_aft
 // Unix only: makes a node key, and key files are refused off Unix
 #[cfg(unix)]
 #[test]
-fn rn18_a_node_folder_where_the_lock_of_the_sets_cannot_be_made_records_as_before_and_compares_too()
-{
+fn rn18_a_node_folder_that_cannot_be_written_records_nothing_and_the_lists_are_still_compared() {
     use std::os::unix::fs::PermissionsExt;
     let mode = |n: &Node, m| {
         std::fs::set_permissions(&n.dir, std::fs::Permissions::from_mode(m)).unwrap();
@@ -590,14 +589,21 @@ fn rn18_a_node_folder_where_the_lock_of_the_sets_cannot_be_made_records_as_befor
     let older = std::fs::read(n.dir.join("work-revocations.bin")).unwrap();
     assert_eq!(record(&n, "a"), Ok(0));
     std::fs::rename(n.dir.join(".revocations.lock"), n._t.path().join("lock")).unwrap();
+    let ledger = || std::fs::read(n.dir.join("work/records.log")).unwrap();
+    let before = ledger();
     mode(&n, 0o500);
-    let good = record(&n, "b");
+    let not_counted = record(&n, "b");
     mode(&n, 0o700);
     assert_eq!(
-        good,
-        Ok(1),
-        "a folder nobody may write to stopped the record"
+        not_counted,
+        Err(WorkError::Io(
+            "work-rate.json (the count of each token's calls) cannot be written, so nothing was recorded: \
+             the node's folder must be writable for its owner"
+                .into()
+        ))
     );
+    assert!(ledger() == before && !n.dir.join("outbox").exists());
+    assert_eq!(record(&n, "b"), Ok(1), "the folder is writable again");
     // the comparison does not hang on the lock
     set_revocations(&n.dir, &revoking_bob(&n, NOW + 10)).unwrap();
     std::fs::write(n.dir.join("work-revocations.bin"), older).unwrap();
