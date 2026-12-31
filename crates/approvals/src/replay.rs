@@ -66,6 +66,9 @@ pub fn replay(log: &TransparencyLog, directory: &Directory, now: u64) -> State {
         };
         // the line begins it, not what is said of it: a change of the directory must not open the older questions again
         state.version_3_begun |= signed.event.version == 3;
+        if state.dated_ahead.is_none() && ahead(&signed.event, now) {
+            state.dated_ahead = Some((index, signed.event.ts));
+        }
         if label != format!("approval.{}", type_of(&signed.event)) {
             reject_event(&mut state, index, RejectReason::Malformed, &signed.event);
             continue;
@@ -106,6 +109,10 @@ fn type_of(e: &Event) -> &'static str {
     }
 }
 
+fn ahead(e: &Event, now: u64) -> bool {
+    e.ts > now.saturating_add(MAX_SKEW_SECS)
+}
+
 fn apply(
     state: &mut State,
     dir: &Directory,
@@ -124,7 +131,7 @@ fn apply(
     if !verify_hex(&signer.pubkey_hex, &signing_digest(e), sig) {
         return Err(RejectReason::BadSignature);
     }
-    if e.ts > now.saturating_add(MAX_SKEW_SECS) {
+    if ahead(e, now) {
         return Err(RejectReason::FutureTimestamp);
     }
     if e.version < 3 && state.version_3_begun {

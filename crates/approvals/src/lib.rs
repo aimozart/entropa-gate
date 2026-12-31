@@ -459,6 +459,8 @@ pub struct State {
     pub(crate) version_3_begun: bool,
     /// For a request id: the first event naming it that was rejected.
     pub(crate) unsettled: BTreeMap<String, Rejected>,
+    /// The first event dated further ahead than the clock given to [`replay`] allows, with its time.
+    pub(crate) dated_ahead: Option<(usize, u64)>,
 }
 
 impl State {
@@ -466,6 +468,13 @@ impl State {
     /// did it, or ask again.
     pub fn unsettled_by(&self, request_id: &str) -> Option<&Rejected> {
         self.unsettled.get(request_id)
+    }
+
+    /// The record number and the time of the first event that is dated more than [`MAX_SKEW_SECS`] ahead of the clock given to [`replay`],
+    /// whoever signed it. Whoever records an event only after judging its time knows by it that this clock is behind, and opens nothing until it
+    /// is right. In a log that takes events without judging them it says nothing about the clock: anybody can date an event ahead.
+    pub fn dated_ahead(&self) -> Option<(usize, u64)> {
+        self.dated_ahead
     }
 }
 

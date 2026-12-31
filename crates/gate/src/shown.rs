@@ -15,7 +15,7 @@ const NOT_SIGNED: &str = "note: label and lifetime are not covered by the approv
 /// The last second of the year 9999.
 const LAST_DATE: u64 = 253_402_300_799;
 /// `ts` as date and time, when it is one.
-fn date(ts: u64) -> String {
+pub fn date(ts: u64) -> String {
     if ts > LAST_DATE {
         "no date, the number is too large".into()
     } else {
