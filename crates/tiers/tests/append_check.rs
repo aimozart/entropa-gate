@@ -184,3 +184,70 @@ fn ac6_many_first_appends_at_once_to_a_ledger_without_lock_files_are_all_taken()
     }
     assert!(wrong.is_empty(), "{}: {:?}", wrong.len(), wrong.first());
 }
+
+#[test]
+fn ac7_a_checkpoint_line_in_another_form_or_with_other_fields_is_refused_wherever_it_stands() {
+    let mut wrong = Vec::new();
+    for i in 0..4 {
+        for what in 0..5 {
+            let d = four("ac7");
+            let p = d.join("evidence-ledger/checkpoints.log");
+            let text = std::fs::read_to_string(&p).unwrap();
+            let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+            lines[i] = match what {
+                0 => format!("{} ", lines[i]),
+                1 => lines[i].replace(':', ": "),
+                2 => format!("{}\r", lines[i]),
+                3 => lines[i].replacen('{', "{\"note\":1,", 1),
+                _ => lines[i].replacen('{', "{\"size\":1,", 1),
+            };
+            std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+            let before = files(&d);
+            let r = writer(&d, "ac7").append_event(&fields(9, &key_id("ac7")));
+            if r.is_ok() || files(&d) != before {
+                wrong.push(format!("line {i}, change {what}: {r:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
+/// What an open writer has checked once is remembered by its content, not by its place or length: a line changed among the checked
+/// ones is refused by the same writer, and taken again when it is put back.
+#[test]
+fn ac8_a_line_changed_among_those_an_open_writer_has_checked_is_refused_by_that_writer() {
+    for i in 0..7 {
+        for what in 0..3 {
+            let name = format!("line {i}, change {what}");
+            let d = four("ac8");
+            let k = key_id("ac8");
+            let (a, b) = (writer(&d, "ac8"), writer(&d, "ac8"));
+            // `a` checks the lines there are, twice, and has never seen the last one
+            b.append_event(&fields(4, &k)).unwrap();
+            assert!(!a.repair().unwrap(), "{name}");
+            b.append_event(&fields(5, &k)).unwrap();
+            assert!(!a.repair().unwrap(), "{name}");
+            b.append_event(&fields(6, &k)).unwrap();
+            let p = d.join("evidence-ledger/checkpoints.log");
+            let text = std::fs::read_to_string(&p).unwrap();
+            let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+            lines[i] = match what {
+                // the same length
+                0 => lines[i].replacen("\"size\"", "\"sizf\"", 1),
+                1 => format!(" {}", lines[i].replacen("\"timestamp\"", "\"timestam\"", 1)),
+                // another length
+                _ => format!("{} ", lines[i]),
+            };
+            let changed = lines.join("\n") + "\n";
+            assert_eq!(changed.len() == text.len(), what < 2, "{name}");
+            std::fs::write(&p, &changed).unwrap();
+            let before = files(&d);
+            let r = a.append_event(&fields(9, &k));
+            assert!(r.is_err(), "{name}: {r:?}");
+            assert_eq!(files(&d), before, "{name}");
+            assert!(a.append_event(&fields(9, &k)).is_err(), "{name}: once more");
+            std::fs::write(&p, &text).unwrap();
+            assert_eq!(a.append_event(&fields(9, &k)), Ok(7), "{name}: put back");
+        }
+    }
+}

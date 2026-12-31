@@ -1165,3 +1165,109 @@ fn ir6_what_cannot_be_read_is_refused_with_a_reason_and_the_next_line_is_answere
     assert!(ended_well && said.len() == 1 + 2 * bad.len(), "{said:?}");
     std::fs::remove_dir_all(&top).unwrap();
 }
+
+/// Every form of a checkpoint line that keeps its values and is not the one the program writes.
+fn other_forms(line: &str) -> Vec<(String, String)> {
+    let v: serde_json::Map<String, Value> = serde_json::from_str(line).unwrap();
+    // a value that is changed and written again stays in its place, so the cases of ir3 are judged by the value and not by the order
+    assert_eq!(serde_json::to_string(&v).unwrap(), line);
+    let mut out = Vec::new();
+    for (at, c) in line.char_indices().filter(|(_, c)| "{}:,".contains(*c)) {
+        for (what, space) in [
+            ("a space", " "),
+            ("a tab", "\t"),
+            ("a carriage return", "\r"),
+        ] {
+            for (side, i) in [("before", at), ("after", at + 1)] {
+                let text = format!("{}{space}{}", &line[..i], &line[i..]);
+                out.push((format!("{what} {side} the {c} at {at}"), text));
+            }
+        }
+    }
+    let fields: Vec<String> = v.iter().map(|(k, x)| format!("\"{k}\":{x}")).collect();
+    for i in 1..fields.len() {
+        let mut f = fields.clone();
+        f.swap(i, i - 1);
+        out.push((
+            format!("field {i} before the one before it"),
+            format!("{{{}}}", f.join(",")),
+        ));
+    }
+    for (k, x) in &v {
+        let first = u32::from(k.as_bytes()[0]);
+        let name = line.replacen(
+            &format!("\"{k}\""),
+            &format!("\"\\u{first:04x}{}\"", &k[1..]),
+            1,
+        );
+        out.push((format!("an escape in the name {k}"), name));
+        if let Some(s) = x.as_str() {
+            let first = u32::from(s.as_bytes()[0]);
+            let text = line.replacen(
+                &format!("\"{s}\""),
+                &format!("\"\\u{first:04x}{}\"", &s[1..]),
+                1,
+            );
+            out.push((format!("an escape in the value of {k}"), text));
+        }
+    }
+    out
+}
+
+#[test]
+fn ir7_a_checkpoint_line_in_another_form_is_refused_by_both() {
+    if !python_or_skip("ir7") {
+        return;
+    }
+    let k = key();
+    let records = vec![
+        v2::old_decision(&k, 1),
+        v2::record(&k, &v2::names(&k, "decisions", A, false)),
+        v2::record(&k, &v2::decision(&k, 1, A, false, "chat")),
+    ];
+    let leaves: Vec<_> = records.iter().map(|r| merkle::leaf_hash(r)).collect();
+    let mut lines = vec![under_one(&k, &records[..1]).trim_end().to_string()];
+    let mut prev = [0u8; 32];
+    for n in 2..=3usize {
+        let root = merkle::root(&leaves[..n]).unwrap();
+        let c = sign_v2(&k, n as u64 - 1, &prev, &root, n, v2::TS).unwrap();
+        prev = c.chain_digest();
+        lines.push(serde_json::to_string(&c).unwrap());
+    }
+    let with = |what: String, lines: &[String]| Case {
+        what,
+        ledger: "decisions",
+        records: hex_lines(&records),
+        checkpoints: lines.iter().map(|l| format!("{l}\n")).collect(),
+    };
+    let mut cases = vec![with("sound".into(), &lines)];
+    for i in 0..lines.len() {
+        for (what, text) in other_forms(&lines[i]) {
+            assert_ne!(text, lines[i], "{what}");
+            let mut l = lines.clone();
+            l[i] = text;
+            cases.push(with(format!("checkpoint {i}: {what}"), &l));
+        }
+    }
+    let said = both("ir7", &cases);
+    assert!(
+        said[0].0.starts_with("OK ") && said[0].0 == said[0].1,
+        "{:?}",
+        said[0]
+    );
+    let taken: Vec<String> = cases[1..]
+        .iter()
+        .zip(&said[1..])
+        .filter(|(_, (ours, theirs))| {
+            !(ours.starts_with("REFUSED ") && theirs.starts_with("REFUSED "))
+        })
+        .map(|(c, (ours, theirs))| format!("{}: {ours} / {theirs}", c.what))
+        .collect();
+    assert!(
+        taken.is_empty(),
+        "{} of {} taken by one of the two or by both, the first: {}",
+        taken.len(),
+        cases.len() - 1,
+        taken[0]
+    );
+}

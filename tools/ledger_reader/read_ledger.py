@@ -326,11 +326,11 @@ def u64(n):
 
 
 CHECKPOINT_1 = {"root": hex_of(64), "size": is_int, "timestamp": is_int, "proposer_pubkey": signature_form, "signature": signature_form}
-CHECKPOINT_2 = {**CHECKPOINT_1, "counter": is_int, "prev": hex_of(64)}
+CHECKPOINT_2 = {"counter": is_int, "prev": hex_of(64), **CHECKPOINT_1}  # in the order they are written in
 
 
 READ = """read as a ledger of {ledger}: {r1} record(s) of version 1, {r2} of version 2 ({own} of them the owner's names and words); {c1} checkpoint(s) of version 1, {c2} of version 2
-checked: the exact form of every record; the signature of every record and checkpoint under the key {key_id}; that every checkpoint matches the records, follows the one before it, and the last covers all; the rules on names and own words; that no work event stands there twice
+checked: the exact form of every record and checkpoint; the signature of every record and checkpoint under the key {key_id}; that every checkpoint matches the records, follows the one before it, and the last covers all; the rules on names and own words; that no work event stands there twice
 not checked: whether records were cut off the end, or everything was signed anew by the holder of the key (compare with an anchor or a witness); whose key it is; whether what was recorded, a name, a word or a description is true"""
 
 
@@ -376,7 +376,9 @@ def read(folder, ledger, pubkey_hex):
             need(type(c) is dict and "log_id" not in c, "a version this reader does not read")
             chained = "counter" in c
             count["checkpoint", 1 + chained] += 1
-            shape(c, CHECKPOINT_2 if chained else CHECKPOINT_1, "checkpoint")
+            fields = CHECKPOINT_2 if chained else CHECKPOINT_1
+            shape(c, fields, "checkpoint")
+            need(json.dumps({k: c[k] for k in fields}, separators=(",", ":")).encode() == line, "not the one text of this checkpoint")
             need(c["proposer_pubkey"] == pubkey_hex, "signed by another key")
             need(size <= c["size"] and roots.get(c["size"], blake3(b"\0") if c["size"] == 0 else None) == bytes.fromhex(c["root"]),
                  "does not match the records")

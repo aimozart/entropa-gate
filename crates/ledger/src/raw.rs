@@ -164,11 +164,23 @@ const V3_KEYS: [&str; 9] = [
 const MAX_SAFE_INT: u64 = (1 << 53) - 1;
 
 /// One checkpoint line: strict JSON (a repeated key is refused), a CLOSED key set per version (a line with a `log_id` is v3, one with a `counter` is v2; v1: root, size, timestamp, proposer_pubkey, signature; v2 adds counter and prev; v3 adds log_id and role, a role of the shape `role_ok` accepts),
-/// whole numbers not above 2^53 - 1, lower-case hex. Any other line is `Corrupt` with a fixed text that never echoes it.
+/// whole numbers not above 2^53 - 1, lower-case hex, and the very bytes this program writes for these values (no other spacing, field
+/// order or escapes, and no carriage return). Any other line is `Corrupt` with a fixed text that never echoes it.
 pub(crate) fn parse_checkpoint_text(text: &str) -> Result<AnyCheckpoint, LedgerError> {
     let v = entropa_witness::strict_json::from_str(text)
         .map_err(|_| corrupt("a checkpoint line is not valid"))?;
-    checkpoint_value(v)
+    let cp = checkpoint_value(v)?;
+    let written = match &cp {
+        AnyCheckpoint::V1(c) => serde_json::to_string(c),
+        AnyCheckpoint::V2(c) => serde_json::to_string(c),
+        AnyCheckpoint::V3(c) => serde_json::to_string(c),
+    };
+    if written.ok().as_deref() != Some(text) {
+        return Err(corrupt(
+            "a checkpoint line is not in the form this program writes (spacing, field order or line ends were changed)",
+        ));
+    }
+    Ok(cp)
 }
 
 /// One checkpoint in its own version given as a JSON value (a version 2 bundle's checkpoints and head): the rules of a checkpoint
