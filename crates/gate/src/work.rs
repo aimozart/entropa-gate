@@ -20,13 +20,13 @@ use entropa_core::transparency_log::{decode_record, TransparencyLog};
 use entropa_core::Probe;
 use entropa_ledger::header::says_records_2;
 use entropa_ledger::{
-    decode_any, is_own_word, work_fields, BodyV2, FileStore, Handle, Kind, LedgerError, LedgerKind,
-    LedgerStore, OwnerNames, Severity, WordList, WorkCode, WorkMeta, WorkV2, ACTORS_V2,
+    decode_any, is_own_word, work_fields, BodyV2, FileStore, Found, Handle, Kind, LedgerError,
+    LedgerKind, LedgerStore, OwnerNames, Severity, WordList, WorkCode, WorkMeta, WorkV2, ACTORS_V2,
     HOLDS_VERSION_2,
 };
 use entropa_nodecore::{
-    append_record_v2, append_v2_to, covered_records, knows, last_record_is_of, open_verified,
-    LedgerV2, NodeError, Receipt, StoreStage, SWITCH_STOPPED,
+    append_record_v2_to, append_v2_to, covered_records, finish_uncovered, knows, last_record_is_of,
+    open_verified, LedgerV2, NodeError, Receipt, StoreStage, SWITCH_STOPPED,
 };
 use entropa_tokens::{verify_a_seen, Policy, RevocationsSeen, Trust};
 use serde_json::{json, Map, Value};
@@ -1900,7 +1900,9 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
             continue;
         }
         let to = out.join(sub);
-        for (log, f) in read_logs(&from)?.into_iter().zip(LOGS) {
+        let logs = read_logs(&from)?;
+        both_or_none(sub, &logs)?;
+        for (log, f) in logs.into_iter().zip(LOGS) {
             files.extend(log.map(|r| (to.clone(), f, r)));
         }
         folders.push(to);
@@ -1915,6 +1917,22 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
             .map_err(|_| fail())?;
     }
     Ok(())
+}
+
+/// A ledger has both of its files or has not begun: one with lines in one and without the other verifies in no copy.
+fn both_or_none(sub: &str, logs: &[Option<ReadFile>]) -> Res<()> {
+    let holds = |i: usize| logs[i].as_ref().is_some_and(|(bytes, _)| !bytes.is_empty());
+    let (gone, more) = match (&logs[0], &logs[1]) {
+        (None, _) if holds(1) => (LOGS[0], ""),
+        (_, None) if holds(0) => (
+            LOGS[1],
+            "; when a stop at the ledger's very first record left it so, the next record puts that right",
+        ),
+        _ => return Ok(()),
+    };
+    Err(GateError::Io(format!(
+        "cannot export the {sub} ledger: its {gone} is missing{more}"
+    )))
 }
 
 fn role_str(r: Role) -> &'static str {
@@ -1985,7 +2003,7 @@ fn revocation_warnings(dir: &Path, old: &Directory, new: &Directory) -> Vec<Stri
     {
         return out;
     }
-    let len = match approvals_log(dir) {
+    let len = match approvals_log(dir, None) {
         Ok((log, _)) => Some(log.len()),
         Err(e) => {
             out.push(format!("the approvals log cannot be read ({e}): whether each revocation is in force is not known"));
@@ -2131,33 +2149,125 @@ fn parse_directory(text: &str) -> Result<Directory, &'static str> {
 /// The approvals ledger as an in-memory log (records as stored) with the event in each record, after its checkpoints are checked under
 /// the node key. A record that is no approval event is refused by its number: a replay passes over it, but the files of another ledger,
 /// which the same key signed, may lie there.
-fn approvals_log(dir: &Path) -> Res<(TransparencyLog, Vec<SignedEvent>)> {
-    let (mut log, mut events) = (TransparencyLog::new(), Vec::new());
-    let Some(store) = FileStore::open_if_there(&dir.join(APPROVALS)).map_err(|_| {
-        GateError::Verify(
-            "the approvals ledger does not match its checkpoints or is malformed".into(),
-        )
-    })?
+fn approvals_log(dir: &Path, now: Option<u64>) -> Res<(TransparencyLog, Vec<SignedEvent>)> {
+    let at = dir.join(APPROVALS);
+    let Some(store) = FileStore::open_if_there(&at)
+        .map_err(|_| GateError::Verify(format!("{APPROVALS_MALFORMED}{}", left_there(dir, now))))?
     else {
-        return Ok((log, events));
+        return Ok((TransparencyLog::new(), Vec::new()));
     };
-    let pubkey = node_pub(dir)?;
+    let (log, events) = approvals_in(&store, &node_pub(dir)?)?;
+    if approvals_covered(&store) != store.len() {
+        return Err(GateError::Verify(format!(
+            "{APPROVALS_NOT_COVERED}{}",
+            left_there(dir, now)
+        )));
+    }
+    Ok((log, events))
+}
+
+const APPROVALS_MALFORMED: &str =
+    "the approvals ledger does not match its checkpoints or is malformed";
+const APPROVALS_NOT_COVERED: &str = "the last approvals checkpoint does not cover every record";
+
+/// The end of the message about an approvals ledger that is not read: who puts it right.
+fn left_there(dir: &Path, now: Option<u64>) -> &'static str {
+    let by_the_next = Found::at(&dir.join(APPROVALS)).is_ok_and(|f| {
+        let looked = node_pub(dir).and_then(|key| {
+            let events = approvals_in(&f.ledger, &key)?.1;
+            // without a clock the newest event's own time stands for it, and the answer says so
+            let newest = || events.iter().map(|e| e.event.ts).max().unwrap_or(0);
+            approvals_found(dir, &f.ledger, &key, now.unwrap_or_else(newest))
+        });
+        looked.is_ok_and(|a| a.waiting.is_some() || f.cut_checkpoint)
+    });
+    match (by_the_next, now) {
+        (true, Some(_)) => {
+            ": its last event has no whole checkpoint. When no writer is at work, a stop left it so, and the next `work approve` puts \
+             that right (docs/RUNBOOK-APPROVALS.md)"
+        }
+        (true, None) => {
+            ": its last event has no whole checkpoint. When no writer is at work, a stop left it so, and the next `work approve` puts \
+             that right, unless this node's clock is behind the time of an event there (docs/RUNBOOK-APPROVALS.md)"
+        }
+        _ => ": a person has to look (docs/RUNBOOK-APPROVALS.md)",
+    }
+}
+
+/// How many records of the approvals ledger its last checkpoint covers.
+fn approvals_covered(store: &dyn LedgerStore) -> usize {
+    store.checkpoints().last().map_or(0, |c| c.size)
+}
+
+/// The approvals ledger as a writer finds it.
+struct FoundApprovals {
+    log: TransparencyLog,
+    events: Vec<SignedEvent>,
+    /// Its last event, when a stop left it without its checkpoint: one that checks, so the writer finishes it or sets it aside.
+    waiting: Option<Waiting>,
+}
+#[derive(Clone, Copy)]
+struct Waiting {
+    kind: &'static str,
+    /// Whether it gets its checkpoint: a deny and a consume only take permission away. A request or an approve never counted, and its
+    /// sender, who was not answered, sends it again.
+    finish: bool,
+}
+
+/// Reads the approvals ledger for a writer, under the directory in force. An error for whatever a person has to look at: more than one
+/// record after the last checkpoint, or one there that would not be recorded today.
+fn approvals_found(
+    dir: &Path,
+    store: &dyn LedgerStore,
+    pubkey: &str,
+    now: u64,
+) -> Res<FoundApprovals> {
+    let person = |why: &str| {
+        GateError::Verify(format!(
+            "{APPROVALS_NOT_COVERED}: {why}, so nothing was changed and nothing was recorded (docs/RUNBOOK-APPROVALS.md)"
+        ))
+    };
+    let (log, events) = approvals_in(store, pubkey)?;
+    let waiting = match store.len() - approvals_covered(store) {
+        0 => None,
+        1 => {
+            let (e, before) = events
+                .split_last()
+                .ok_or_else(|| person("the record is missing"))?;
+            let directory =
+                load_directory(dir).map_err(|_| person("there is no approvals directory"))?;
+            for_this_node(e, pubkey)
+                .and_then(|()| attested_class(e, before))
+                .and_then(|()| replayed(&log, before.len(), &directory, now))
+                .map_err(|code| person(&format!("the record after it does not check ({code})")))?;
+            Some(Waiting {
+                kind: approval_kind(&e.event.body),
+                finish: matches!(e.event.body, Body::Deny { .. } | Body::Consume),
+            })
+        }
+        n => return Err(person(&format!("{n} records stand after it"))),
+    };
+    Ok(FoundApprovals {
+        log,
+        events,
+        waiting,
+    })
+}
+
+/// Every record of the approvals ledger, after the signature of every checkpoint is checked.
+fn approvals_in(store: &dyn LedgerStore, pubkey: &str) -> Res<(TransparencyLog, Vec<SignedEvent>)> {
+    let (mut log, mut events) = (TransparencyLog::new(), Vec::new());
     for cp in store.any_checkpoints() {
         let ok = match &cp {
-            entropa_core::anchor::AnyCheckpoint::V1(c) => c.verify_signature(&pubkey),
-            entropa_core::anchor::AnyCheckpoint::V2(c) => c.verify_signature(&pubkey),
-            entropa_core::anchor::AnyCheckpoint::V3(c) => c.verify_signature(&pubkey),
+            entropa_core::anchor::AnyCheckpoint::V1(c) => c.verify_signature(pubkey),
+            entropa_core::anchor::AnyCheckpoint::V2(c) => c.verify_signature(pubkey),
+            entropa_core::anchor::AnyCheckpoint::V3(c) => c.verify_signature(pubkey),
         };
         if !ok {
             return Err(GateError::Verify(
                 "an approvals checkpoint does not verify".into(),
             ));
         }
-    }
-    if store.checkpoints().last().map_or(0, |c| c.size) != store.len() {
-        return Err(GateError::Verify(
-            "the last approvals checkpoint does not cover every record".into(),
-        ));
     }
     for i in 0..store.len() {
         let record = store
@@ -2217,7 +2327,8 @@ pub fn node_id(dir: &Path) -> Res<String> {
 /// class in [`ATTESTED_CLASSES`]; a decision or consume dated more than [`entropa_approvals::MAX_SKEW_SECS`] before `now`
 /// is `time_too_old`, and one dated more than that before the newest recorded event or `now`, whichever is earlier, is
 /// `time_before_log` (an event dated ahead of the clock by one signer never raises the bar for the others). A ledger that
-/// cannot be written gives `Io`: approvals are not queued.
+/// cannot be written gives `Io`: approvals are not queued. The event is judged under the hold of the writer lock it is written under.
+/// What a stop left is put right before that, and said on standard error.
 pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, WorkError> {
     node_dir_private(dir)?;
     const BAD: WorkError = WorkError::Refused("bad_event");
@@ -2225,19 +2336,121 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
         return Err(BAD);
     }
     let e = decode_approval(signed_event.trim()).map_err(|_| BAD)?;
-    // a node records version 2 events only, and only requests that name this node: an approval is for one node
     if e.event.version != 2 {
         return Err(WorkError::Refused("unsupported_version"));
     }
     let probe = load(dir).map_err(|e| WorkError::Io(e.to_string()))?;
-    if let Body::Request { node, .. } = &e.event.body {
-        if node.as_deref() != Some(entropa_approvals::node_id(&probe.pubkey_hex()).as_str()) {
-            return Err(WorkError::Refused("wrong_node"));
-        }
-    }
+    for_this_node(&e, &probe.pubkey_hex()).map_err(WorkError::Refused)?;
     let directory = load_directory(dir).map_err(|_| WorkError::Refused("not_configured"))?;
-    // no checkpoint is signed over a record that is no approval event: another ledger's files may have been put here
-    let (mut log, events) = approvals_log(dir).map_err(|e| WorkError::Io(e.to_string()))?;
+    // an event that would not be the first of a ledger starts none
+    if !FileStore::is_there(&dir.join(APPROVALS)).map_err(|_| approvals_malformed())? {
+        judged(&e, TransparencyLog::new(), &[], &directory, now)?;
+    }
+    let (mut store, log, events) = open_approvals(dir, &probe, now)?;
+    let record = judged(&e, log, &events, &directory, now)?;
+    let r = append_record_v2_to(&mut store, &probe, &record, now).map_err(approvals_unwritten)?;
+    Ok(r.index)
+}
+
+fn approvals_malformed() -> WorkError {
+    WorkError::Io(GateError::Verify(APPROVALS_MALFORMED.into()).to_string())
+}
+
+/// Approvals have no outbox: a store that cannot be written is a plain error and nothing is recorded (never `Queued`).
+fn approvals_unwritten(e: NodeError) -> WorkError {
+    match e {
+        NodeError::Store(StoreStage::Open | StoreStage::Append, _) => {
+            WorkError::Io("the approvals ledger could not be written; nothing was recorded".into())
+        }
+        other => WorkError::Io(other.to_string()),
+    }
+}
+
+/// Opens the approvals ledger for writing, with every event in it. A stop leaves at most one event without its checkpoint, or a last
+/// line cut short. All of the ledger is looked at first: a cut record line, and whatever does not check, ends it here with every file
+/// as it was, for a person to look at. Then a cut checkpoint line, which is this node's own, is moved aside; a waiting deny or consume
+/// gets the checkpoint it lacks, however long it waited; and a waiting request or approve is set aside (see [`Waiting`]). No checkpoint
+/// is signed over a record that is no approval event: another ledger's files may have been put here.
+fn open_approvals(
+    dir: &Path,
+    probe: &Probe,
+    now: u64,
+) -> Result<(FileStore, TransparencyLog, Vec<SignedEvent>), WorkError> {
+    use std::io::Write;
+    let mut found = None;
+    let opened =
+        FileStore::open_to_append_after(&dir.join(APPROVALS), &probe.pubkey_hex(), |there| {
+            let looked = approvals_found(dir, &there.ledger, &probe.pubkey_hex(), now);
+            let ok = looked.is_ok();
+            found = Some(looked);
+            ok.then_some(())
+                .ok_or_else(|| LedgerError::Verify(String::new()))
+        });
+    let found = found
+        .transpose()
+        .map_err(|e| WorkError::Io(e.to_string()))?;
+    let mut store = opened.map_err(|e| match e {
+        LedgerError::Io(m) => approvals_unwritten(NodeError::Store(StoreStage::Open, m)),
+        LedgerError::Verify(m) => WorkError::Io(NodeError::Verify(m).to_string()),
+        _ => WorkError::Io(
+            GateError::Verify(format!(
+                "{APPROVALS_MALFORMED}{}",
+                left_there(dir, Some(now))
+            ))
+            .to_string(),
+        ),
+    })?;
+    let found = found.ok_or_else(approvals_malformed)?;
+    let say = |line: &str| {
+        let _ = writeln!(std::io::stderr(), "ledger: {line}");
+    };
+    store.repairs().iter().for_each(|l| say(l));
+    let Some(w) = found.waiting else {
+        return Ok((store, found.log, found.events));
+    };
+    let a = if w.kind == "approve" { "an" } else { "a" };
+    let left = format!("{a} {} that a stop left without its checkpoint is", w.kind);
+    if w.finish {
+        finish_uncovered(&mut store, probe, now).map_err(approvals_unwritten)?;
+        say(&format!("{left} finished: it counts"));
+        return Ok((store, found.log, found.events));
+    }
+    let covered = approvals_covered(&store);
+    let aside = store
+        .set_aside_records_after(covered)
+        .map_err(|e| approvals_unwritten(NodeError::Store(StoreStage::Append, format!("{e:?}"))))?;
+    say(&format!(
+        "{left} set aside, so it must be sent again: {}",
+        aside.unwrap_or_default()
+    ));
+    let (log, events) =
+        approvals_in(&store, &probe.pubkey_hex()).map_err(|e| WorkError::Io(e.to_string()))?;
+    Ok((store, log, events))
+}
+
+/// A node records version 2 events only, and only requests that name this node: an approval is for one node.
+fn for_this_node(e: &SignedEvent, pubkey: &str) -> Result<(), &'static str> {
+    if e.event.version != 2 {
+        return Err("unsupported_version");
+    }
+    match &e.event.body {
+        Body::Request { node, .. }
+            if node.as_deref() != Some(entropa_approvals::node_id(pubkey).as_str()) =>
+        {
+            Err("wrong_node")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The record of `e` as the next one after `events`, which are those of `log`, when it is to be recorded at `now`.
+fn judged(
+    e: &SignedEvent,
+    mut log: TransparencyLog,
+    events: &[SignedEvent],
+    directory: &Directory,
+    now: u64,
+) -> Result<Vec<u8>, WorkError> {
     // a decision or consume is dated by its signer; it is recorded only when that time is not more than the clock skew
     // behind this node's clock, nor behind the newest event already recorded or this node's clock, whichever is earlier
     // (replay bounds the time only from above; an event dated up to the skew ahead must not lift the bar above the clock's)
@@ -2252,6 +2465,31 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
             return Err(WorkError::Refused("time_too_old"));
         }
     }
+    attested_class(e, events).map_err(WorkError::Refused)?;
+    let index = append_event(&mut log, e).map_err(|_| WorkError::Refused("bad_event"))?;
+    replayed(&log, index, directory, now).map_err(WorkError::Refused)?;
+    Ok(log
+        .record(index)
+        .ok_or_else(|| WorkError::Io("the record was not built".into()))?
+        .to_vec())
+}
+
+/// Whether the replay of `log` takes the event at `index`.
+fn replayed(
+    log: &TransparencyLog,
+    index: usize,
+    directory: &Directory,
+    now: u64,
+) -> Result<(), &'static str> {
+    let state = replay(log, directory, now);
+    match state.rejected.iter().find(|r| r.index == index) {
+        Some(r) => Err(reject_code(r.reason)),
+        None => Ok(()),
+    }
+}
+
+/// An approval or denial on a keyless human's word is for a request of `events` whose class is in [`ATTESTED_CLASSES`].
+fn attested_class(e: &SignedEvent, events: &[SignedEvent]) -> Result<(), &'static str> {
     let attested = matches!(
         &e.event.body,
         Body::Approve {
@@ -2270,26 +2508,10 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
             _ => None,
         });
         if !class.is_some_and(|c| ATTESTED_CLASSES.contains(&c)) {
-            return Err(WorkError::Refused("attestation_not_permitted"));
+            return Err("attestation_not_permitted");
         }
     }
-    let index = append_event(&mut log, &e).map_err(|_| BAD)?;
-    let state = replay(&log, &directory, now);
-    if let Some(r) = state.rejected.iter().find(|r| r.index == index) {
-        return Err(WorkError::Refused(reject_code(r.reason)));
-    }
-    let record = log
-        .record(index)
-        .ok_or_else(|| WorkError::Io("the record was not built".into()))?
-        .to_vec();
-    // approvals have no outbox: a store that cannot be written is a plain error and nothing is recorded (never `Queued`)
-    let r = append_record_v2(dir, APPROVALS, &probe, &record, now).map_err(|e| match e {
-        NodeError::Store(StoreStage::Open | StoreStage::Append, _) => {
-            WorkError::Io("the approvals ledger could not be written; nothing was recorded".into())
-        }
-        other => WorkError::Io(other.to_string()),
-    })?;
-    Ok(r.index)
+    Ok(())
 }
 
 /// The terms the ledger holds for the request that the recorded event at `index` names or answers. An approval signs the
@@ -2326,12 +2548,12 @@ pub fn approval_terms(dir: &Path, index: u64) -> Res<String> {
 pub fn approvals_state(dir: &Path, now: u64) -> Res<State> {
     let directory = load_directory(dir)
         .map_err(|e| GateError::Invalid(format!("no approvals directory: {e}")))?;
-    Ok(replay(&approvals_log(dir)?.0, &directory, now))
+    Ok(replay(&approvals_log(dir, Some(now))?.0, &directory, now))
 }
 
 /// The recorded approval events, in ledger order, after the approvals ledger's checkpoints are checked.
 pub fn read_approvals(dir: &Path) -> Res<Vec<SignedEvent>> {
-    Ok(approvals_log(dir)?.1)
+    Ok(approvals_log(dir, None)?.1)
 }
 
 // Unix only: owner and permission bits

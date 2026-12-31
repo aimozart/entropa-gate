@@ -732,6 +732,42 @@ impl MemoryStore {
     }
 }
 
+/// A ledger as a stop may have left it, read without changing it: a cut last checkpoint line is passed over.
+pub struct Found {
+    /// The whole lines, checked as an opening checks them.
+    pub ledger: MemoryStore,
+    /// Whether the last checkpoint line is cut.
+    pub cut_checkpoint: bool,
+}
+impl Found {
+    /// Reads the ledger at `dir`. An error for a cut last record line, and for whatever no opening takes.
+    pub fn at(dir: &Path) -> Result<Found, LedgerError> {
+        FileStore::is_there(dir)?;
+        let read = |f: &str| match fs::read(dir.join(f)) {
+            Ok(b) => Ok(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(io(e)),
+        };
+        let [records, mut checkpoints, witnesses] = [
+            read(LEDGER_FILES[0])?,
+            read(LEDGER_FILES[1])?,
+            read(LEDGER_FILES[2])?,
+        ];
+        let header = crate::header::read_text(dir)?;
+        let whole = cut_tail(&checkpoints).map(|(keep, _)| keep);
+        checkpoints.truncate(whole.unwrap_or(checkpoints.len()));
+        Ok(Found {
+            ledger: MemoryStore::from_ledger_bytes(
+                &records,
+                &checkpoints,
+                &witnesses,
+                header.as_deref().map(str::as_bytes),
+            )?,
+            cut_checkpoint: whole.is_some(),
+        })
+    }
+}
+
 /// Why a load failed: `Partial` (a cut last line) and `Ahead` (a checkpoint counting more records than were read) are what a reader
 /// sees when it reads while a writer appends; anything else (a bad line, a root or chain that does not match, an I/O error) is `Fixed`.
 enum LoadError {
@@ -791,6 +827,32 @@ impl FileStore {
     /// signed with it (see [`FileStore::last_checkpoint_is_of`]), before anything is moved.
     pub fn open_to_append_as(dir: &Path, pubkey_hex: &str) -> Result<FileStore, LedgerError> {
         FileStore::open_writer(dir, true, Some(pubkey_hex))
+    }
+
+    /// [`FileStore::open_to_append_as`] for a ledger in which a person looks at a cut record line, and at everything `look` does not
+    /// take. `look` sees the ledger under the writer lock before a byte of it is changed, as it will be when a cut last checkpoint line
+    /// is moved aside; its error ends the opening, and every file stays as it is.
+    pub fn open_to_append_after(
+        dir: &Path,
+        pubkey_hex: &str,
+        look: impl FnOnce(&Found) -> Result<(), LedgerError>,
+    ) -> Result<FileStore, LedgerError> {
+        crate::durable::create_dir_durably(dir).map_err(io)?;
+        let lock = take_writer_lock(dir)?;
+        look(&Found::at(dir)?)?;
+        FileStore::open_locked(dir, lock, true, Some(pubkey_hex))
+    }
+
+    /// Makes the records that are there durable, and the name of their file. A writer that signs a checkpoint over a record another
+    /// one wrote asks for this first: that one may have stopped before it did, and a checkpoint must never outlive its record.
+    pub fn sync_records(&self) -> Result<(), LedgerError> {
+        let f = OpenOptions::new()
+            .append(true)
+            .open(self.dir.join(LEDGER_FILES[0]))
+            .map_err(io)?;
+        crate::durable::sync_data(&f).map_err(io)?;
+        crate::durable::sync_dir(&self.dir)
+            .map_err(|_| LedgerError::Io(crate::durable::DIR_SYNC_FAILED.into()))
     }
 
     /// Whether the ledger holds version 2 records, or its header says that it is about to. Only the last record under a checkpoint is

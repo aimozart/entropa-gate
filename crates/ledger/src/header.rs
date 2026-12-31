@@ -63,7 +63,7 @@ pub(crate) fn parse_any_header(text: &str) -> Result<Option<LedgerId>, LedgerErr
     parse_header(text).map(Some)
 }
 
-fn read_text(dir: &Path) -> Result<Option<String>, LedgerError> {
+pub(crate) fn read_text(dir: &Path) -> Result<Option<String>, LedgerError> {
     let f = match entropa_core::key_read::open_regular(&dir.join(HEADER_FILE)) {
         Ok(f) => f,
         // nothing at all has that name: a link that leads nowhere is a header that cannot be read

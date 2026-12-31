@@ -109,6 +109,7 @@ fn ol4_a_work_export_refuses_a_linked_subdirectory_and_writes_nothing() {
     for sub in ["work", "approvals"] {
         std::fs::create_dir_all(d.join(sub)).unwrap();
         std::fs::write(d.join(sub).join("records.log"), "a record\n").unwrap();
+        std::fs::write(d.join(sub).join("checkpoints.log"), "a checkpoint\n").unwrap();
     }
     for sub in ["work", "approvals"] {
         let (out, victim) = (
@@ -126,6 +127,11 @@ fn ol4_a_work_export_refuses_a_linked_subdirectory_and_writes_nothing() {
             "{sub}: written through the linked directory"
         );
         assert!(answer.is_err(), "{sub}: a linked directory was accepted");
+        let why = answer.unwrap_err().to_string();
+        assert!(
+            why.contains(&format!("{sub} in the output directory is a link")),
+            "{sub}: refused for another reason: {why}"
+        );
         assert_eq!(
             std::fs::read_dir(&out).unwrap().count(),
             1,

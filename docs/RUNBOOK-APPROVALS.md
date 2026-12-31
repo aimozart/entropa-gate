@@ -1,16 +1,40 @@
 # Runbook: an approvals ledger that takes no more approvals
 
 A node that stopped, or ran out of disk space, while it wrote an approval event can leave the event without its checkpoint, or a line cut
-in the middle. The approvals ledger then refuses to be read, and `entropa-gate work approve` answers one of these for every new event:
+in the middle. Nothing is allowed by such a ledger, and nothing that was acknowledged is lost.
 
-- `verify failed: the last approvals checkpoint does not cover every record`
-- `verify failed: the approvals ledger does not match its checkpoints or is malformed`
+## What the node puts right itself
 
-Nothing is allowed by such a ledger, and nothing that was acknowledged is lost. The work ledger and the decision ledger repair this
-themselves; the approvals ledger does not, so a person has to. The second message can also mean that somebody changed the files: the
-steps below then end at step 3 or 6, and the ledger is not to be repaired but investigated.
+Send the next valid event of this node with `entropa-gate work approve`, of whatever kind (one that is no approval event, or one for another
+node, is refused before anything is put right). Before it judges that event against the ledger it puts these right, and says on standard error
+what it did. When nobody reads that, the trace of what was set aside is the file named below, which stays and
+which `scripts/node-monitor.sh` warns of. `entropa-gate work status` and `work verify` speak of the work ledger only: they say OK also while the
+approvals ledger waits for its repair.
 
-## Get it going again
+- A `deny` or a `consume` without its checkpoint gets the checkpoint: the request is refused, or its approval is used up, from then on.
+- A `request` or an `approve` without its checkpoint is set aside in `records.log.uncovered-1` (or the next free number). Its sender was
+  not told that it was recorded, and sends it again.
+- A checkpoint line that was cut is moved to `checkpoints.log.partial-1` (or the next free number).
+
+Until then every decision that asks the ledger is refused: reading it changes nothing. `work export` copies the files as they are. If the
+event was itself refused (an old date, an unknown request), the repair was still done: the answer is about the event, not the ledger.
+
+An event that is dated too far behind the node's clock is refused, so for one that must be sent again after a long stop its signer makes
+a new one. A `deny` or a `consume` that waited is finished however old it is.
+
+## What a person has to look at
+
+The rest is left exactly as it is, and `entropa-gate work approve` answers one of these for every new event:
+
+- `verify failed: the last approvals checkpoint does not cover every record`: more than one record without a checkpoint, or one that would
+  not be recorded today. The reason stands in the message. `revoked` there means that the signer's key was revoked meanwhile, from that event on or
+  earlier: if the event is a `deny`, let another approver deny the request in step 6 below.
+- `verify failed: the approvals ledger does not match its checkpoints or is malformed`: usually a record line that was cut.
+
+Either can also mean that somebody changed the files: the steps below then end at step 3 or 6, and the ledger is not to be repaired but
+investigated.
+
+### Get it going again
 
 1. Stop everything that uses the node directory. Keep a copy: `cp -a NODE/approvals approvals-before`.
 2. In `NODE/approvals`, take the number of events that the last whole checkpoint covers:
