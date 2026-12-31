@@ -43,7 +43,7 @@ Validity rules (the replay applies them in log order; an event that breaks one i
 2. A **request** may be made by any active actor.
 3. A **decision** must come from an actor whose `may_approve` includes the request's action class, and the approver must differ from the requester (**no self-approval**).
 4. A decision must come **after** its request in log order, and before the request's expiry (`request.ts + valid_for_secs`, measured on the gate's own clock at check time and on `ts` at replay time).
-5. **First valid decision wins** (D4): later decisions for the same request are recorded as `superseded` and never change the outcome.
+5. **First valid decision wins** (D4): later decisions for the same request are recorded as `superseded` and never change the outcome, except that a request with such an event beside it is never open (`unsettled`, section 7). A node records none.
 6. Timestamps more than 5 minutes ahead of the replay clock are rejected (clock skew).
 7. A key revoked at log index N cannot sign events recorded after N.
 
@@ -51,7 +51,11 @@ Validity rules (the replay applies them in log order; an event that breaks one i
 Approvals are signed by the approver's own key. An approver without a key of their own may have a decision recorded by an attester named in the directory: `on_behalf_of` = the approver's key id, signed by the attester; the directory entry has `signing_key: none` and `attestable_by: [the attester]`. The gate reports such an approval as `attested: true`, with both key ids, so nothing can mistake it for the approver's own signature. **Hard rule:** an attestation can never make the gate return `Allowed` for a hard-rule class: `delete`, `spend`, `publish` and `credentials_change` (and any billing action, which is `spend`). Hard-rule actions require the owner's own explicit approval, and a `basis_hash` is only a hash the gate cannot check, so an attester alone could otherwise authorise a delete. For those classes the gate answers `Blocked(attestation_not_accepted)` until the approver holds a signing key of their own; the attested event is still **recorded** for the audit trail. An attestation yields `Allowed` only for `direction` (a recorded decision, not an authority to act); for every other class, hard-rule or not (merge, deploy, policy_change included), the gate answers `Blocked(attestation_not_accepted)`. The policy argument of the gate can only narrow this, never widen it (found by the property test P1 on a later random seed, fixed in S3c). The ledger records approvals; it is never the authority for hard-rule actions until the approver holds a key. The target state is the approver's own key and a one-tap approval.
 
 ## 7. The gate
-`Gate::check(state, action_class, subject_hash, now)` answers `Allowed { request_id, approver, attested }` or `Blocked { reason }` with reason one of `no_request`, `pending`, `denied`, `expired`, `already_used`, `subject_mismatch` (a request exists for the class but for a different subject), `attestation_not_accepted`. An approval is **single use**: the executor records `approval.consume` (actor, request id) after acting, and the gate then answers `already_used`. The gate is a pure function of the replayed state, so it is testable without a network. It never creates or alters records.
+`Gate::check(state, action_class, subject_hash, now)` answers `Allowed { request_id, approver, attested }` or `Blocked { reason }` with reason one of `no_request`, `pending`, `denied`, `expired`, `already_used`, `subject_mismatch` (a request exists for the class but for a different subject), `attestation_not_accepted`, `unsettled` (it would be allowed, but the replay rejects an event that names this request, most often because the directory was changed after the event was recorded). An approval is **single use**: the requester records `approval.consume` (actor, request id) first and acts only when it is recorded, and the gate then answers `already_used`. A use that is refused means no action: between the gate's answer and the use the directory or the log can change.
+
+**Unsettled.** The replay judges every event by the directory held today. A change that only takes something away (an entry taken out, a key revoked from a lower record number, a class dropped) can make a use or a denial stop counting, and nobody can say from the log that it was wrong. So the gate opens no request that a rejected event names, and a node records neither an approval nor a use of it (`unsettled`); a denial it takes. The way on is to undo the change of the directory, after which everything is as before, or to ask again: a new request has a new id. A program that appends events to a log of its own without asking the replay first lets anybody shut a request in this way.
+
+ The gate is a pure function of the replayed state, so it is testable without a network. It never creates or alters records.
 
 ## 8. Writing and reading
 `append_event(&mut TransparencyLog, &Event)` encodes and appends (returns the log index). `replay(&TransparencyLog, &Directory, now) -> State` decodes every record in order, verifies, applies the rules, and returns the state plus the list of rejected events with reasons. Receipts for the events come from the log as usual, so a third party can verify that an approval is in the log with `verify_receipt` and read the event.
@@ -62,7 +66,7 @@ Approvals are signed by the approver's own key. An approver without a key of the
 | A1 | Forged approval | signature verification against the directory; unknown key rejected |
 | A2 | AI approves its own request | rule 3 (requester differs; approvers are listed per class, AI roles are not) |
 | A3 | Approve X, do Y | the approval is bound to `subject_hash`; the gate compares the action's own hash |
-| A4 | Replay of an old approval | expiry, single use via `approval.consume` |
+| A4 | Replay of an old approval | expiry, single use via `approval.consume`; a use that stops counting because the directory was changed opens nothing (`unsettled`) |
 | A5 | Approval for one class reused for another | binding to `action_class` |
 | A6 | Tampered stored event | signature breaks; log inclusion proof and checkpoint signature |
 | A7 | Backdated or future events | skew rule; ordering by log index, not `ts` |
@@ -88,7 +92,7 @@ Fixtures: throwaway `Probe` keys for the owner-stand-in human, the reviewer (ai,
 | R5 | self-approval; approver without `may_approve` for the class; AI approver | event rejected, gate stays `pending` |
 | R6 | wrong signature; unknown key; revoked key (before and after the revocation index) | rejected / accepted as specified |
 | R7 | decision before its request in log order | rejected |
-| R8 | approve then deny (and deny then approve) | the first wins, the second is `superseded` |
+| R8 | approve then deny (and deny then approve) | the first wins, the second is `superseded`; after an approve the gate then answers `Blocked(unsettled)` |
 | R9 | subject hash differs from the action's | `Blocked(subject_mismatch)` |
 | R10 | consume, then check again | `Blocked(already_used)` |
 | R11 | attestation by the reviewer for the owner: for `direction` the gate answers `Allowed{attested:true}`; for `delete`, `spend`, `publish` and `credentials_change` it answers `Blocked(attestation_not_accepted)` even with a `basis_hash` and even if the policy argument lists the class; the attested events are still recorded (no rejection) | as stated |
@@ -111,5 +115,5 @@ Read for this design:  docs/ARCHITECTURE-MCP.md, the design of the agent guard (
 - **D5** events as JSON inside record format v2 (proposal) versus a binary encoding.
 - **D6** directory as a configuration file now and ledger records in S9 (proposal).
 - **D7** where the gate is called: the hook for `delete`/`spend`/`publish` classes (next stage), a CLI, the MCP server stays read-only.
-- **D8** `approval.consume` written by the executor itself (proposal) or by the gate on a successful check.
+- **D8** `approval.consume` is written by the requester, before it acts.
 - **D9** keys: development uses local `Probe` keys; production approvers use KMS ML-DSA-65 keys (about $1 per key per month, priced and approved by the owner before creation).

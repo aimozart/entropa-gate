@@ -69,6 +69,8 @@ fuzz_target!(|data: &[u8]| {
     // (request id, signer index, claimed actor id, log index, ts) of every appended approve and consume
     let mut approves: Vec<(String, usize, String, usize)> = Vec::new();
     let mut consumes: Vec<(String, usize, String, u64)> = Vec::new();
+    // the request each appended event names, by log index
+    let mut names: Vec<(usize, String)> = Vec::new();
     for op in data.chunks_exact(6).take(12) {
         let signer = op[1] as usize % 5;
         // usually the signer's own id; sometimes another actor's id (a forged claim)
@@ -90,6 +92,7 @@ fuzz_target!(|data: &[u8]| {
         };
         let Ok(signed) = sign(&k.probes[signer], &event) else { continue };
         let Ok(index) = append_event(&mut log, &signed) else { continue };
+        names.push((index, event.request_id.clone()));
         match &event.body {
             Body::Request { action_class, subject_hash, valid_for_secs, .. } => reqs.push(Req {
                 genuine: signer < 4 && actor == k.ids[signer],
@@ -118,6 +121,10 @@ fuzz_target!(|data: &[u8]| {
                     assert!(approver == k.ids[0] || approver == k.ids[1], "approver {approver} may not approve");
                     assert_ne!(approver, req.actor, "self-approval allowed");
                     assert!(NOW <= req.ts + req.valid, "allowed after expiry");
+                    assert!(
+                        !names.iter().any(|(i, id)| *id == request_id && state.rejected.iter().any(|r| r.index == *i)),
+                        "allowed although an event that names it was rejected"
+                    );
                     assert!(
                         approves.iter().any(|(rid, s, a, idx)| *rid == request_id
                             && k.ids[*s] == approver

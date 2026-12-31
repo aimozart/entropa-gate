@@ -59,6 +59,16 @@ lower one if the key may have been misused before. If a stop left the last event
 the higher number the revoked key could still record one event in its place. It answers `stored`; a line `warning: ... STILL ACTIVE` or `ACTIVE AGAIN`
 means that the key is not revoked. An event signed with a revoked key is then answered `refused: revoked`.
 
+A number lower than the events the key has signed makes those events stop counting. Per request that such an event belongs to:
+- approved and not used yet: it is shut;
+- used: it stays shut, also when another approver approves it. The record of the use stays in the ledger;
+- denied: it stays shut.
+
+An approval or a use of such a request is refused with `unsettled`; a denial is taken. Whoever still needs the action asks again (a new
+request). A number above all of them leaves every answer as it was, and so does the old directory put back, unless a denial was recorded in
+between: an approval that was not used yet then stays shut. Taking a key out of the directory does the
+same to everything it ever signed, so revoke a key and never take it out.
+
 ## Tokens of the work ledger
 `entropa-gate work revocations --dir DIR --file LIST` puts a signed list of revoked tokens in force. No program here issues tokens or
 signs such a list: whoever runs the issuer does that with the `entropa-tokens` library (`issue_a`, `issue_revocations`).

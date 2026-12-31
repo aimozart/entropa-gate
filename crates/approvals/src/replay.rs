@@ -36,6 +36,13 @@ fn reject(state: &mut State, index: usize, reason: RejectReason) {
     state.rejected.push(Rejected { index, reason });
 }
 
+/// An event that can be read is rejected: the request it names is unsettled from there on, whatever the reason.
+fn reject_event(state: &mut State, index: usize, reason: RejectReason, e: &Event) {
+    reject(state, index, reason);
+    let of = state.unsettled.entry(e.request_id.clone());
+    of.or_insert(Rejected { index, reason });
+}
+
 /// Replay every record of the log in order. Records that are not approval events are ignored;
 /// approval records that break a rule are listed in `rejected` with the reason.
 pub fn replay(log: &TransparencyLog, directory: &Directory, now: u64) -> State {
@@ -55,7 +62,7 @@ pub fn replay(log: &TransparencyLog, directory: &Directory, now: u64) -> State {
             continue;
         };
         if label != format!("approval.{}", type_of(&signed.event)) {
-            reject(&mut state, index, RejectReason::Malformed);
+            reject_event(&mut state, index, RejectReason::Malformed, &signed.event);
             continue;
         }
         if let Err(reason) = apply(
@@ -66,7 +73,7 @@ pub fn replay(log: &TransparencyLog, directory: &Directory, now: u64) -> State {
             &signed.sig,
             now,
         ) {
-            reject(&mut state, index, reason);
+            reject_event(&mut state, index, reason, &signed.event);
         }
     }
     state
@@ -210,7 +217,7 @@ fn apply(
     }
 }
 
-fn evaluate(req: &ReqState, now: u64, policy: &AttestationPolicy) -> GateDecision {
+fn evaluate(state: &State, req: &ReqState, now: u64, policy: &AttestationPolicy) -> GateDecision {
     let Some(d) = &req.decision else {
         return GateDecision::Blocked(BlockReason::Pending);
     };
@@ -233,6 +240,10 @@ fn evaluate(req: &ReqState, now: u64, policy: &AttestationPolicy) -> GateDecisio
     {
         return GateDecision::Blocked(BlockReason::AttestationNotAccepted);
     }
+    // an event that stopped counting may have been the use, or the denial: not known to be wrong, so nothing is opened over it
+    if state.unsettled.contains_key(&req.request_id) {
+        return GateDecision::Blocked(BlockReason::Unsettled);
+    }
     GateDecision::Allowed {
         request_id: req.request_id.clone(),
         approver: d.signer.clone(),
@@ -241,6 +252,12 @@ fn evaluate(req: &ReqState, now: u64, policy: &AttestationPolicy) -> GateDecisio
 }
 
 /// Ask the gate whether an action of `class` on exactly `subject_hash` is approved at `now`.
+///
+/// `Allowed` is not yet leave to act: record the use first ([`Event::consume`]), and act only when it is recorded. Between this answer and
+/// the use the directory or the log can change; a refused use means no action.
+///
+/// A request that an event names which does not count is never `Allowed` ([`State::unsettled_by`]). So a program that puts events into its log
+/// without asking [`replay`] first whether they count lets anybody shut a request.
 pub fn check(
     state: &State,
     class: ActionClass,
@@ -259,7 +276,10 @@ pub fn check(
     if matching.is_empty() {
         return GateDecision::Blocked(BlockReason::SubjectMismatch);
     }
-    let results: Vec<GateDecision> = matching.iter().map(|r| evaluate(r, now, policy)).collect();
+    let results: Vec<GateDecision> = matching
+        .iter()
+        .map(|r| evaluate(state, r, now, policy))
+        .collect();
     results
         .iter()
         .find(|d| matches!(d, GateDecision::Allowed { .. }))

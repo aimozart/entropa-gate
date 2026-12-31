@@ -2323,11 +2323,14 @@ pub fn node_id(dir: &Path) -> Res<String> {
 /// Record one signed approval event (request, approve, deny, consume), checked first: the event is version 2 and a request
 /// names this node ([`node_id`]), otherwise `unsupported_version` or `wrong_node`; it replays without rejection after the
 /// events already recorded, under the current directory; and an approval or denial on a keyless human's word is for a
-/// class in [`ATTESTED_CLASSES`]; a decision or consume dated more than [`entropa_approvals::MAX_SKEW_SECS`] before `now`
+/// class in [`ATTESTED_CLASSES`]; an approval or a use is not for a request that is `unsettled` ([`State::unsettled_by`]): undo the change of
+/// the directory, or ask again; a decision or consume dated more than [`entropa_approvals::MAX_SKEW_SECS`] before `now`
 /// is `time_too_old`, and one dated more than that before the newest recorded event or `now`, whichever is earlier, is
 /// `time_before_log` (an event dated ahead of the clock by one signer never raises the bar for the others). A ledger that
 /// cannot be written gives `Io`: approvals are not queued. The event is judged under the hold of the writer lock it is written under.
 /// What a stop left is put right before that, and said on standard error.
+///
+/// Whoever acts on an approval records its use first and acts only when it is recorded: a refused use means no action.
 pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, WorkError> {
     node_dir_private(dir)?;
     const BAD: WorkError = WorkError::Refused("bad_event");
@@ -2346,6 +2349,8 @@ pub fn record_approval(dir: &Path, signed_event: &str, now: u64) -> Result<u64, 
         judged(&e, TransparencyLog::new(), &[], &directory, now)?;
     }
     let (mut store, log, events) = open_approvals(dir, &probe, now)?;
+    // read again under the hold of the lock: a change made since is in force
+    let directory = load_directory(dir).map_err(|_| WorkError::Refused("not_configured"))?;
     let record = judged(&e, log, &events, &directory, now)?;
     let r = append_record_v2_to(&mut store, &probe, &record, now).map_err(approvals_unwritten)?;
     Ok(r.index)
@@ -2466,7 +2471,16 @@ fn judged(
     }
     attested_class(e, events).map_err(WorkError::Refused)?;
     let index = append_event(&mut log, e).map_err(|_| WorkError::Refused("bad_event"))?;
-    replayed(&log, index, directory, now).map_err(WorkError::Refused)?;
+    let state = replay(&log, directory, now);
+    // unsettled before this event; a denial only takes away, so it is taken there too
+    if matches!(e.event.body, Body::Approve { .. } | Body::Consume)
+        && state
+            .unsettled_by(&e.event.request_id)
+            .is_some_and(|r| r.index != index)
+    {
+        return Err(WorkError::Refused("unsettled"));
+    }
+    taken(&state, index).map_err(WorkError::Refused)?;
     Ok(log
         .record(index)
         .ok_or_else(|| WorkError::Io("the record was not built".into()))?
@@ -2480,7 +2494,9 @@ fn replayed(
     directory: &Directory,
     now: u64,
 ) -> Result<(), &'static str> {
-    let state = replay(log, directory, now);
+    taken(&replay(log, directory, now), index)
+}
+fn taken(state: &State, index: usize) -> Result<(), &'static str> {
     match state.rejected.iter().find(|r| r.index == index) {
         Some(r) => Err(reject_code(r.reason)),
         None => Ok(()),

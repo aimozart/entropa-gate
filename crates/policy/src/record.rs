@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 
 const MAX_LIST: usize = 64;
 const MAX_SAFE_INT: u64 = (1 << 53) - 1;
-const STATES: [&str; 7] = [
+const STATES: [&str; 8] = [
     "none",
     "pending",
     "denied",
@@ -16,8 +16,9 @@ const STATES: [&str; 7] = [
     "used",
     "approved",
     "attestation_only",
+    "unsettled",
 ];
-const REASONS: [&str; 12] = [
+const REASONS: [&str; 13] = [
     "allowed",
     "cedar_deny",
     "policy_error",
@@ -30,6 +31,7 @@ const REASONS: [&str; 12] = [
     "gate_already_used",
     "gate_subject_mismatch",
     "gate_attestation_not_accepted",
+    "gate_unsettled",
 ];
 
 fn reason_name(r: Reason) -> &'static str {
@@ -48,6 +50,7 @@ fn reason_name(r: Reason) -> &'static str {
             BlockReason::AlreadyUsed => "gate_already_used",
             BlockReason::SubjectMismatch => "gate_subject_mismatch",
             BlockReason::AttestationNotAccepted => "gate_attestation_not_accepted",
+            BlockReason::Unsettled => "gate_unsettled",
         },
     }
 }

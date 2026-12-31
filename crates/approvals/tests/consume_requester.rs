@@ -1,5 +1,5 @@
 //! Only the requester may consume its approved request: a consume signed by another actor of the directory (an approver,
-//! a service) is rejected and the approval stays usable; a consume after the request's expiry is rejected. All data synthetic.
+//! a service) is rejected, and as it stands in the log beside the request, the request is unsettled and shut; a consume after the request's expiry is rejected. All data synthetic.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod common;
 use common::*;
@@ -35,10 +35,7 @@ fn cr1_another_actor_cannot_consume_someone_elses_approval() {
     let other = consume_by(&f.svc, &f.svc_id, &rid, DEC_TS + 10);
     let state = replay(&log_with(&[req, a, other]), &f.dir, NOW);
     assert_eq!(reasons(&state), vec![(2, RejectReason::BadConsume)]);
-    assert!(
-        matches!(gate(&state), GateDecision::Allowed { .. }),
-        "the approval must stay usable"
-    );
+    assert_eq!(gate(&state), GateDecision::Blocked(Unsettled));
 }
 
 #[test]
@@ -50,7 +47,7 @@ fn cr2_the_approver_cannot_consume_the_approval_it_gave() {
     let by_approver = consume_by(&f.owner, &f.owner_id, &rid, DEC_TS + 10);
     let state = replay(&log_with(&[req, a, by_approver]), &f.dir, NOW);
     assert_eq!(reasons(&state), vec![(2, RejectReason::BadConsume)]);
-    assert!(matches!(gate(&state), GateDecision::Allowed { .. }));
+    assert_eq!(gate(&state), GateDecision::Blocked(Unsettled));
 }
 
 #[test]
@@ -98,5 +95,5 @@ fn cr5_a_revoked_requester_key_or_a_key_outside_the_directory_cannot_consume() {
     let outside = consume_by(&stranger, "ffffffffffffffff", &rid, DEC_TS + 10);
     let state = replay(&log_with(&[req, a, outside]), &f.dir, NOW);
     assert_eq!(reasons(&state), vec![(2, RejectReason::UnknownActor)]);
-    assert!(matches!(gate(&state), GateDecision::Allowed { .. }));
+    assert_eq!(gate(&state), GateDecision::Blocked(Unsettled));
 }
