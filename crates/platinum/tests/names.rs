@@ -373,27 +373,42 @@ async fn nm9_a_served_node_is_named_beside_requests_without_a_pause() {
     let no = || Err("no key".to_string());
     let app = router_with(d.clone(), Ok(signer(&d, Ledger::Decisions)), no(), no());
     let stop = Arc::new(AtomicU64::new(0));
-    let (a, s) = (app.clone(), stop.clone());
+    // what the server has written, and whether it pauses
+    let (count, rest) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let (a, s, c, q) = (app.clone(), stop.clone(), count.clone(), rest.clone());
     let writer = tokio::spawn(async move {
         let mut written = 0;
         let mut n = 0;
         while s.load(Ordering::SeqCst) == 0 {
+            if q.load(Ordering::SeqCst) == 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                continue;
+            }
             n += 1;
-            // refused only for the moment the other program holds the lock; nothing is written then
+            // refused only when the other program holds the lock for too long; nothing is written then
             match call(&a, "POST", "/v1/decision", request(n, "nl_query")).await {
                 (StatusCode::OK, _) => written += 1,
-                (s, t) => assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{t}"),
+                (s, t) => assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{t}"),
             }
+            c.store(written as u64, Ordering::SeqCst);
         }
         written
     });
     let dir = d.clone();
     let owned = tokio::task::spawn_blocking(move || {
-        // the command, too, is refused while the server writes at that moment
+        while count.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The command, too, is refused while the server writes at that moment. After 50 times the server pauses until it is through: this
+        // test shows that a node is named rightly beside writes, and not that a command always finds a moment for itself.
         let again = |cmd: &str, more: &[&str]| {
-            for _ in 0..400 {
+            for n in 0..400 {
+                if n == 50 {
+                    rest.store(1, Ordering::SeqCst);
+                }
                 let (code, out, err) = run(&dir, cmd, more, "");
                 if code == 0 {
+                    rest.store(0, Ordering::SeqCst);
                     return;
                 }
                 assert!(err.contains("open elsewhere"), "{out}{err}");

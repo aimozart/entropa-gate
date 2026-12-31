@@ -4,7 +4,7 @@
 use crate::owner::is_switched;
 use crate::{
     closed, may_set_aside, next_v2, not_opened, num, parse, set_aside_uncovered, short_token,
-    sign_next, text, ts, warm_map, write_signed, Dyn, NodeError, Receipt, StoreStage, Warm,
+    sign_next, text, ts, warm_map, write_signed, Dyn, NodeError, Receipt, StoreStage, Waits, Warm,
     DECISION_FIELDS, FULL_CHECK_EVERY,
 };
 use entropa_core::transparency_log::encode_record;
@@ -166,14 +166,27 @@ pub fn append_decision(
     request: &str,
     accept: fn(Kind) -> bool,
 ) -> Result<Receipt, NodeError> {
+    append_decision_waiting(dir, sub, signer, request, accept, &mut Waits::never())
+}
+
+/// [`append_decision`] for a caller that waits for the ledger's lock (see [`crate::append_of_waiting`]).
+pub fn append_decision_waiting(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    request: &str,
+    accept: fn(Kind) -> bool,
+    waits: &mut Waits<'_>,
+) -> Result<Receipt, NodeError> {
     #[cfg(feature = "faults")]
     crate::arm_faults();
     // the form of a request is the same for both; everything else depends on the ledger
     parse(request, &DECISION_FIELDS)?;
     let at = dir.join(sub);
     if !is_switched(&at) {
-        let r = crate::decision_fields(request, &signer.pubkey_hex())
-            .and_then(|f| crate::append_of(dir, sub, signer, &f, accept));
+        let pubkey = signer.pubkey_hex();
+        let make = || crate::decision_fields(request, &pubkey);
+        let r = crate::append_of_waiting(dir, sub, signer, &make, accept, waits);
         match r {
             // another program changed the ledger since the look; nothing is written yet where one of these is the answer
             Err(
@@ -188,7 +201,8 @@ pub fn append_decision(
             r => return r,
         }
     }
-    append_decision_2(&at, signer, request, accept)
+    // a version 2 record is signed only when the ledger is open, so under its names in force
+    waits.append(|| append_decision_2(&at, signer, request, accept))
 }
 
 fn append_decision_2(

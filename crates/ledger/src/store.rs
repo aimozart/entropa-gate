@@ -418,6 +418,9 @@ const NOT_SWITCHED: &str = "this ledger holds version 1 records only";
 const HAS_LOG_ID: &str = "this ledger has a header that names its log, as version 3 checkpoints need it, and the header of version 2 records names none; \
      such a ledger cannot be changed to version 2 records yet, and nothing was changed";
 
+/// What an opening for writing says when another program holds the ledger's lock. Nothing was read, repaired or written then.
+pub const HELD_ELSEWHERE: &str = "the store is open elsewhere (another writer holds its lock file)";
+
 /// The lock's name in the ledger folder.
 pub(crate) const LOCK: &str = ".lock";
 
@@ -460,6 +463,42 @@ fn take_lock_2(dir: &Path, just_taken: impl FnOnce()) -> Result<HeldLock, Ledger
     crate::switch::take_folder_lock(dir)
 }
 
+/// How often the lock in the new folder is asked for, and how long apart: 5 seconds in all.
+const NEW_LOCK_TRIES: u32 = 500;
+const NEW_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Puts the lock folder in the place of the lock file, whose lock the caller holds, and takes the lock in it. Another program can be
+/// quicker there. One that only looks (a server that finds the change not finished) gives the lock back, and is waited for. One that
+/// wrote ended what the caller has read of the ledger: refused.
+fn change_places(dir: &Path) -> Result<HeldLock, LedgerError> {
+    // the length and the last line of both files; until the folder is there the caller's lock keeps everybody out
+    let written = || -> Result<_, LedgerError> {
+        let of = |f: &str| Ok(fingerprint(&dir.join(f))?.map(|p| (p.len, p.last)));
+        Ok((of("records.log")?, of("checkpoints.log")?))
+    };
+    let before = written()?;
+    crate::switch::lock_becomes_folder(dir, true, || ())?;
+    #[cfg(all(test, unix))]
+    quicker_writer_tests::folder_is_there();
+    let mut tries = 1;
+    let lock = loop {
+        match crate::switch::take_folder_lock(dir) {
+            Err(LedgerError::Io(m)) if m == HELD_ELSEWHERE && tries < NEW_LOCK_TRIES => {
+                tries += 1;
+                std::thread::sleep(NEW_LOCK_WAIT);
+            }
+            r => break r?,
+        }
+    };
+    if written()? != before {
+        return Err(LedgerError::Io(
+            "another program wrote into this ledger while it was being changed; nothing was written, give the same command again"
+                .into(),
+        ));
+    }
+    Ok(lock)
+}
+
 /// Why the ledger in `dir` takes no record of either version: its last whole line is a version 2 record, and the header that says so is
 /// gone. `None` for every other ledger, and where that cannot be read. Only the end of the records file is read.
 pub fn header_is_lost(dir: &Path) -> Option<&'static str> {
@@ -498,9 +537,7 @@ pub(crate) fn locked(at: &Path) -> Result<HeldLock, LedgerError> {
     .map_err(io)?;
     match f.try_lock() {
         Ok(()) => Ok(HeldLock::of(f)),
-        Err(fs::TryLockError::WouldBlock) => Err(LedgerError::Io(
-            "the store is open elsewhere (another writer holds its lock file)".into(),
-        )),
+        Err(fs::TryLockError::WouldBlock) => Err(LedgerError::Io(HELD_ELSEWHERE.into())),
         Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
             Err(LedgerError::Io(
                 "this file system does not support file locks, so only one writer could not be made sure of; use a local disk".into(),
@@ -1003,10 +1040,8 @@ impl FileStore {
         #[cfg(feature = "faults")]
         crate::faults::abort_at("switch-header");
         if !crate::switch::lock_is_folder(&self.dir) {
-            crate::switch::lock_becomes_folder(&self.dir, true, || ())?;
-            self._before = self
-                ._lock
-                .replace(crate::switch::take_folder_lock(&self.dir)?);
+            let new = change_places(&self.dir)?;
+            self._before = self._lock.replace(new);
         }
         crate::switch::sweep(&self.dir)?;
         #[cfg(feature = "faults")]
@@ -1108,6 +1143,17 @@ impl FileStore {
             store.last_checkpoint_is_of(key)?;
         }
         Ok(store)
+    }
+
+    /// Whether another program holds the writer lock of the version 1 ledger in `dir` at this moment. The lock is taken and given back at
+    /// once; no file is made, read or changed. Everything that cannot be told so is `false`, for the opening to judge.
+    pub fn held_elsewhere(dir: &Path) -> bool {
+        let at = dir.join(LOCK);
+        if !fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        let lock = OpenOptions::new().read(true).write(true).open(at);
+        lock.is_ok_and(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)))
     }
 
     /// Whether there is a ledger at `dir` to open: `false` only when nothing at all has that name (a ledger not started yet). Anything
@@ -1818,10 +1864,8 @@ impl WarmWriter {
             return Ok(());
         }
         crate::switch::way_is_free(&self.dir)?;
-        crate::switch::lock_becomes_folder(&self.dir, true, || ())?;
-        self.before = self
-            .lock
-            .replace(crate::switch::take_folder_lock(&self.dir)?);
+        let new = change_places(&self.dir)?;
+        self.before = self.lock.replace(new);
         Ok(())
     }
 
@@ -2497,6 +2541,124 @@ mod quicker_writer_tests {
         fs::write(d.join(HEADER_FILE), RECORDS_2_HEADER).unwrap();
         fs::remove_file(d.join(LOCK)).unwrap();
         fs::create_dir(d.join(LOCK)).unwrap();
+    }
+
+    type Step = Box<dyn FnOnce()>;
+    thread_local! {
+        static STEP: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
+    }
+    /// What another program does when this thread has put the lock folder in its place and does not hold the lock in it yet.
+    pub(super) fn folder_is_there() {
+        let step = STEP.with(|s| s.borrow_mut().take());
+        if let Some(step) = step {
+            step();
+        }
+    }
+    fn then(step: impl FnOnce() + 'static) {
+        STEP.with(|s| *s.borrow_mut() = Some(Box::new(step)));
+    }
+    fn to_change(tag: &str) -> (Folder, FileStore) {
+        let d = Folder::new(tag);
+        let store = FileStore::open_to_switch(&d, "00").unwrap();
+        (d, store)
+    }
+
+    #[test]
+    fn a_change_waits_for_who_only_looked_at_the_new_lock() {
+        let (d, mut store) = to_change("change-waits");
+        let at = d.to_path_buf();
+        then(move || {
+            let held = take_lock_2(&at, || ()).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                drop(held);
+            });
+        });
+        store.switch_to_version_2().unwrap();
+        assert!(take_lock_2(&d, || ()).is_err(), "two writers at once");
+    }
+
+    /// It waits for more than 4.5 seconds and for less than 20: the holder lets go after the one or after the other.
+    #[test]
+    fn a_change_whose_new_lock_stays_held_gives_up_in_the_end() {
+        for (held_for, taken) in [(4_500, true), (20_000, false)] {
+            let (d, mut store) = to_change("change-held");
+            let at = d.to_path_buf();
+            let (done, wait) = std::sync::mpsc::channel::<()>();
+            let holder = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let keep = holder.clone();
+            then(move || {
+                let held = take_lock_2(&at, || ()).unwrap();
+                *keep.borrow_mut() = Some(std::thread::spawn(move || {
+                    let _ = wait.recv_timeout(std::time::Duration::from_millis(held_for));
+                    drop(held);
+                }));
+            });
+            let r = store.switch_to_version_2();
+            assert_eq!(r.is_ok(), taken, "{held_for}: {r:?}");
+            if let Err(e) = r {
+                assert!(format!("{e:?}").contains("open elsewhere"), "{e:?}");
+            }
+            // the next one finishes it
+            drop(store);
+            let _ = done.send(());
+            holder.borrow_mut().take().unwrap().join().unwrap();
+            let mut store = FileStore::open_to_switch(&d, "00").unwrap();
+            store.switch_to_version_2().unwrap();
+        }
+    }
+
+    /// Whoever got between wrote into the ledger: the change goes on with nothing it read before.
+    #[test]
+    fn a_change_that_was_overtaken_by_a_whole_write_writes_nothing() {
+        for file in ["records.log", "checkpoints.log"] {
+            let (d, mut store) = to_change("change-overtaken");
+            let at = d.join(file);
+            then(move || fs::write(at, "another program's line\n").unwrap());
+            let e = store.switch_to_version_2().unwrap_err();
+            assert!(
+                format!("{e:?}").contains("give the same command again"),
+                "{file}: {e:?}"
+            );
+        }
+    }
+
+    /// Also when what it wrote is as long as what was there: a last line is compared by its bytes.
+    #[test]
+    fn a_change_that_was_overtaken_by_a_line_of_the_same_length_writes_nothing() {
+        for file in ["records.log", "checkpoints.log"] {
+            let (d, mut store) = to_change("change-same-length");
+            let at = d.join(file);
+            fs::write(&at, "line 1\nline 2\n").unwrap();
+            then(move || fs::write(at, "line 1\nline 3\n").unwrap());
+            let e = store.switch_to_version_2().unwrap_err();
+            assert!(
+                format!("{e:?}").contains("give the same command again"),
+                "{file}: {e:?}"
+            );
+        }
+    }
+
+    /// The writer that is kept, when a copy of the ledger lost the folder: it puts one back, and can be overtaken there as well.
+    #[test]
+    fn a_kept_writer_that_was_overtaken_by_a_whole_write_writes_nothing() {
+        let (d, mut store) = to_change("kept-overtaken");
+        store.switch_to_version_2().unwrap();
+        store
+            .count_owner_rules(|k| k == crate::Kind::PlatinumDecision)
+            .unwrap();
+        let mut warm = store.into_warm_2().unwrap();
+        warm.release();
+        fs::remove_dir_all(d.join(LOCK)).unwrap();
+        fs::write(d.join(LOCK), "").unwrap();
+        assert!(warm.resume().unwrap());
+        let at = d.join("records.log");
+        then(move || fs::write(at, "another program's line\n").unwrap());
+        let e = warm.close_to_version_1().unwrap_err();
+        assert!(
+            format!("{e:?}").contains("give the same command again"),
+            "{e:?}"
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ use entropa_ledger::{
     decode_any, plain_english, plain_v2, AnyEvent, BodyV2, EventFields, EventV2, FileStore, Kind,
     LedgerKind, LedgerStore, OwnerRules,
 };
+use entropa_nodecore::Waits;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -405,26 +406,48 @@ pub fn write_checked(
     signer: &dyn CheckpointSigner,
     request: &str,
 ) -> Result<Value, WriteError> {
+    write_checked_waiting(dir, ledger, signer, request, &mut Waits::never())
+}
+
+/// [`write_checked`] for a caller that waits when another program holds the ledger's lock.
+pub fn write_checked_waiting(
+    dir: &Path,
+    ledger: Ledger,
+    signer: &dyn CheckpointSigner,
+    request: &str,
+    waits: &mut Waits<'_>,
+) -> Result<Value, WriteError> {
     let pk = signer.pubkey_hex();
-    let (fields, sub, holds): (_, _, fn(Kind) -> bool) = match ledger {
+    type Make = fn(&str, &str) -> Result<EventFields, entropa_nodecore::NodeError>;
+    let (event, sub, holds): (Make, _, fn(Kind) -> bool) = match ledger {
         // the ledger says at every request which version its records are
         Ledger::Decisions => {
-            let r = entropa_nodecore::append_decision(dir, "ledger", signer, request, is_decision);
+            let r = entropa_nodecore::append_decision_waiting(
+                dir,
+                "ledger",
+                signer,
+                request,
+                is_decision,
+                waits,
+            );
             return written("ledger", r);
         }
         Ledger::Evidence => (
-            entropa_nodecore::evidence_event(request, &pk),
+            entropa_nodecore::evidence_event,
             "evidence-ledger",
             Kind::is_evidence,
         ),
         Ledger::Council => (
-            entropa_nodecore::council_event(request, &pk),
+            entropa_nodecore::council_event,
             "council-ledger",
             is_council_step,
         ),
     };
-    let fields = fields.map_err(|e| WriteError::Request(e.to_string()))?;
-    append_fields(dir, sub, signer, &fields, holds)
+    // every refusal of the request itself is the request's, whatever its kind
+    event(request, &pk).map_err(|e| WriteError::Request(e.to_string()))?;
+    let make = || event(request, &pk);
+    let r = entropa_nodecore::append_of_waiting(dir, sub, signer, &make, holds, waits);
+    written(sub, r)
 }
 
 /// Validate one JSON request, append the signed event and a signed checkpoint; returns index, hash, size, root.
@@ -436,18 +459,6 @@ pub fn log_with(dir: &Path, signer: &dyn CheckpointSigner, request: &str) -> Res
 /// Validate one JSON request, append the signed event and a signed checkpoint; returns index, hash, size, root.
 pub fn log(dir: &Path, request: &str) -> Res<Value> {
     log_with(dir, &*node_signer_for(dir, Ledger::Decisions)?, request)
-}
-
-/// Sign `fields`, append the event to the ledger in `dir/sub` and add a signed checkpoint.
-fn append_fields(
-    dir: &Path,
-    sub: &str,
-    signer: &dyn CheckpointSigner,
-    fields: &EventFields,
-    holds: fn(Kind) -> bool,
-) -> Result<Value, WriteError> {
-    let r = entropa_nodecore::append_of(dir, sub, signer, fields, holds);
-    written(sub, r)
 }
 
 /// The answer to a request whose record went into the ledger `sub`, or whose side it was that it did not.
