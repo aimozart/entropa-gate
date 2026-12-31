@@ -568,7 +568,7 @@ fn forty_kills(x: &mut u64) -> usize {
 
 /// A disk that is full at each place: the file the write would pass the limit in is cut there, and with room again it goes on.
 #[test]
-fn ar11_a_full_disk_during_the_event_or_during_the_repair_is_put_right_when_there_is_room() {
+fn ar11_a_full_disk_during_the_event_is_put_right_when_there_is_room() {
     let t = clock();
     let mut stopped = 0;
     for kind in ["approve", "deny"] {
@@ -602,7 +602,15 @@ fn ar11_a_full_disk_during_the_event_or_during_the_repair_is_put_right_when_ther
         }
     }
     assert!(stopped > 20, "{stopped} stops");
-    // and full while the repair is under way: tried again with no more room, then with room
+}
+
+/// And full while the repair is under way: tried again with no more room, then with room.
+// Linux only: macOS holds the size limit of a process against the place of the open file, which is 0 for a file opened to append, and not
+// against its end, so a limit there does not stop an append where a full disk would
+#[cfg(target_os = "linux")]
+#[test]
+fn ar25_a_full_disk_during_the_repair_is_put_right_when_there_is_room() {
+    let t = clock();
     let mut hit = std::collections::BTreeSet::new();
     for kind in KINDS {
         // a request is stopped while its side file is written: with more room its repair is done (see ar16)
@@ -782,6 +790,8 @@ fn ar15_a_ledger_stopped_at_its_first_event_begins_again() {
 }
 
 /// Room for the repair and not for the new event: the repair is done and stays done, and the new event's cut record is a person's.
+// Linux only: see ar25
+#[cfg(target_os = "linux")]
 #[test]
 fn ar16_a_disk_that_is_full_after_the_repair_leaves_a_cut_new_record_and_loses_nothing() {
     let t = clock();
