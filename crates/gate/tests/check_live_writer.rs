@@ -505,3 +505,153 @@ fn cl11_a_ledger_cut_back_behind_an_anchor_is_not_called_sound_before_its_last_r
     assert!(out.starts_with(b"verdict: checkpoint_mismatch\n"));
     assert!(!err.contains(NO_CHECKPOINT_YET), "{err}");
 }
+
+/// `check` while `parts` are appended one after the other, each after its pause in milliseconds.
+#[cfg(unix)]
+fn check_while_parts_arrive(d: &Path, parts: &[(u64, &str, &str)]) -> (i32, String) {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for (pause, name, text) in parts {
+                std::thread::sleep(Duration::from_millis(*pause));
+                append(d, name, text);
+            }
+        });
+        check(d)
+    })
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl12_a_checkpoint_line_seen_half_written_after_a_long_wait_is_waited_for() {
+    // 300 ms: more looks with nothing added than a missing line gets; 3,000 ms: more looks than a changing file gets
+    for pause in [300, 3_000] {
+        let t = tempfile::tempdir().unwrap();
+        let d = ledger(t.path(), 3);
+        let line = take_last_line(&d, "checkpoints.log");
+        for (text, want) in [
+            (forged(&line), (1, "verdict: signature_invalid".to_string())),
+            (line.clone(), (0, "verdict: ok_unanchored".to_string())),
+        ] {
+            let (a, b) = text.split_at(text.len() / 2);
+            let parts = [(pause, "checkpoints.log", a), (50, "checkpoints.log", b)];
+            assert_eq!(check_while_parts_arrive(&d, &parts), want, "{pause} ms");
+            take_last_line(&d, "checkpoints.log");
+        }
+    }
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl13_half_a_line_that_comes_last_of_several_after_a_long_wait_is_waited_for() {
+    for pause in [300, 3_000] {
+        let t = tempfile::tempdir().unwrap();
+        let d = ledger(t.path(), 4);
+        let (cp4, cp3) = (
+            take_last_line(&d, "checkpoints.log"),
+            take_last_line(&d, "checkpoints.log"),
+        );
+        let r4 = take_last_line(&d, "records.log");
+        // the checkpoint that was missing comes together with the next record, and one of the two next lines comes in halves
+        let (a, b) = r4.split_at(r4.len() / 2);
+        let record_cut = [
+            (pause, "records.log", a),
+            (0, "checkpoints.log", cp3.as_str()),
+            (50, "records.log", b),
+            (50, "checkpoints.log", cp4.as_str()),
+        ];
+        let got = check_while_parts_arrive(&d, &record_cut);
+        assert_eq!(got, (0, "verdict: ok_unanchored".into()), "record, {pause}");
+        for name in ["checkpoints.log", "checkpoints.log", "records.log"] {
+            take_last_line(&d, name);
+        }
+        let two = format!("{cp3}{cp4}");
+        let (a, b) = two.split_at(cp3.len() + cp4.len() / 2);
+        let checkpoint_cut = [
+            (pause, "records.log", r4.as_str()),
+            (0, "checkpoints.log", a),
+            (50, "checkpoints.log", b),
+        ];
+        let got = check_while_parts_arrive(&d, &checkpoint_cut);
+        assert_eq!(
+            got,
+            (0, "verdict: ok_unanchored".into()),
+            "checkpoint, {pause}"
+        );
+    }
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl14_a_line_that_stays_cut_after_a_long_wait_is_a_format_error_and_the_wait_ends() {
+    for pause in [300, 3_000] {
+        let t = tempfile::tempdir().unwrap();
+        let d = ledger(t.path(), 3);
+        let line = take_last_line(&d, "checkpoints.log");
+        let half = &line[..line.len() / 2];
+        for name in ["checkpoints.log", "records.log"] {
+            let text = if name == "records.log" { "7265" } else { half };
+            let before = std::fs::read(file(&d, name)).unwrap();
+            let began = std::time::Instant::now();
+            let got = check_while_parts_arrive(&d, &[(pause, name, text)]);
+            let took = began.elapsed();
+            assert_eq!(got, (1, "verdict: format_error".into()), "{name}, {pause}");
+            // the line got its short time after it began to arrive, and no more than that
+            let most = Duration::from_millis(pause + 2_000);
+            let least = Duration::from_millis(pause + 200);
+            assert!(took >= least && took < most, "{name}, {pause}: {took:?}");
+            std::fs::write(file(&d, name), before).unwrap();
+        }
+    }
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl15_a_line_that_never_ends_does_not_hold_the_reader() {
+    let t = tempfile::tempdir().unwrap();
+    let d = ledger(t.path(), 3);
+    let stop = AtomicBool::new(false);
+    let (got, took) = std::thread::scope(|s| {
+        s.spawn(|| {
+            // two bytes at a time, for as long as the reader looks; far below the longest line
+            for _ in 0..3_000 {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                append(&d, "records.log", "72");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        let began = std::time::Instant::now();
+        let got = check(&d);
+        stop.store(true, Ordering::SeqCst);
+        (got, began.elapsed())
+    });
+    assert_eq!(got, (1, "verdict: format_error".into()));
+    assert!(took < Duration::from_secs(25), "{took:?}");
+}
+
+// Unix only: loads the node key
+#[cfg(unix)]
+#[test]
+fn cl16_a_checkpoint_seen_before_its_record_after_a_long_wait_is_waited_for() {
+    for pause in [300, 1_000] {
+        let t = tempfile::tempdir().unwrap();
+        let d = ledger(t.path(), 4);
+        let cp4 = take_last_line(&d, "checkpoints.log");
+        let cp3 = take_last_line(&d, "checkpoints.log");
+        let r4 = take_last_line(&d, "records.log");
+        // what a reader sees that read the records just before a writer added the next record and both checkpoints
+        let both = format!("{cp3}{cp4}");
+        let parts = [
+            (pause, "checkpoints.log", both.as_str()),
+            (50, "records.log", r4.as_str()),
+        ];
+        let got = check_while_parts_arrive(&d, &parts);
+        assert_eq!(got, (0, "verdict: ok_unanchored".into()), "{pause} ms");
+    }
+}
