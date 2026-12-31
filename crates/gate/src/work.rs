@@ -1729,6 +1729,7 @@ fn open_verified_work(dir: &Path) -> Res<(String, Option<FileStore>)> {
             NodeError::Verify(m) => GateError::Verify(m),
             other => GateError::Io(other.to_string()),
         })?;
+    crate::node::say_newer(store.as_ref());
     let root = match &store {
         Some(s) => {
             let undecodable = || GateError::Verify("undecodable".into());
@@ -1846,30 +1847,46 @@ fn export_source(from: &Path, name: &str) -> Res<Option<ReadFile>> {
 
 /// The files of a ledger an export copies, in the order a writer appends to them.
 const LOGS: [&str; 3] = ["records.log", "checkpoints.log", "witnesses.log"];
-/// An export that meets a ledger in the middle of an append reads it again this many times at most,
-const EXPORT_WAITS: u32 = 20;
-/// this long apart.
+/// An export that meets a ledger in the middle of an append looks at it again, this long apart,
 const EXPORT_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
+/// takes it as it is after this many looks in a row that found no file changed,
+const EXPORT_IDLE_WAITS: u32 = 50;
+/// and is refused when it still changes after this long.
+const EXPORT_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Each of [`LOGS`] in `from`, read again while a writer is appending: until no file changed during the read and the last
-/// checkpoint counts every record. No lock is taken. A ledger that stays otherwise (a writer died, a file is damaged) is returned
-/// as it is after the last wait, nothing cut: verify says what is wrong with it. A file that cannot be read is an error at once, in
-/// every read.
+/// checkpoint counts every record. No lock is taken. A ledger that stays otherwise and no longer changes (a writer died, a file is
+/// damaged) is returned as it is, nothing cut: verify says what is wrong with it. One that goes on changing is refused. A file that
+/// cannot be read is an error at once, in every read.
 fn read_logs(from: &Path) -> Res<[Option<ReadFile>; 3]> {
-    let mut waits = 0;
+    let start = std::time::Instant::now();
+    let (mut idle, mut before) = (0, None);
     loop {
         let mut logs = [None, None, None];
         for (log, name) in logs.iter_mut().zip(LOGS) {
             *log = export_source(&from.join(name), name)?;
         }
-        let unchanged = logs.iter().zip(LOGS).all(|(log, name)| {
-            let now = std::fs::metadata(from.join(name));
-            log.as_ref().map(|(b, _)| b.len() as u64) == now.ok().map(|m| m.len())
-        });
-        if (unchanged && covers_every_record(&logs)) || waits == EXPORT_WAITS {
+        let read = logs
+            .each_ref()
+            .map(|l| l.as_ref().map(|(b, _)| b.len() as u64));
+        let now = LOGS.map(|name| std::fs::metadata(from.join(name)).ok().map(|m| m.len()));
+        if read == now && covers_every_record(&logs) {
             return Ok(logs);
         }
-        waits += 1;
+        idle = if before == Some(read) && read == now {
+            idle + 1
+        } else {
+            0
+        };
+        if idle == EXPORT_IDLE_WAITS {
+            return Ok(logs);
+        }
+        if start.elapsed() >= EXPORT_FOR {
+            return Err(GateError::Io(
+                "cannot export: a writer is at work, try again".into(),
+            ));
+        }
+        before = Some(read);
         std::thread::sleep(EXPORT_WAIT);
     }
 }
@@ -1894,7 +1911,8 @@ fn covers_every_record(logs: &[Option<ReadFile>; 3]) -> bool {
 /// Copy what a verifier needs (both ledgers and the public files) to `out`; never a private key. What is not there yet is left out;
 /// anything that is there but cannot be read is an error. Everything is read before anything is written, and a file is replaced
 /// whole, so a link at its name is not written through and a file copied onto itself keeps its content. Each ledger is copied as
-/// it is between two appends, also while a writer appends (see `read_logs`).
+/// it is between two appends, also while a writer appends (see `read_logs`). A cut last
+/// line is copied as it is, and said on standard error.
 pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
     let fail = || GateError::Io("cannot write the export".into());
     // before anything is written: a link where a directory goes would put the files somewhere else
@@ -1911,6 +1929,7 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
         files.extend(read.map(|r| (out.to_path_buf(), f, r)));
     }
     let mut folders = Vec::new();
+    let mut notes = Vec::new();
     for sub in [WORK, APPROVALS] {
         let from = dir.join(sub);
         if !FileStore::is_there(&from).map_err(|e| {
@@ -1925,6 +1944,16 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
         let to = out.join(sub);
         let logs = read_logs(&from)?;
         both_or_none(sub, &logs)?;
+        for (log, f) in logs.iter().zip(LOGS) {
+            if log
+                .as_ref()
+                .is_some_and(|(b, _)| b.last().is_some_and(|c| *c != b'\n'))
+            {
+                notes.push(format!(
+                    "the last line is cut in {f} of the {sub} ledger: copied as it is, and verify will refuse the copy"
+                ));
+            }
+        }
         for (log, f) in logs.into_iter().zip(LOGS) {
             files.extend(log.map(|r| (to.clone(), f, r)));
         }
@@ -1938,6 +1967,9 @@ pub fn export_work(dir: &Path, out: &Path) -> Res<()> {
         entropa_ledger::durable::replace_durably(&to, name, &bytes)
             .and_then(|()| std::fs::set_permissions(to.join(name), permissions))
             .map_err(|_| fail())?;
+    }
+    for note in notes {
+        eprintln!("{note}");
     }
     Ok(())
 }
@@ -2171,7 +2203,8 @@ fn parse_directory(text: &str) -> Result<Directory, &'static str> {
 
 /// The approvals ledger as an in-memory log (records as stored) with the event in each record, after its checkpoints are checked under
 /// the node key. A record that is no approval event is refused by its number: a replay passes over it, but the files of another ledger,
-/// which the same key signed, may lie there.
+/// which the same key signed, may lie there. The whole ledger or a refusal: it is never answered from its sealed part
+/// ([`FileStore::sealed_part`]), since a denial or a revocation that is being written must not be left out.
 fn approvals_log(dir: &Path, now: Option<u64>) -> Res<(TransparencyLog, Vec<SignedEvent>)> {
     let at = dir.join(APPROVALS);
     let Some(store) = FileStore::open_if_there(&at)

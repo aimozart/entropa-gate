@@ -495,6 +495,7 @@ pub fn verify_with(dir: &Path, pubkey_hex: &str) -> Res<String> {
 pub fn verify_with_names(dir: &Path, pubkey_hex: &str) -> Res<(String, Option<String>)> {
     let (line, store) = entropa_nodecore::open_verified(dir, "ledger", is_decision, pubkey_hex)
         .map_err(owner::error_text)?;
+    say_newer(store.as_ref());
     let names = match &store {
         Some(s) => owner::names_of(s, pubkey_hex)?,
         None => None,
@@ -583,6 +584,7 @@ fn export_under(dir: &Path, sub: &str, accept: fn(Kind) -> bool, pubkey_hex: &st
     let statements = witnesses::read_all_statements(dir, sub);
     let (verified, store) =
         entropa_nodecore::open_verified(dir, sub, accept, pubkey_hex).map_err(owner::error_text)?;
+    say_newer(store.as_ref());
     bundle(
         store.as_ref(),
         &dir.join(sub),
@@ -666,25 +668,41 @@ fn new_private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 /// Copy one file into a new file that must not exist yet, owner-only on Unix.
-fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
+fn copy_private(from: &Path, to: &Path, most: Option<u64>) -> std::io::Result<()> {
+    use std::io::Read;
     // opened first, so a file that is gone leaves no empty one in the copy
-    let mut src = std::fs::File::open(from)?;
+    let src = std::fs::File::open(from)?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let mut out = o.open(to)?;
-    std::io::copy(&mut src, &mut out)?;
+    let copied = std::io::copy(&mut src.take(most.unwrap_or(u64::MAX)), &mut out)?;
+    // a file that got shorter since it was measured is another one
+    if most.is_some_and(|n| n != copied) {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(())
 }
 
-/// Copy one entry of a ledger's directory into `to`. Nothing is left out without a word: the copy would verify as a smaller ledger
-/// than the one that is there.
+#[cfg(test)]
 fn copy_entry(
     path: &Path,
     name: &std::ffi::OsStr,
     kind: std::io::Result<std::fs::FileType>,
     to: &Path,
+) -> Res<()> {
+    copy_entry_first(path, name, kind, to, None)
+}
+
+/// Copy one entry of a ledger's directory into `to`, no more than its first `most` bytes. Nothing is left out without a word: the copy would verify as a smaller ledger
+/// than the one that is there.
+fn copy_entry_first(
+    path: &Path,
+    name: &std::ffi::OsStr,
+    kind: std::io::Result<std::fs::FileType>,
+    to: &Path,
+    most: Option<u64>,
 ) -> Res<()> {
     let own = LEDGER_FILES.iter().find(|f| name == **f);
     let refused = |what: &str| match own {
@@ -703,12 +721,34 @@ fn copy_entry(
         Ok(t) if t.is_dir() && own.is_none() => Ok(()),
         Ok(t) if !t.is_file() => Err(refused("is not a plain file")),
         Ok(_) if name == ".lock" => Ok(()),
-        Ok(_) => match copy_private(path, &to.join(name)) {
-            Err(e) if !gone(&e) => Err(refused("cannot be copied")),
-            _ => Ok(()),
-        },
+        Ok(_) => {
+            let copied = copy_private(path, &to.join(name), most);
+            #[cfg(test)]
+            if own.is_some() {
+                snapshot_moment_tests::copied();
+            }
+            match copied {
+                Err(e) if !gone(&e) => Err(refused("cannot be copied")),
+                _ => Ok(()),
+            }
+        }
     }
 }
+
+/// Whether the last line of a copied file is cut.
+fn ends_cut(copy: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut last = *b"\n";
+    std::fs::File::open(copy)
+        .and_then(|mut f| {
+            f.seek(SeekFrom::End(-1))?;
+            f.read_exact(&mut last)
+        })
+        .is_ok_and(|()| last != *b"\n")
+}
+
+/// How often a copy asks for a moment at which both files can be copied; the writer of this server is held meanwhile.
+const MOMENT_TRIES: u32 = 20;
 
 /// Like [`snapshot`], into the copy directory `root` (which [`snapshot`] chooses; tests name it). `root` must not exist: an
 /// existing directory or a link there is refused and left alone. An entry of the ledger that is neither a plain file nor a folder, or
@@ -730,11 +770,254 @@ pub fn snapshot_at(dir: &Path, sub: &str, root: &Path) -> Res<Snapshot> {
     new_private_dir(&to).map_err(|_| "cannot take a snapshot".to_string())?;
     let entries = std::fs::read_dir(&from)
         .map_err(|_| format!("cannot take a snapshot: {sub} cannot be read"))?;
+    // every other file first: what a witness says in one of them is then never about more records than the copy holds
+    let two = ["records.log", "checkpoints.log"];
     for entry in entries {
         let entry = entry.map_err(|_| "cannot take a snapshot".to_string())?;
-        copy_entry(&entry.path(), &entry.file_name(), entry.file_type(), &to)?;
+        let name = entry.file_name();
+        if !two.iter().any(|f| name == *f) {
+            copy_entry_first(&entry.path(), &name, entry.file_type(), &to, None)?;
+        }
+    }
+    // another program may be writing: both files as they were at one moment. Without such a moment (a checkpoint line that stays cut) they
+    // are copied as they are, and the copy is judged like that
+    let moment = FileStore::moment(&from, MOMENT_TRIES);
+    #[cfg(test)]
+    if matches!(moment, Ok(None)) {
+        snapshot_moment_tests::copied();
+    } else {
+        snapshot_moment_tests::measured();
+    }
+    for (i, f) in two.iter().enumerate() {
+        let path = from.join(f);
+        let kind = std::fs::symlink_metadata(&path).map(|m| m.file_type());
+        let gone = kind
+            .as_ref()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        // a ledger that has just begun
+        if gone && matches!(moment, Ok(Some(m)) if m[i] == 0) {
+            continue;
+        }
+        // a length that could not be asked is not zero: no copy, also when the file can be read by now
+        if moment.is_err() && kind.as_ref().is_ok_and(|k| k.is_file()) {
+            return Err(format!("cannot take a snapshot: {f} cannot be measured"));
+        }
+        let most = moment.as_ref().ok().and_then(|m| m.map(|m| m[i]));
+        copy_entry_first(&path, f.as_ref(), kind, &to, most)?;
+    }
+    if matches!(moment, Ok(None)) && !ends_cut(&to.join("checkpoints.log")) {
+        return Err("cannot take a snapshot: checkpoints.log is being written".into());
     }
     Ok(snap)
+}
+
+#[cfg(test)]
+mod snapshot_moment_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use std::cell::RefCell;
+
+    type Step = Box<dyn FnOnce()>;
+    thread_local! {
+        static STEP: RefCell<Option<Step>> = const { RefCell::new(None) };
+        static MEASURED: RefCell<Option<Step>> = const { RefCell::new(None) };
+    }
+    /// What another program does when a copy made by this thread has measured the files and copied none.
+    pub(super) fn measured() {
+        let step = MEASURED.with(|s| s.borrow_mut().take());
+        if let Some(step) = step {
+            step();
+        }
+    }
+    /// What another program does when a copy made by this thread has the first of the ledger's files.
+    pub(super) fn copied() {
+        let step = STEP.with(|s| s.borrow_mut().take());
+        if let Some(step) = step {
+            step();
+        }
+    }
+
+    /// What was added since the files were measured is in no copy, whichever file is copied first, and a file that got shorter is refused.
+    #[test]
+    fn a_copy_holds_what_was_measured_and_no_more() {
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).unwrap();
+        // removed when dropped, as every copy is
+        let t = Snapshot {
+            root: std::env::temp_dir().join(format!("measured-{}", hex::encode(id))),
+        };
+        new_private_dir(&t.root).unwrap();
+        let ledger = t.root.join("ledger");
+        new_private_dir(&ledger).unwrap();
+        const FILES: [&str; 2] = ["records.log", "checkpoints.log"];
+        let hold = |at: &Path, texts: [&str; 2]| {
+            for (f, text) in FILES.iter().zip(texts) {
+                std::fs::write(at.join(f), text).unwrap();
+            }
+        };
+        let copy = |name: &str, then: [&'static str; 2]| {
+            hold(&ledger, ["1\n2\n3\n", "1\n2\n"]);
+            let at = ledger.clone();
+            MEASURED.with(|s| *s.borrow_mut() = Some(Box::new(move || hold(&at, then))));
+            snapshot_at(&t.root, "ledger", &t.root.join(name))
+        };
+        let snap = copy("grown", ["1\n2\n3\n4\n", "1\n2\n3\n"]).unwrap();
+        let held =
+            FILES.map(|f| std::fs::read_to_string(snap.dir().join("ledger").join(f)).unwrap());
+        assert_eq!(held, ["1\n2\n3\n", "1\n2\n"]);
+        for (f, then) in [
+            ("records.log", ["1\n2\n", "1\n2\n"]),
+            ("checkpoints.log", ["1\n2\n3\n", "1\n"]),
+        ] {
+            let e = copy(f, then).map(|_| ()).unwrap_err();
+            assert_eq!(e, format!("cannot take a snapshot: {f} cannot be copied"));
+        }
+    }
+
+    /// A witness signs a longer ledger just after the files were measured: the copy has no statement about records it does not hold.
+    #[test]
+    fn a_copy_has_no_statement_that_came_after_its_records() {
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).unwrap();
+        // removed when dropped, as every copy is
+        let t = Snapshot {
+            root: std::env::temp_dir().join(format!("statements-{}", hex::encode(id))),
+        };
+        new_private_dir(&t.root).unwrap();
+        let ledger = t.root.join("ledger");
+        new_private_dir(&ledger).unwrap();
+        for f in [
+            "records.log",
+            "checkpoints.log",
+            "witnesses.log",
+            "kept.json",
+        ] {
+            std::fs::write(ledger.join(f), "1\n").unwrap();
+        }
+        let at = ledger.clone();
+        MEASURED.with(|s| {
+            *s.borrow_mut() = Some(Box::new(move || {
+                for f in [
+                    "records.log",
+                    "checkpoints.log",
+                    "witnesses.log",
+                    "kept.json",
+                ] {
+                    std::fs::write(at.join(f), "1\n2\n").unwrap();
+                }
+            }));
+        });
+        let snap = snapshot_at(&t.root, "ledger", &t.root.join("copy")).unwrap();
+        for f in [
+            "records.log",
+            "checkpoints.log",
+            "witnesses.log",
+            "kept.json",
+        ] {
+            let text = std::fs::read_to_string(snap.dir().join("ledger").join(f)).unwrap();
+            assert_eq!(text, "1\n", "{f}");
+        }
+    }
+
+    /// Files whose length cannot be asked are not empty ones, also when they can be read a moment later.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_of_files_that_could_not_be_measured_is_not_an_empty_ledger() {
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).unwrap();
+        // removed when dropped, as every copy is
+        let t = Snapshot {
+            root: std::env::temp_dir().join(format!("no-length-{}", hex::encode(id))),
+        };
+        new_private_dir(&t.root).unwrap();
+        let ledger = t.root.join("ledger");
+        new_private_dir(&ledger).unwrap();
+        let names = [ledger.join("records.log"), ledger.join("checkpoints.log")];
+        for at in &names {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(at, at).unwrap();
+        }
+        MEASURED.with(|s| {
+            *s.borrow_mut() = Some(Box::new(move || {
+                for at in &names {
+                    std::fs::remove_file(at).unwrap();
+                    std::fs::write(at, "1\n").unwrap();
+                }
+            }));
+        });
+        let e = snapshot_at(&t.root, "ledger", &t.root.join("copy")).map(|_| ());
+        MEASURED.with(|s| s.borrow_mut().take());
+        let e = e.unwrap_err();
+        assert_eq!(e, "cannot take a snapshot: records.log cannot be measured");
+    }
+
+    /// No moment was found because a checkpoint line stayed cut. When it is whole as soon as the files are copied, nothing says that the
+    /// two copies belong together: no copy. One that is still cut is copied, and refused by whoever reads it.
+    #[test]
+    fn without_a_moment_only_a_copy_with_the_cut_line_is_made() {
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).unwrap();
+        // removed when dropped, as every copy is
+        let t = Snapshot {
+            root: std::env::temp_dir().join(format!("no-moment-{}", hex::encode(id))),
+        };
+        new_private_dir(&t.root).unwrap();
+        let ledger = t.root.join("ledger");
+        new_private_dir(&ledger).unwrap();
+        let checkpoints = ledger.join("checkpoints.log");
+        std::fs::write(ledger.join("records.log"), "one\ntwo\n").unwrap();
+        std::fs::write(&checkpoints, "one\ntw").unwrap();
+        let copy = |name: &str| snapshot_at(&t.root, "ledger", &t.root.join(name));
+        let kept = copy("cut").unwrap().dir().join("ledger/checkpoints.log");
+        assert_eq!(std::fs::read(kept).ok(), None, "removed with its copy");
+        let at = checkpoints.clone();
+        STEP.with(|s| {
+            *s.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(at, "one\ntwo\n").unwrap();
+            }));
+        });
+        let e = copy("whole").map(|_| ()).unwrap_err();
+        assert_eq!(
+            e,
+            "cannot take a snapshot: checkpoints.log is being written"
+        );
+        assert!(!t.root.join("whole").exists());
+    }
+
+    /// The copy holds both files as they were at one moment, in whichever order they are copied: two records that always wait are two
+    /// in the copy too. Lines stand for records and checkpoints here; nothing of them is read.
+    #[test]
+    fn a_copy_shows_both_files_as_they_were_at_one_moment() {
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).unwrap();
+        // removed when dropped, as every copy is
+        let t = Snapshot {
+            root: std::env::temp_dir().join(format!("one-moment-{}", hex::encode(id))),
+        };
+        new_private_dir(&t.root).unwrap();
+        let ledger = t.root.join("ledger");
+        new_private_dir(&ledger).unwrap();
+        let hold = |ledger: &Path, checkpoints: usize, waiting: usize| {
+            let lines = |n: usize| (0..n).map(|i| format!("line {i}\n")).collect::<String>();
+            std::fs::write(ledger.join("records.log"), lines(checkpoints + waiting)).unwrap();
+            std::fs::write(ledger.join("checkpoints.log"), lines(checkpoints)).unwrap();
+        };
+        for (waiting, steps) in [(2, 1), (2, 2), (1, 1), (0, 3)] {
+            hold(&ledger, 5, waiting);
+            let at = ledger.clone();
+            STEP.with(|s| {
+                *s.borrow_mut() = Some(Box::new(move || hold(&at, 5 + steps, waiting)));
+            });
+            let root = t.root.join(format!("copy-{waiting}-{steps}"));
+            let snap = snapshot_at(&t.root, "ledger", &root).unwrap();
+            let lines = |f: &str| {
+                let text = std::fs::read_to_string(snap.dir().join("ledger").join(f)).unwrap();
+                text.lines().count()
+            };
+            let (records, checkpoints) = (lines("records.log"), lines("checkpoints.log"));
+            assert_eq!(records - checkpoints, waiting, "{records} {checkpoints}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -867,14 +1150,18 @@ fn bundle(
     } else {
         (1, json!(true))
     };
-    Ok(json!({
+    let mut shown = json!({
         "v": v, "generated_at": now(), "algorithm": "ML-DSA-65", "synthetic": synthetic,
         "pubkey": pubkey_hex, "verified": verified,
         "records": records, "checkpoints": checkpoints, "witnesses": statements.shown,
         "witnesses_older": statements.older, "witnesses_skipped": statements.skipped,
         "witnesses_last_line_cut": statements.last_line_cut,
         "witnesses_not_for_this_ledger": not_for_this,
-    }))
+    });
+    if store.is_some_and(FileStore::newer_records) {
+        shown["newer_records"] = json!(true);
+    }
+    Ok(shown)
 }
 
 /// How many decisions of a ledger the key holder marks as made-up data, how many not, and how many are of version 1, which does not
@@ -937,7 +1224,46 @@ fn record_v2(i: usize, rec: &[u8], payload: String, ev: &EventV2, rules: &OwnerR
 }
 
 fn verify_in(dir: &Path, sub: &str, accept: fn(Kind) -> bool, pubkey: &str) -> Res<String> {
-    entropa_nodecore::verify_ledger(dir, sub, accept, pubkey).map_err(owner::error_text)
+    let (line, store) =
+        entropa_nodecore::open_verified(dir, sub, accept, pubkey).map_err(owner::error_text)?;
+    say_newer(store.as_ref());
+    Ok(line)
+}
+
+/// What is said when an answer is about the sealed part of a ledger that is being written.
+const NEWER: &str =
+    "newer records are being written: this is about the records that the newest checkpoint covers";
+fn say_newer(store: Option<&FileStore>) {
+    if store.is_some_and(FileStore::newer_records) {
+        eprintln!("{NEWER}");
+    }
+}
+
+/// What the server answers from its copy `dir` of a ledger that another program goes on writing, when the copies before it (`looks`) show
+/// that its sealed part is an answer; None when it is not.
+pub(crate) fn sealed_answer(
+    dir: &Path,
+    sub: &str,
+    pubkey_hex: &str,
+    export: bool,
+    looks: &mut entropa_nodecore::Looks,
+) -> Res<Option<String>> {
+    let accept = match sub {
+        "ledger" => is_decision as fn(Kind) -> bool,
+        "evidence-ledger" => Kind::is_evidence,
+        _ => is_council_step,
+    };
+    let Some((line, store)) = entropa_nodecore::open_sealed(dir, sub, accept, pubkey_hex, looks)
+        .map_err(owner::error_text)?
+    else {
+        return Ok(None);
+    };
+    if !export {
+        return Ok(Some(format!("{line}\n{NEWER}")));
+    }
+    let statements = witnesses::read_all_statements(dir, sub)?;
+    let v = bundle(Some(&store), &dir.join(sub), line, statements, pubkey_hex)?;
+    Ok(Some(v.to_string()))
 }
 
 #[cfg(test)]

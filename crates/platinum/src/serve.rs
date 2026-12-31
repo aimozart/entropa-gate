@@ -264,6 +264,7 @@ async fn snapshot_read(
         let mut writer = Some(writer);
         let mut wait = FIRST_PAUSE;
         let mut asked: Option<Asked> = None;
+        let mut looks = entropa_nodecore::Looks::default();
         let first = std::time::Instant::now();
         loop {
             let guard = writer
@@ -295,12 +296,18 @@ async fn snapshot_read(
                 if let Some(p) = &pause {
                     p();
                 }
-                let verified = read(snap.dir(), &pubkey)?;
-                if export {
-                    export_built(snap.dir(), sub, verified, &pubkey).map(|v| v.to_string())
-                } else {
-                    Ok(verified)
-                }
+                let whole = read(snap.dir(), &pubkey).and_then(|verified| {
+                    if export {
+                        export_built(snap.dir(), sub, verified, &pubkey).map(|v| v.to_string())
+                    } else {
+                        Ok(verified)
+                    }
+                });
+                // a copy that ends in the middle of an append is judged against every copy before it
+                whole.or_else(|e| {
+                    let part = crate::sealed_answer(snap.dir(), sub, &pubkey, export, &mut looks)?;
+                    part.ok_or(e)
+                })
             });
             // our own writers wait while the copy is made, another program does not: the copy may end in the middle of what it writes.
             // Then a file of the ledger changes, and a new copy is judged. A fault that stays is answered as it is.

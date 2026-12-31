@@ -116,10 +116,19 @@ pub fn verify(dir: &Path) -> Res<String> {
 /// [`verify`], and the store the line is about (`None` only while there is no ledger yet).
 pub(crate) fn verified(dir: &Path) -> Res<(String, Option<FileStore>)> {
     let pubkey = load(dir)?.pubkey_hex();
-    open_verified(dir, "ledger", is_decision, &pubkey).map_err(|e| match e {
+    let answer = open_verified(dir, "ledger", is_decision, &pubkey).map_err(|e| match e {
         NodeError::Store(StoreStage::Open, m) => does_not_open(&m),
         other => map(other),
-    })
+    })?;
+    say_newer(answer.1.as_ref());
+    Ok(answer)
+}
+
+/// Says on standard error when an answer is about the sealed part of a ledger that is being written.
+pub(crate) fn say_newer(store: Option<&FileStore>) {
+    if store.is_some_and(FileStore::newer_records) {
+        eprintln!("newer records are being written: this is about the records that the newest checkpoint covers");
+    }
 }
 
 /// What a verify says of a ledger that does not open. `why` is the store's own reason; only a wrong header is named, since what is

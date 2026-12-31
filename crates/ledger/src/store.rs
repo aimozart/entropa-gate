@@ -95,6 +95,26 @@ impl Core {
         )
     }
 
+    /// Keep the first `n` records only; no checkpoint may count more. The subtrees are cut back with them: no store for reading looks at
+    /// one beyond its records, but the parts of a store agree.
+    fn keep_first(&mut self, n: usize) {
+        self.records.truncate(n);
+        self.leaves.truncate(n);
+        for (i, level) in self.levels.iter_mut().enumerate() {
+            level.truncate(n >> (i + 1));
+        }
+    }
+
+    /// How many records the last checkpoint counts.
+    fn covered(&self) -> usize {
+        match self.checkpoints.last() {
+            Some(AnyCheckpoint::V1(c)) => c.size,
+            Some(AnyCheckpoint::V2(c)) => c.size,
+            Some(AnyCheckpoint::V3(c)) => c.size,
+            None => 0,
+        }
+    }
+
     fn push(&mut self, rec: &[u8]) -> usize {
         self.leaves.push(leaf_hash(rec));
         // complete every aligned subtree that this leaf closes
@@ -316,8 +336,13 @@ pub struct FileStore {
     repairs: Vec<String>,
     /// How long each ledger file was when a read-only opening read it.
     read: [Option<u64>; 3],
-    /// This opening moved a cut last record line aside: that was the one record a stopped writer leaves.
+    /// This opening moved a cut last record line aside: that was the one record a stopped writer leaves. A look moves nothing: it left
+    /// the cut line out.
     cut_record: bool,
+    /// Opened by [`FileStore::look`].
+    looking: bool,
+    /// See [`FileStore::sealed_part`].
+    newer: bool,
     /// The ledger was closed to version 1 records: this store was opened as one that is, or closed it.
     switched: bool,
     owner: Owner,
@@ -518,6 +543,37 @@ fn file_text(path: &Path, read: &mut Option<u64>, wait: bool) -> Result<String, 
     *read = Some(bytes.len() as u64);
     // the same refusal the byte loader gives
     String::from_utf8(bytes).map_err(|_| LoadError::Fixed(corrupt(NOT_TEXT)))
+}
+
+/// The first `n` bytes of a ledger file, none for one that is missing. A file that holds fewer was put in the place of the one that was
+/// measured.
+fn first_bytes(path: &Path, n: u64) -> Result<String, LoadError> {
+    use std::io::Read;
+    let failed = |e| LoadError::Fixed(io(e));
+    let mut bytes = Vec::new();
+    match open_regular(path) {
+        Ok(f) => {
+            f.take(n).read_to_end(&mut bytes).map_err(failed)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(e)),
+    }
+    if bytes.len() as u64 != n {
+        return Err(LoadError::Fixed(corrupt("a ledger file got shorter")));
+    }
+    String::from_utf8(bytes).map_err(|_| LoadError::Fixed(corrupt(NOT_TEXT)))
+}
+
+/// Whether the first `n` bytes of a file end with a whole line.
+fn ends_a_line(path: &Path, n: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut last = [0u8];
+    n == 0
+        || open_regular(path).is_ok_and(|mut f| {
+            f.seek(SeekFrom::Start(n - 1)).is_ok()
+                && f.read_exact(&mut last).is_ok()
+                && last == *b"\n"
+        })
 }
 
 /// `bytes` (read from `f`) end inside a line, which is what a read sees while a writer appends it. Read what is added and, once
@@ -793,9 +849,9 @@ const REREAD_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
 /// How long a read-only open waits for a half-written last line: this long between looks,
 const LINE_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
 /// giving up after this many looks with nothing added,
-const LINE_IDLE_WAITS: u32 = 20;
+const LINE_IDLE_WAITS: u32 = 500;
 /// or this many looks in all.
-const LINE_WAITS: u32 = 200;
+const LINE_WAITS: u32 = 2_000;
 
 /// Whether every ledger file a load read still has the length it had when read (0 when missing); files it did not reach are not looked at.
 fn unchanged_since(dir: &Path, read: &[Option<u64>; 3]) -> bool {
@@ -1034,6 +1090,8 @@ impl FileStore {
             _before: None,
             core: Core::default(),
             read_only: false,
+            looking: false,
+            newer: false,
             repairs: Vec::new(),
             cut_record: false,
             switched: false,
@@ -1095,6 +1153,67 @@ impl FileStore {
     /// Open an EXISTING store for reading only: no directory is created, no lock file is written or removed, and every write is refused. It works on read-only
     /// media and while a writer holds the store (a reader sees the files as they were when it loaded). A half-written last line is given a short time to be finished; one that stays is refused like in `open`.
     pub fn open_read_only(dir: &Path) -> Result<FileStore, LedgerError> {
+        FileStore::open_reading(dir, false)
+    }
+
+    /// One look at a ledger that another program may be writing: [`FileStore::open_if_there`], except that a last line of
+    /// `records.log` without its newline is left out instead of waited for, and `true` says so. Nothing is decided here: a cut line or
+    /// a record that no checkpoint counts is for the caller to judge.
+    pub fn look(dir: &Path) -> Result<Option<(FileStore, bool)>, LedgerError> {
+        if !FileStore::is_there(dir)? {
+            return Ok(None);
+        }
+        let store = FileStore::open_reading(dir, true)?;
+        let cut = store.cut_record;
+        Ok(Some((store, cut)))
+    }
+
+    /// How long `records.log` and `checkpoints.log` were at one and the same moment, while another program may be writing: the
+    /// checkpoints had the same length before and after the records were measured, and files that only grow had it in between too. A
+    /// moment within a checkpoint line is none. Asked `tries` times, a millisecond apart; None when there was no such moment.
+    pub fn moment(dir: &Path, tries: u32) -> Result<Option<[u64; 2]>, LedgerError> {
+        // a file that is not there has no bytes; one whose length cannot be asked may have some
+        let length = |f: usize| match fs::metadata(dir.join(LEDGER_FILES[f])) {
+            Ok(m) => Ok(m.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(e) => Err(io(e)),
+        };
+        for n in 0..tries {
+            if n > 0 {
+                std::thread::sleep(LINE_WAIT);
+            }
+            let checkpoints = length(1)?;
+            #[cfg(test)]
+            look_tests::measuring();
+            let records = length(0)?;
+            if length(1)? == checkpoints && ends_a_line(&dir.join(LEDGER_FILES[1]), checkpoints) {
+                return Ok(Some([records, checkpoints]));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The part of a ledger opened for reading only that its last checkpoint counts. [`FileStore::newer_records`] is true from then on.
+    /// Never for an approvals ledger: a denial or a revocation that is being written must not be left out of an answer.
+    pub fn sealed_part(mut self) -> FileStore {
+        if self.read_only {
+            self.core.keep_first(self.core.covered());
+            self.newer = true;
+        }
+        self
+    }
+
+    /// Whether this is the sealed part of a ledger that another program was writing (see [`FileStore::sealed_part`]).
+    pub fn newer_records(&self) -> bool {
+        self.newer
+    }
+
+    /// The root of the first `n` records; None for no record and for more than there are.
+    pub fn root_of_first(&self, n: usize) -> Option<Hash> {
+        self.core.prefix_root(n)
+    }
+
+    fn open_reading(dir: &Path, looking: bool) -> Result<FileStore, LedgerError> {
         if !dir.is_dir() {
             return Err(LedgerError::Io("the store directory does not exist".into()));
         }
@@ -1106,6 +1225,8 @@ impl FileStore {
                 _lock: None, // a read-only store never creates, locks or removes the lock file (test ro3 pins that)
                 core: Core::default(),
                 read_only: true,
+                looking,
+                newer: false,
                 repairs: Vec::new(),
                 cut_record: false,
                 switched: false,
@@ -1283,6 +1404,9 @@ impl FileStore {
 
     /// Load the three files in order; `read` gets the byte length read from each (`None` for a file not reached).
     fn load_into(&mut self, read: &mut [Option<u64>; 3]) -> Result<(), LoadError> {
+        if self.looking {
+            return self.load_look(read);
+        }
         // the files are read in the reverse of the order they are written in (records, then the checkpoint over them, then what
         // witnesses say about it), so a line read here never refers to one that a later read of an earlier file misses. They are
         // still checked records first, so which error is reported does not change.
@@ -1301,8 +1425,42 @@ impl FileStore {
             &mut read[0],
             self.read_only,
         );
-        self.core.load_records(text_lines(&recs?)?)?;
-        self.core.load_checkpoints(text_lines(&cps?)?)?;
+        self.load_checked(&recs?, &cps?, wits)
+    }
+
+    /// The files of a ledger that another program may be writing, both as they were at one [`FileStore::moment`], when that program had
+    /// one record at most without a checkpoint. What comes later is the same as what comes just after the look. A last record line that
+    /// was cut at that moment is left out, and `cut_record` says so.
+    fn load_look(&mut self, read: &mut [Option<u64>; 3]) -> Result<(), LoadError> {
+        // read before the moment, so that no statement is about a longer ledger
+        let wits = file_text(&self.dir.join(LEDGER_FILES[2]), &mut read[2], true);
+        let moment = FileStore::moment(&self.dir, LINE_IDLE_WAITS).map_err(LoadError::Fixed)?;
+        let Some([records, checkpoints]) = moment else {
+            return Err(LoadError::Fixed(corrupt(
+                "the last checkpoint line is not whole",
+            )));
+        };
+        (read[0], read[1]) = (Some(records), Some(checkpoints));
+        #[cfg(test)]
+        look_tests::begun();
+        let cps = first_bytes(&self.dir.join(LEDGER_FILES[1]), checkpoints)?;
+        #[cfg(test)]
+        look_tests::between();
+        let mut recs = first_bytes(&self.dir.join(LEDGER_FILES[0]), records)?;
+        let whole = recs.rfind('\n').map_or(0, |i| i + 1);
+        self.cut_record = whole < recs.len();
+        recs.truncate(whole);
+        self.load_checked(&recs, &cps, wits)
+    }
+
+    fn load_checked(
+        &mut self,
+        recs: &str,
+        cps: &str,
+        wits: Result<String, LoadError>,
+    ) -> Result<(), LoadError> {
+        self.core.load_records(text_lines(recs)?)?;
+        self.core.load_checkpoints(text_lines(cps)?)?;
         // the header is only a label: each v3 line signs its own log id and role, and must name the ledger the header names
         let header = crate::header::read_header(&self.dir).map_err(LoadError::Fixed)?;
         crate::header::check_header(header.as_ref(), &self.core.checkpoints)
@@ -2016,6 +2174,243 @@ mod dir_sync_tests {
         let mut s = FileStore::open(&d).unwrap();
         assert_eq!(s.append(b"record-0"), Ok(0));
         assert_eq!(s.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+    use entropa_core::transparency_log::TransparencyLog;
+    use entropa_core::Probe;
+    use std::cell::RefCell;
+
+    type Step = Box<dyn FnOnce()>;
+    thread_local! {
+        static STEP: RefCell<Option<Step>> = const { RefCell::new(None) };
+        static BEGUN: RefCell<Option<Step>> = const { RefCell::new(None) };
+        static MEASURING: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
+    }
+    /// What another program does each time one of this thread's looks has measured the checkpoints and not yet the records.
+    pub(super) fn measuring() {
+        let step = MEASURING.with(|s| s.borrow_mut().pop());
+        if let Some(step) = step {
+            step();
+        }
+    }
+    /// What another program does when a look of this thread has begun and before it reads a file of the writer's.
+    pub(super) fn begun() {
+        let step = BEGUN.with(|s| s.borrow_mut().take());
+        if let Some(step) = step {
+            step();
+        }
+    }
+    /// What another program does after a look of this thread has read the checkpoints and before it reads the records.
+    pub(super) fn between() {
+        let step = STEP.with(|s| s.borrow_mut().take());
+        if let Some(step) = step {
+            step();
+        }
+    }
+
+    /// A ledger with `n` records, a checkpoint after each: its folder, and the lines of both files.
+    fn ledger(tag: &str, n: usize) -> (PathBuf, Vec<String>, Vec<String>) {
+        let key = Probe::from_signing_key_hex(&hex::encode([4u8; 32])).unwrap();
+        // under the build's target directory: the ledger sources never read the environment (static check n1)
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ledger-unit-tmp")
+            .join(format!("look-{tag}-{}", &Probe::spawn().pubkey_hex()[..16]));
+        let mut s = FileStore::open(&d).unwrap();
+        let mut log = TransparencyLog::new();
+        for i in 0..n {
+            let r = format!("record-{i}");
+            s.append(r.as_bytes()).unwrap();
+            log.append(r.as_bytes());
+            s.put_checkpoint(&log.checkpoint(&key, 100 + i as u64))
+                .unwrap();
+        }
+        let lines = |f: &str| {
+            let text = fs::read_to_string(d.join(f)).unwrap();
+            text.split_inclusive('\n').map(str::to_string).collect()
+        };
+        let (r, c) = (lines("records.log"), lines("checkpoints.log"));
+        (d, r, c)
+    }
+    /// A look at the first `records` records and `checkpoints` checkpoints, and `cut` after them; meanwhile the writer goes on until
+    /// 10 records stand under 9 checkpoints. Records, checkpoints, whether a line was cut.
+    fn looked(tag: &str, records: usize, checkpoints: usize, half: bool) -> (usize, usize, bool) {
+        let (d, r, c) = ledger(tag, 10);
+        let mut there = r[..records].concat();
+        if half {
+            there.push_str(&r[records][..9]);
+        }
+        fs::write(d.join("records.log"), &there).unwrap();
+        fs::write(d.join("checkpoints.log"), c[..checkpoints].concat()).unwrap();
+        let at = d.clone();
+        STEP.with(|s| {
+            *s.borrow_mut() = Some(Box::new(move || {
+                fs::write(at.join("records.log"), r.concat()).unwrap();
+                fs::write(at.join("checkpoints.log"), c[..9].concat()).unwrap();
+            }));
+        });
+        let (store, cut) = FileStore::look(&d).unwrap().unwrap();
+        assert!(store.files_changed());
+        let root = store.root_of_first(store.len());
+        assert_eq!(root, entropa_core::merkle::root(&store.core.leaves));
+        (store.len(), store.checkpoints().len(), cut)
+    }
+
+    #[test]
+    fn lo1_records_that_come_during_a_look_are_left_to_the_next_one() {
+        assert_eq!(looked("level", 5, 5, false), (5, 5, false));
+        assert_eq!(looked("waits", 6, 5, false), (6, 5, false));
+        assert_eq!(looked("two", 7, 5, false), (7, 5, false));
+    }
+
+    #[test]
+    fn lo2_a_line_that_was_cut_when_the_look_began_stays_cut_for_it() {
+        assert_eq!(looked("cut", 5, 5, true), (5, 5, true));
+        assert_eq!(looked("waits-and-cut", 6, 5, true), (6, 5, true));
+    }
+
+    /// A look at 5 checkpoints and `waiting` records above them; when it has begun, the writer goes on by `steps` checkpoints and records.
+    fn overtaken(tag: &str, waiting: usize, steps: usize) -> (usize, usize, bool) {
+        let (d, r, c) = ledger(tag, 12);
+        let hold = |d: &Path, n: usize| {
+            fs::write(d.join("records.log"), r[..n + waiting].concat()).unwrap();
+            fs::write(d.join("checkpoints.log"), c[..n].concat()).unwrap();
+        };
+        hold(&d, 5);
+        let (at, r, c) = (d.clone(), r.clone(), c.clone());
+        BEGUN.with(|s| {
+            *s.borrow_mut() = Some(Box::new(move || {
+                fs::write(at.join("records.log"), r[..5 + steps + waiting].concat()).unwrap();
+                fs::write(at.join("checkpoints.log"), c[..5 + steps].concat()).unwrap();
+            }));
+        });
+        let (store, cut) = FileStore::look(&d).unwrap().unwrap();
+        (store.len(), store.checkpoints().len(), cut)
+    }
+
+    /// Two records always wait: a checkpoint that comes when the look has begun must not make them look like one, nor two of them like none.
+    #[test]
+    fn lo4_a_look_shows_both_files_as_they_were_at_one_moment() {
+        let mut wrong = Vec::new();
+        for (tag, waiting, steps) in [
+            ("two-one", 2, 1),
+            ("two-two", 2, 2),
+            ("one-one", 1, 1),
+            ("one-three", 1, 3),
+            ("none-one", 0, 1),
+        ] {
+            let got = overtaken(tag, waiting, steps);
+            if got != (5 + waiting, 5, false) {
+                wrong.push((tag, got));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Steps that come while the two lengths are taken: they are taken again, until nothing came between.
+    #[test]
+    fn lo5_the_two_lengths_are_taken_again_when_a_checkpoint_comes_between() {
+        let (d, r, c) = ledger("measured", 12);
+        let hold = |n: usize, half: &str| {
+            let (d, r, c) = (d.clone(), r.clone(), c.clone());
+            let half = half.to_string();
+            Box::new(move || {
+                fs::write(d.join("records.log"), r[..n + 2].concat()).unwrap();
+                fs::write(d.join("checkpoints.log"), c[..n].concat() + &half).unwrap();
+            }) as Step
+        };
+        hold(5, "")();
+        // the last one is done first: two steps between the lengths, then a checkpoint line that is half there, then the whole of it
+        let steps = vec![hold(8, ""), hold(7, &c[7][..40]), hold(7, ""), hold(6, "")];
+        MEASURING.with(|s| *s.borrow_mut() = steps);
+        let (store, cut) = FileStore::look(&d).unwrap().unwrap();
+        assert_eq!(
+            (store.len(), store.checkpoints().len(), cut),
+            (10, 8, false)
+        );
+        assert!(MEASURING.with(|s| s.borrow().is_empty()));
+    }
+
+    /// A file that holds less than was measured is another file: what is left of it could look level, and is no answer.
+    #[test]
+    fn lo7_a_file_that_got_shorter_since_it_was_measured_ends_the_look() {
+        for (file, left) in [("records.log", 5), ("checkpoints.log", 4)] {
+            let (d, r, c) = ledger(&format!("shorter-{left}"), 6);
+            fs::write(d.join("records.log"), r[..6].concat()).unwrap();
+            fs::write(d.join("checkpoints.log"), c[..5].concat()).unwrap();
+            let text = if left == 5 { &r } else { &c }[..left].concat();
+            let at = d.join(file);
+            BEGUN.with(|s| {
+                *s.borrow_mut() = Some(Box::new(move || fs::write(at, text).unwrap()));
+            });
+            assert!(FileStore::look(&d).is_err(), "{file}");
+        }
+    }
+
+    /// A file whose length cannot be asked is not an empty one: when it can be read again a moment later, no byte of it is missing unsaid.
+    #[cfg(unix)]
+    #[test]
+    fn lo8_a_length_that_cannot_be_asked_is_not_zero() {
+        let (d, r, c) = ledger("no-length", 6);
+        let names = [d.join("records.log"), d.join("checkpoints.log")];
+        let whole = || {
+            for (at, text) in names.iter().zip([r[..6].concat(), c[..6].concat()]) {
+                let _ = fs::remove_file(at);
+                fs::write(at, text).unwrap();
+            }
+        };
+        whole();
+        let to_none = names.clone();
+        MEASURING.with(|s| {
+            s.borrow_mut().push(Box::new(move || {
+                for at in &to_none {
+                    fs::remove_file(at).unwrap();
+                    #[cfg(unix)]
+                    std::os::unix::fs::symlink(at, at).unwrap();
+                }
+            }));
+        });
+        let (back, text) = (names.clone(), [r[..6].concat(), c[..6].concat()]);
+        BEGUN.with(|s| {
+            *s.borrow_mut() = Some(Box::new(move || {
+                for (at, text) in back.iter().zip(text) {
+                    fs::remove_file(at).unwrap();
+                    fs::write(at, text).unwrap();
+                }
+            }));
+        });
+        let counted = FileStore::look(&d).map(|l| l.map(|(store, _)| store.len()));
+        BEGUN.with(|s| s.borrow_mut().take());
+        assert!(counted.is_err(), "{counted:?}");
+    }
+
+    /// A checkpoint line that stays cut is no moment, and never taken for the ledger before it.
+    #[test]
+    fn lo6_half_a_checkpoint_line_that_stays_ends_the_look() {
+        let (d, r, c) = ledger("half", 6);
+        fs::write(d.join("records.log"), r[..6].concat()).unwrap();
+        fs::write(d.join("checkpoints.log"), c[..5].concat() + &c[5][..40]).unwrap();
+        assert_eq!(FileStore::moment(&d, 3).unwrap(), None);
+        assert!(FileStore::look(&d).is_err());
+    }
+
+    #[test]
+    fn lo3_the_sealed_part_is_a_ledger_of_that_length() {
+        let (d, r, c) = ledger("part", 9);
+        for n in 1..9 {
+            fs::write(d.join("records.log"), r[..n + 1].concat()).unwrap();
+            fs::write(d.join("checkpoints.log"), c[..n].concat()).unwrap();
+            let (store, _) = FileStore::look(&d).unwrap().unwrap();
+            let part = store.sealed_part();
+            assert_eq!((part.len(), part.newer_records()), (n, true));
+            for m in 1..=n {
+                let root = entropa_core::merkle::root(&part.core.leaves[..m]);
+                assert_eq!(part.root_of_first(m), root, "{m} of {n}");
+            }
+        }
     }
 }
 

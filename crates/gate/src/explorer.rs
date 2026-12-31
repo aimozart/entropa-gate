@@ -159,6 +159,10 @@ pub fn generate(dir: &Path, cfg: &Config, out: &Path) -> Res<Generated> {
     // read only: the explorer answers while a writer holds the ledger, and never writes to it; the page shows the very records the
     // verdict is about
     let (verified, line, store) = match node::verified(dir) {
+        Ok((l, Some(s))) if s.newer_records() => {
+            let line = format!("{l} (newer records are being written)");
+            (true, line, Some(s))
+        }
         Ok((l, store)) => (true, l, store),
         Err(GateError::Verify(m)) => (false, m, None),
         Err(e) => return Err(e),
