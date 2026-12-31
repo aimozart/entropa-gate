@@ -16,6 +16,7 @@ mod owner;
 pub mod pack_cmd;
 #[cfg(feature = "plant")]
 pub mod plant;
+mod rate;
 mod shown;
 mod svg_allow;
 pub mod work;

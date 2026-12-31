@@ -175,6 +175,12 @@ with your notes of the event and move them out of the directory when it is close
   the entry is there under its number too. Compare it with your notes, record the event again if it is missing, then move the file out.
 - `alarm work`: as for `alarm integrity`, with `entropa-gate work verify`. `does not extend the one verified before` and `shorter than the one
   verified before` mean that it is not the ledger whose root you noted.
+- `work record` says `refused: rate_cap`: the token made as many calls in the last 60 seconds as it may. The event is not kept; give it again after a
+  minute. When it comes back again and again, look at what the holder of the token does, or have a token with a higher `rate_cap` issued.
+- `work record` says that `work-rate.json` cannot be written: the count of the token's calls is kept in the node's own folder, so that folder must be writable
+  for its owner. Make it so and give the event again; nothing was recorded.
+- `work record` says `work-rate.json cannot be read`: the count of each token's calls is damaged, a link, or can be written by others. Nothing is recorded
+  until it is right. Find out who changed it, then move it away: the count starts at zero, and the node makes a new one.
 
 ## `warn witness`, `alarm witness`
 Look whether the witness answers, then the network. On a node that asks its witness from time to time some records are always behind: set

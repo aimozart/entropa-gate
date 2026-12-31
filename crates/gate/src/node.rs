@@ -91,8 +91,9 @@ pub fn record(dir: &Path, request: &str) -> Res<Receipt> {
             r => r.map_err(map)?,
         }
     };
-    // records a crashed writer left without a checkpoint were set aside before this append: say so, once each
-    for line in &r.set_aside {
+    // a cut last line was moved aside when the ledger was opened, or a record that a crashed writer left without a checkpoint
+    // before this append: say so, once each
+    for line in r.repairs.iter().chain(&r.set_aside) {
         eprintln!("ledger: {line}");
     }
     Ok(Receipt {

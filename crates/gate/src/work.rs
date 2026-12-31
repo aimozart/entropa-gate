@@ -370,7 +370,31 @@ const SET_WAITS_FOR_SET: std::time::Duration = std::time::Duration::from_secs(10
 /// The lock every revocation-list set holds (an operating-system lock on `.revocations.lock`, released when the process ends).
 /// Waits for it for `at_most`.
 fn revocations_lock(dir: &Path, at_most: std::time::Duration) -> Res<HeldLock> {
-    let fail = || GateError::Io("cannot take the revocation lock".into());
+    held_lock(dir, ".revocations.lock", at_most).map_err(|no| {
+        GateError::Io(match no {
+            NoLock::Busy => format!(
+                "another process has held .revocations.lock for {} s, so the revocation list was not set: end that process (it may be stopped or stuck), then set the list again",
+                at_most.as_secs()
+            ),
+            NoLock::Failed => "cannot take the revocation lock".into(),
+        })
+    })
+}
+
+/// Why a lock file of the node is not held.
+pub(crate) enum NoLock {
+    /// Another process held it all the time.
+    Busy,
+    /// It cannot be opened or locked.
+    Failed,
+}
+
+/// The operating-system lock on `dir/name` (made when it is not there, for its owner only), waited for for `at_most`.
+pub(crate) fn held_lock(
+    dir: &Path,
+    name: &str,
+    at_most: std::time::Duration,
+) -> Result<HeldLock, NoLock> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -378,8 +402,8 @@ fn revocations_lock(dir: &Path, at_most: std::time::Duration) -> Res<HeldLock> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let at = dir.join(".revocations.lock");
-    let f = entropa_core::key_read::open_lock(&at, || o.open(&at)).map_err(|_| fail())?;
+    let at = dir.join(name);
+    let f = entropa_core::key_read::open_lock(&at, || o.open(&at)).map_err(|_| NoLock::Failed)?;
     let start = std::time::Instant::now();
     loop {
         match f.try_lock() {
@@ -387,13 +411,8 @@ fn revocations_lock(dir: &Path, at_most: std::time::Duration) -> Res<HeldLock> {
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < at_most => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(GateError::Io(format!(
-                    "another process has held .revocations.lock for {} s, so the revocation list was not set: end that process (it may be stopped or stuck), then set the list again",
-                    at_most.as_secs()
-                )))
-            }
-            Err(std::fs::TryLockError::Error(_)) => return Err(fail()),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(NoLock::Busy),
+            Err(std::fs::TryLockError::Error(_)) => return Err(NoLock::Failed),
         }
     }
 }
@@ -676,6 +695,8 @@ pub fn record_work(
     if entropa_ledger::work_shape(&meta).is_err() {
         return Err(WorkError::Refused("bad_event"));
     }
+    // every call that got this far counts, also one that is then a duplicate or waits; a replay of the outbox asks no more
+    crate::rate::admit(dir, &verified.token_id, verified.claims.rate_cap, now)?;
     // what is kept in the outbox: the checked work block, the handle and the time (never the token)
     let pending = json!({"handle": writer, "ts": ts, "work": work_json(&meta)});
     // older events waiting in the outbox go first; if they cannot, this one waits behind them
@@ -939,7 +960,7 @@ fn read_entry(dir: &Path, p: &Path) -> std::io::Result<Option<String>> {
 /// are made on the file as opened and the bytes read from that same open file, so a file put in place of `p` after it was
 /// opened is never read; a link at `p` is refused before it is opened. `between` runs after the open and before the checks
 /// (tests swap the path there).
-fn read_owned_file(
+pub(crate) fn read_owned_file(
     dir: &Path,
     p: &Path,
     cap: Option<u64>,
@@ -1238,6 +1259,8 @@ impl OpenLedger {
                 // busy, or not to be written now: that may pass by itself
                 _ => WorkError::Queued,
             })?;
+        // said when it is done, whatever becomes of the event this was opened for
+        say_lines(writer.store().repairs());
         let mut l = OpenLedger {
             writer,
             events: HashMap::new(),
@@ -1316,11 +1339,11 @@ impl OpenLedger {
     }
 }
 
-/// Say on stderr, in one line each, which records without a checkpoint this append set aside. A stderr that takes nothing never
+/// Say on stderr, in one line each, what was moved out of a ledger file. A stderr that takes nothing never
 /// stops the append (the writer lock is held here).
-fn say_set_aside(r: &Receipt) {
+fn say_lines(lines: &[String]) {
     use std::io::Write;
-    for line in &r.set_aside {
+    for line in lines {
         let _ = writeln!(std::io::stderr(), "ledger: {line}");
     }
 }
@@ -1360,7 +1383,7 @@ fn append_pending(
     }
     match open.append(probe, key_id, (writer, ts, meta), key) {
         Ok(r) => {
-            say_set_aside(&r);
+            say_lines(&r.set_aside);
             Ok(Some(r))
         }
         Err(NodeError::Store(StoreStage::Open | StoreStage::Append, _)) => Err(WorkError::Queued),
