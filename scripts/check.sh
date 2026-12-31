@@ -69,6 +69,8 @@ scripts/tests/ci-case-caps.sh
 scripts/tests/verify-only-build.sh
 scripts/tests/ci-quality.sh
 scripts/tests/ci-triggers.sh
+scripts/tests/ci-required-jobs.sh
+scripts/tests/ci-required-jobs-cases.sh
 scripts/tests/ci-deps-opt.sh
 scripts/tests/ci-knobs.sh
 scripts/tests/ci-split.sh
