@@ -890,6 +890,38 @@ const LINE_IDLE_WAITS: u32 = 500;
 /// or this many looks in all.
 const LINE_WAITS: u32 = 2_000;
 
+/// What the looks for one answer have read of `records.log` and `checkpoints.log`, for a reader that must not pass over what it saw: each
+/// file has to begin with it whenever it is read again ([`FileStore::look_after`]). A cut last line of `records.log` counts as far as it
+/// went. One of `checkpoints.log` does not count: a repair moves it aside, and its record is held here by itself.
+#[derive(Debug, Default)]
+pub struct ReadBefore {
+    files: [Option<(usize, blake3::Hash)>; 2],
+    gone: bool,
+}
+impl ReadBefore {
+    /// Whether a file no longer began with what was read before. The opening that found it was refused.
+    pub fn gone(&self) -> bool {
+        self.gone
+    }
+    /// Takes the bytes that were read of file `f`, as [`LEDGER_FILES`] counts.
+    fn take(&mut self, f: usize, bytes: &[u8]) -> Result<(), LedgerError> {
+        let bytes = match f {
+            0 => bytes,
+            _ => &bytes[..bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)],
+        };
+        if let Some((n, hash)) = self.files[f] {
+            if bytes.get(..n).map(blake3::hash) != Some(hash) {
+                self.gone = true;
+                return Err(corrupt(
+                    "a ledger file no longer begins with what was read of it",
+                ));
+            }
+        }
+        self.files[f] = Some((bytes.len(), blake3::hash(bytes)));
+        Ok(())
+    }
+}
+
 /// Whether every ledger file a load read still has the length it had when read (0 when missing); files it did not reach are not looked at.
 fn unchanged_since(dir: &Path, read: &[Option<u64>; 3]) -> bool {
     LEDGER_FILES
@@ -1199,7 +1231,7 @@ impl FileStore {
     /// Open an EXISTING store for reading only: no directory is created, no lock file is written or removed, and every write is refused. It works on read-only
     /// media and while a writer holds the store (a reader sees the files as they were when it loaded). A half-written last line is given a short time to be finished; one that stays is refused like in `open`.
     pub fn open_read_only(dir: &Path) -> Result<FileStore, LedgerError> {
-        FileStore::open_reading(dir, false)
+        FileStore::open_reading(dir, false, None)
     }
 
     /// One look at a ledger that another program may be writing: [`FileStore::open_if_there`], except that a last line of
@@ -1209,9 +1241,43 @@ impl FileStore {
         if !FileStore::is_there(dir)? {
             return Ok(None);
         }
-        let store = FileStore::open_reading(dir, true)?;
+        let store = FileStore::open_reading(dir, true, None)?;
         let cut = store.cut_record;
         Ok(Some((store, cut)))
+    }
+
+    /// [`FileStore::look`], refused when a file no longer begins with what was read `before`; what this look reads is added to it, also
+    /// when the look is refused. A ledger that is gone is read as one whose files are empty.
+    pub fn look_after(
+        dir: &Path,
+        before: &mut ReadBefore,
+    ) -> Result<Option<(FileStore, bool)>, LedgerError> {
+        let store = FileStore::open_after(dir, true, before)?;
+        Ok(store.map(|s| {
+            let cut = s.cut_record;
+            (s, cut)
+        }))
+    }
+
+    /// [`FileStore::open_if_there`], refused like [`FileStore::look_after`].
+    pub fn open_if_there_after(
+        dir: &Path,
+        before: &mut ReadBefore,
+    ) -> Result<Option<FileStore>, LedgerError> {
+        FileStore::open_after(dir, false, before)
+    }
+
+    fn open_after(
+        dir: &Path,
+        looking: bool,
+        before: &mut ReadBefore,
+    ) -> Result<Option<FileStore>, LedgerError> {
+        if !FileStore::is_there(dir)? {
+            before.take(0, b"")?;
+            before.take(1, b"")?;
+            return Ok(None);
+        }
+        FileStore::open_reading(dir, looking, Some(before)).map(Some)
     }
 
     /// How long `records.log` and `checkpoints.log` were at one and the same moment, while another program may be writing: the
@@ -1259,7 +1325,11 @@ impl FileStore {
         self.core.prefix_root(n)
     }
 
-    fn open_reading(dir: &Path, looking: bool) -> Result<FileStore, LedgerError> {
+    fn open_reading(
+        dir: &Path,
+        looking: bool,
+        mut before: Option<&mut ReadBefore>,
+    ) -> Result<FileStore, LedgerError> {
         if !dir.is_dir() {
             return Err(LedgerError::Io("the store directory does not exist".into()));
         }
@@ -1281,7 +1351,7 @@ impl FileStore {
                 poisoned: false,
             };
             let mut read = [None; 3];
-            let e = match store.load_into(&mut read) {
+            let e = match store.load_into(&mut read, before.as_deref_mut()) {
                 Ok(()) => {
                     store.read = read;
                     return Ok(store);
@@ -1444,14 +1514,18 @@ impl FileStore {
     }
 
     fn load(&mut self) -> Result<(), LedgerError> {
-        self.load_into(&mut [None; 3])
+        self.load_into(&mut [None; 3], None)
             .map_err(LoadError::into_inner)
     }
 
     /// Load the three files in order; `read` gets the byte length read from each (`None` for a file not reached).
-    fn load_into(&mut self, read: &mut [Option<u64>; 3]) -> Result<(), LoadError> {
+    fn load_into(
+        &mut self,
+        read: &mut [Option<u64>; 3],
+        before: Option<&mut ReadBefore>,
+    ) -> Result<(), LoadError> {
         if self.looking {
-            return self.load_look(read);
+            return self.load_look(read, before);
         }
         // the files are read in the reverse of the order they are written in (records, then the checkpoint over them, then what
         // witnesses say about it), so a line read here never refers to one that a later read of an earlier file misses. They are
@@ -1471,13 +1545,24 @@ impl FileStore {
             &mut read[0],
             self.read_only,
         );
+        if let Some(before) = before {
+            for (f, text) in [(0, &recs), (1, &cps)] {
+                if let Ok(text) = text {
+                    before.take(f, text.as_bytes()).map_err(LoadError::Fixed)?;
+                }
+            }
+        }
         self.load_checked(&recs?, &cps?, wits)
     }
 
     /// The files of a ledger that another program may be writing, both as they were at one [`FileStore::moment`], when that program had
     /// one record at most without a checkpoint. What comes later is the same as what comes just after the look. A last record line that
     /// was cut at that moment is left out, and `cut_record` says so.
-    fn load_look(&mut self, read: &mut [Option<u64>; 3]) -> Result<(), LoadError> {
+    fn load_look(
+        &mut self,
+        read: &mut [Option<u64>; 3],
+        mut before: Option<&mut ReadBefore>,
+    ) -> Result<(), LoadError> {
         // read before the moment, so that no statement is about a longer ledger
         let wits = file_text(&self.dir.join(LEDGER_FILES[2]), &mut read[2], true);
         let moment = FileStore::moment(&self.dir, LINE_IDLE_WAITS).map_err(LoadError::Fixed)?;
@@ -1490,9 +1575,15 @@ impl FileStore {
         #[cfg(test)]
         look_tests::begun();
         let cps = first_bytes(&self.dir.join(LEDGER_FILES[1]), checkpoints)?;
+        if let Some(before) = before.as_deref_mut() {
+            before.take(1, cps.as_bytes()).map_err(LoadError::Fixed)?;
+        }
         #[cfg(test)]
         look_tests::between();
         let mut recs = first_bytes(&self.dir.join(LEDGER_FILES[0]), records)?;
+        if let Some(before) = before {
+            before.take(0, recs.as_bytes()).map_err(LoadError::Fixed)?;
+        }
         let whole = recs.rfind('\n').map_or(0, |i| i + 1);
         self.cut_record = whole < recs.len();
         recs.truncate(whole);
@@ -2279,6 +2370,66 @@ mod look_tests {
         let (r, c) = (lines("records.log"), lines("checkpoints.log"));
         (d, r, c)
     }
+    /// Every reading adds what it read, also one that is refused, and the next one has to find it.
+    #[test]
+    fn rb1_what_was_read_before_is_the_beginning_of_the_file_or_the_opening_is_refused() {
+        let half = |line: &str| line[..line.len() / 2].to_string();
+        for looking in [true, false] {
+            let (d, r, c) = ledger("before", 5);
+            let hold = |records: String, checkpoints: String| {
+                fs::write(d.join("records.log"), records).unwrap();
+                fs::write(d.join("checkpoints.log"), checkpoints).unwrap();
+            };
+            let opened = |before: &mut ReadBefore| {
+                let r = FileStore::open_after(&d, looking, before);
+                (r.is_ok(), before.gone())
+            };
+            // records and half a record, then what an honest writer goes on with, or something else
+            let first = r[..3].concat() + &half(&r[3]);
+            for (records, checkpoints, stays) in [
+                (first.clone(), c[..3].concat(), true),
+                (r[..4].concat(), c[..4].concat(), true),
+                (r.concat(), c.concat(), true),
+                (r[..3].concat(), c[..3].concat(), false),
+                (
+                    r[..3].concat() + &half(&half(&r[3])),
+                    c[..3].concat(),
+                    false,
+                ),
+                (
+                    r[..3].concat() + "ff" + &half(&r[3]) + "\n",
+                    c[..3].concat(),
+                    false,
+                ),
+                (first.clone(), c[..2].concat(), false),
+                (String::new(), String::new(), false),
+            ] {
+                let mut before = ReadBefore::default();
+                hold(first.clone(), c[..3].concat());
+                assert_eq!(opened(&mut before), (looking, false));
+                hold(records, checkpoints);
+                assert_eq!(opened(&mut before).1, !stays, "{looking}");
+            }
+            // what the second reading added counts at the third
+            let mut before = ReadBefore::default();
+            for (n, stays) in [(3, true), (4, true), (3, false)] {
+                hold(r[..n].concat(), c[..n].concat());
+                assert_eq!(opened(&mut before), (stays, !stays));
+            }
+            // half a checkpoint line may be moved aside; the record it was for is held by itself
+            let mut before = ReadBefore::default();
+            hold(r[..4].concat(), c[..3].concat() + &half(&c[3]));
+            assert_eq!(opened(&mut before), (false, false));
+            hold(r[..4].concat(), c[..3].concat());
+            assert!(!opened(&mut before).1, "{looking}");
+            hold(r[..4].concat(), c[..4].concat());
+            assert_eq!(opened(&mut before), (true, false));
+            // the folder itself is gone
+            fs::rename(&d, d.with_extension("away")).unwrap();
+            assert_eq!(opened(&mut before), (false, true));
+        }
+    }
+
     /// A look at the first `records` records and `checkpoints` checkpoints, and `cut` after them; meanwhile the writer goes on until
     /// 10 records stand under 9 checkpoints. Records, checkpoints, whether a line was cut.
     fn looked(tag: &str, records: usize, checkpoints: usize, half: bool) -> (usize, usize, bool) {

@@ -1166,3 +1166,327 @@ fn killed_repair(x: &mut u64, kind: &str, round: usize) -> &'static str {
     }
     at
 }
+
+/// The lines of a file of the ledger, each with its newline.
+fn lines(p: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(p).unwrap();
+    text.split_inclusive('\n').map(str::to_string).collect()
+}
+fn add(p: &Path, line: &str) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(p).unwrap();
+    f.write_all(line.as_bytes()).unwrap();
+}
+fn a_little_later() {
+    std::thread::sleep(std::time::Duration::from_millis(40));
+}
+
+#[test]
+fn ar26_a_read_beside_a_writer_waits_for_the_checkpoint_that_is_on_its_way() {
+    for kind in KINDS {
+        let (n, ask, _) = with_last(kind);
+        let whole = n.files();
+        let cp = n.file("checkpoints.log");
+        let last = lines(&cp).pop().unwrap();
+        cut_last_line(&cp, 0);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                a_little_later();
+                add(&cp, &last);
+            });
+            match (kind, n.gate(1, NOW + 3)) {
+                ("approve", GateDecision::Allowed { request_id, .. }) => {
+                    assert_eq!(request_id, ask.request_id);
+                }
+                ("approve", d) => panic!("{d:?}"),
+                (_, d) => assert_eq!(d, in_force(kind), "{kind}"),
+            }
+        });
+        assert!(n.files() == whole, "{kind}: a read changed the ledger");
+    }
+}
+
+/// The denial is written while the request still lacks its checkpoint.
+#[test]
+fn ar27_a_denial_that_arrives_during_the_looks_counts() {
+    let (n, ask, _) = with_last("request");
+    n.send(&n.event("deny", &ask, NOW + 3), NOW + 3).unwrap();
+    let (rec, cp) = (n.file("records.log"), n.file("checkpoints.log"));
+    let (r, c) = (lines(&rec), lines(&cp));
+    std::fs::write(&rec, r[..2].concat()).unwrap();
+    std::fs::write(&cp, c[..1].concat()).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            a_little_later();
+            // at no moment does a checkpoint cover the request and every record
+            add(&rec, &r[2]);
+            add(&cp, &c[1]);
+            a_little_later();
+            add(&cp, &c[2]);
+        });
+        assert_eq!(n.gate(1, NOW + 4), in_force("deny"));
+    });
+}
+
+/// Every look meets a record without its checkpoint: refused as before, and never answered from the part that has one.
+#[test]
+fn ar28_a_ledger_that_is_never_whole_is_refused_and_not_read_in_part() {
+    let n = Node::new();
+    for i in 0..40 {
+        n.send(&n.event("request", &n.ask(i, NOW), NOW), NOW)
+            .unwrap();
+    }
+    let (rec, cp) = (n.file("records.log"), n.file("checkpoints.log"));
+    let (r, c) = (lines(&rec), lines(&cp));
+    std::fs::write(&rec, r[..3].concat()).unwrap();
+    std::fs::write(&cp, c[..2].concat()).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for i in 3..40 {
+                a_little_later();
+                add(&rec, &r[i]);
+                add(&cp, &c[i - 1]);
+            }
+        });
+        let e = approvals_state(&n.dir, NOW).unwrap_err().to_string();
+        assert!(e.contains("does not cover every record"), "{e}");
+    });
+}
+
+/// What a checkpoint counted at one look is gone at the next: an older ledger, or none, was put in its place, and a use or a denial that
+/// stood in it is not passed over.
+#[test]
+fn ar29_a_ledger_that_is_changed_for_an_older_one_during_the_looks_is_refused() {
+    for older in [true, false] {
+        let (n, ask, _) = with_last("approve");
+        n.send(&n.event("consume", &ask, NOW + 3), NOW + 3).unwrap();
+        n.send(&n.event("request", &n.ask(2, NOW + 3), NOW + 3), NOW + 3)
+            .unwrap();
+        let (at, other) = (n.dir.join("approvals"), n.dir.join("older"));
+        std::fs::create_dir(&other).unwrap();
+        for f in ["records.log", "checkpoints.log"] {
+            std::fs::write(other.join(f), lines(&at.join(f))[..3].concat()).unwrap();
+        }
+        cut_last_line(&n.file("checkpoints.log"), 0);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                a_little_later();
+                std::fs::rename(&at, n.dir.join("moved-away")).unwrap();
+                if older {
+                    std::fs::rename(&other, &at).unwrap();
+                }
+            });
+            let seen = approvals_state(&n.dir, NOW + 4);
+            assert!(seen.is_err(), "{older}: {seen:?}");
+        });
+    }
+}
+
+/// The use of an approval is written while the approval still lacks its checkpoint: it is not open any more.
+#[test]
+fn ar30_a_use_that_arrives_during_the_looks_counts() {
+    let (n, ask, _) = with_last("approve");
+    n.send(&n.event("consume", &ask, NOW + 3), NOW + 3).unwrap();
+    let (rec, cp) = (n.file("records.log"), n.file("checkpoints.log"));
+    let (r, c) = (lines(&rec), lines(&cp));
+    std::fs::write(&rec, r[..3].concat()).unwrap();
+    std::fs::write(&cp, c[..2].concat()).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            a_little_later();
+            // at no moment does a checkpoint cover the approval and every record
+            add(&rec, &r[3]);
+            add(&cp, &c[2]);
+            a_little_later();
+            add(&cp, &c[3]);
+        });
+        assert_eq!(n.gate(1, NOW + 4), in_force("consume"));
+    });
+}
+
+/// An approval, dated `at`, of subject 1 and three requests after it, taken back to where the approval has no checkpoint. What is returned writes the rest
+/// in steps of 300 ms, and at no moment before the last one does a checkpoint cover every record.
+fn slowly(at: u64) -> (Node, impl FnOnce()) {
+    let (n, _, _) = with_last_at("approve", at);
+    for i in 2..5 {
+        n.send(&n.event("request", &n.ask(i, at + 3), at + 3), at + 3)
+            .unwrap();
+    }
+    let (rec, cp) = (n.file("records.log"), n.file("checkpoints.log"));
+    let (r, c) = (lines(&rec), lines(&cp));
+    std::fs::write(&rec, r[..3].concat()).unwrap();
+    std::fs::write(&cp, c[..2].concat()).unwrap();
+    let writes = move || {
+        for i in 3..6 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            add(&rec, &r[i]);
+            add(&cp, &c[i - 1]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        add(&cp, &c[5]);
+    };
+    (n, writes)
+}
+
+/// What a person is shown is of the moment at which the ledger was whole, not of the one at which the first look began.
+#[test]
+fn ar31_an_approval_that_runs_out_during_the_looks_is_not_shown_as_open() {
+    let last_second = clock() + 2;
+    let (n, writes) = slowly(last_second - 3600);
+    while clock() < last_second {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let shown = std::thread::scope(|s| {
+        s.spawn(writes);
+        std::process::Command::new(env!("CARGO_BIN_EXE_entropa-gate"))
+            .args(["work", "request", "--dir", n.dir.to_str().unwrap()])
+            .output()
+            .unwrap()
+    });
+    assert!(shown.status.success(), "{shown:?}");
+    let text = String::from_utf8(shown.stdout).unwrap();
+    assert!(!text.contains("approved by"), "{text}");
+}
+
+#[test]
+fn ar32_an_approver_who_is_revoked_during_the_looks_opens_nothing() {
+    let (n, writes) = slowly(NOW);
+    std::thread::scope(|s| {
+        s.spawn(writes);
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            n.people(Some(100));
+        });
+        let said = n.gate(1, NOW + 4);
+        assert_eq!(said, GateDecision::Blocked(BlockReason::ApproverRevoked));
+    });
+}
+
+/// Another ledger of the same node, with as many records: it is not the one that was looked at first.
+#[test]
+fn ar33_a_ledger_that_is_changed_for_another_one_during_the_looks_is_refused() {
+    let (n, _, _) = with_last("consume");
+    let (at, other, away) = (
+        n.dir.join("approvals"),
+        n.dir.join("other"),
+        n.dir.join("moved-away"),
+    );
+    std::fs::rename(&at, &away).unwrap();
+    for i in 11..15 {
+        n.send(&n.event("request", &n.ask(i, NOW), NOW), NOW)
+            .unwrap();
+    }
+    std::fs::rename(&at, &other).unwrap();
+    std::fs::rename(&away, &at).unwrap();
+    cut_last_line(&n.file("checkpoints.log"), 0);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            a_little_later();
+            std::fs::rename(&at, &away).unwrap();
+            std::fs::rename(&other, &at).unwrap();
+        });
+        let e = approvals_state(&n.dir, NOW + 4).unwrap_err().to_string();
+        assert!(e.contains("no longer there"), "{e}");
+        assert!(e.contains("a person has to look"), "{e}");
+    });
+    // at rest it is a whole ledger
+    assert_eq!(read_approvals(&n.dir).unwrap().len(), 4);
+}
+
+/// Takes the ledger of `n` back to records `there` with the first `counted` checkpoints, exchanges the files that are given while a read
+/// waits, and gives what that read says.
+fn exchanged(n: &Node, there: &str, counted: usize, older: &[(&str, String)]) -> String {
+    let (rec, cp) = (n.file("records.log"), n.file("checkpoints.log"));
+    std::fs::write(&rec, there).unwrap();
+    std::fs::write(&cp, lines(&cp)[..counted].concat()).unwrap();
+    for (f, text) in older {
+        std::fs::write(n.dir.join(f), text).unwrap();
+    }
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            a_little_later();
+            for (f, _) in older {
+                std::fs::rename(n.dir.join(f), n.file(f)).unwrap();
+            }
+        });
+        match approvals_state(&n.dir, NOW + 5) {
+            Ok(_) => format!("an answer: {:?}", n.gate(1, NOW + 5)),
+            Err(e) => e.to_string(),
+        }
+    })
+}
+
+/// What a read had before it once is still there at every later look, also when no checkpoint counted it yet.
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn ar34_what_a_read_saw_without_a_checkpoint_is_still_there_or_it_does_not_answer() {
+    for kind in ["consume", "deny"] {
+        for case in ["whole", "half", "one more", "both files", "a shorter half"] {
+            let (n, _, _) = with_last(kind);
+            n.send(&n.event("request", &n.ask(2, NOW + 3), NOW + 3), NOW + 3)
+                .unwrap();
+            let r = lines(&n.file("records.log"));
+            let c = lines(&n.file("checkpoints.log"));
+            let last = r.len() - 2;
+            let before = r[..last].concat();
+            let half = &r[last][..r[last].len() / 2];
+            let there = match case {
+                "half" | "a shorter half" => format!("{before}{half}"),
+                "one more" => r.concat(),
+                _ => r[..=last].concat(),
+            };
+            let mut older = vec![("records.log", before.clone())];
+            if case == "a shorter half" {
+                older[0].1 += &half[..half.len() / 2];
+            }
+            if case == "both files" {
+                older.push(("checkpoints.log", c[..last].concat()));
+            }
+            let said = exchanged(&n, &there, last, &older);
+            assert!(said.contains("no longer there"), "{kind}, {case}: {said}");
+            assert!(said.contains("sk again"), "{kind}, {case}: {said}");
+        }
+    }
+}
+
+/// The same for the checkpoints: one that was read stands there at every later look, whatever the records do.
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn ar35_a_checkpoint_that_was_read_is_still_there_or_the_read_does_not_answer() {
+    let (n, _, _) = with_last("consume");
+    let (r, c) = (
+        lines(&n.file("records.log")),
+        lines(&n.file("checkpoints.log")),
+    );
+    // the same records under other checkpoints: the one over the third record is not in it
+    let other = [&c[0][..], &c[1], &c[3]].concat();
+    let said = exchanged(&n, &r.concat(), 3, &[("checkpoints.log", other)]);
+    assert!(said.contains("no longer there"), "{said}");
+}
+
+/// A line that was half written at a look, gets its end and then its checkpoint: what was read is still there, and it is an answer.
+// Unix only: makes a node key, and key files are refused off Unix
+#[cfg(unix)]
+#[test]
+fn ar36_a_line_that_is_finished_during_the_looks_is_an_answer() {
+    for kind in ["consume", "deny"] {
+        let (n, _, _) = with_last(kind);
+        let whole = n.files();
+        let (rec, cp) = (n.file("records.log"), n.file("checkpoints.log"));
+        let (r, c) = (lines(&rec).pop().unwrap(), lines(&cp).pop().unwrap());
+        cut_last_line(&rec, r.len() / 2);
+        cut_last_line(&cp, 0);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                a_little_later();
+                add(&rec, &r[r.len() / 2..]);
+                a_little_later();
+                add(&cp, &c);
+            });
+            assert_eq!(n.gate(1, NOW + 4), in_force(kind));
+        });
+        assert!(n.files() == whole, "{kind}: a read changed the ledger");
+    }
+}
