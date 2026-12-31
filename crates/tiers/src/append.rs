@@ -71,6 +71,14 @@ struct Checked {
     hash: blake3::Hash,
 }
 
+/// The record of a line, which must be as this program writes it: the readers take no other.
+fn record_of(line: &str) -> Result<Vec<u8>, String> {
+    hex::decode(line)
+        .ok()
+        .filter(|b| !b.is_empty() && hex::encode(b) == line)
+        .ok_or_else(|| "a record line is not lower-case hex: a person must look at it".to_string())
+}
+
 fn io(what: &str, e: std::io::Error) -> String {
     format!("{what}: {:?}", e.kind())
 }
@@ -173,6 +181,20 @@ impl IncrementalLedger {
             .clone()
     }
 
+    /// Both files can be written, looked at before anything is saved, cut or written: a caller that asks again and again while one cannot
+    /// leaves nothing behind. A file that is not there is made by the first append.
+    fn check_writable(&self) -> Result<(), String> {
+        for n in ["records.log", "checkpoints.log"] {
+            let at = self.ledger_dir().join(n);
+            match std::fs::OpenOptions::new().append(true).open(at) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io(n, e)),
+            }
+        }
+        Ok(())
+    }
+
     /// Read both files into a fresh state; a record without a checkpoint is set aside.
     fn rebuild(&self) -> Result<(State, bool), String> {
         let d = self.ledger_dir();
@@ -209,9 +231,9 @@ impl IncrementalLedger {
         // checkpoint by another key or a damaged signature is refused here, before anything is signed over it
         let mut tlog = TransparencyLog::new();
         let mut root_at_covered = None;
-        for line in rec_text.lines() {
-            let bytes = hex::decode(line).map_err(|_| "a record line is not hex".to_string())?;
-            tlog.append(&bytes);
+        // not `lines`, which takes a carriage return away
+        for line in rec_text.split_terminator('\n') {
+            tlog.append(&record_of(line)?);
             if tlog.len() == covered {
                 root_at_covered = tlog.root();
             }
@@ -234,7 +256,7 @@ impl IncrementalLedger {
         let repaired = tlog.len() > covered;
         if repaired {
             self.check_uncovered(&rec_text, covered)?;
-            let side = entropa_ledger::set_lines_aside(&d, covered, 1)
+            let side = entropa_ledger::set_lines_aside(&d, covered, 1, true)
                 .map_err(|e| format!("records.log: {e:?}"))?;
             self.set_aside
                 .lock()
@@ -243,10 +265,8 @@ impl IncrementalLedger {
                     "set aside 1 record written but never covered by a checkpoint (never acknowledged), saved to {side}"
                 ));
             tlog = TransparencyLog::new();
-            for line in rec_text.lines().take(covered) {
-                tlog.append(
-                    &hex::decode(line).map_err(|_| "a record line is not hex".to_string())?,
-                );
+            for line in rec_text.split_terminator('\n').take(covered) {
+                tlog.append(&record_of(line)?);
             }
         }
         Ok((
@@ -295,14 +315,10 @@ impl IncrementalLedger {
         let (Some(line), None) = (tail.next(), tail.next()) else {
             return look("more than one record has no checkpoint");
         };
-        if rec_text
-            .lines()
-            .take(covered)
-            .any(|l| l.eq_ignore_ascii_case(line))
-        {
+        if rec_text.lines().take(covered).any(|l| l == line) {
             return look("the record without a checkpoint is one that is covered already");
         }
-        let bytes = hex::decode(line).map_err(|_| "a record line is not hex".to_string())?;
+        let bytes = record_of(line)?;
         let own = decode_record(&bytes).is_ok_and(|(payload, _)| {
             verify_event(&payload, &self.signer.pubkey_hex()).is_ok_and(|e| {
                 encode_record(&payload, Some(e.fields.kind.as_str())).is_ok_and(|b| b == bytes)
@@ -333,6 +349,7 @@ impl IncrementalLedger {
     pub fn repair(&self) -> Result<bool, String> {
         let _lock = self.lock()?;
         let mut guard = self.cached_state();
+        self.check_writable()?;
         let (st, repaired) = self.rebuild()?;
         *guard = Some(st);
         Ok(repaired)
@@ -342,6 +359,7 @@ impl IncrementalLedger {
     pub fn append_event(&self, fields: &EventFields) -> Result<usize, String> {
         let _lock = self.lock()?;
         let mut guard = self.cached_state();
+        self.check_writable()?;
         let now = self.files_now()?;
         // the cached state is taken out for the whole append and put back only after both lines are written: any early return
         // or panic on the way leaves no cache, and the next append rebuilds it from the files
