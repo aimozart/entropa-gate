@@ -2,7 +2,7 @@
 
 Each run below used a set that was run once and is spent: it is never reused, and nothing was tuned after the run. Where part of a set was run again, the row says so under its flaws (INS-3 is the example). Everything is **tested against** the frozen code of the day. A failed bar is reported as failed. The data file this page is generated from is checked against the original reports before it is written; the page is regenerated from it, not typed. Most of those reports are kept in our private repository and the generator is not public, so a reader cannot repeat that check today. Public: the pre-registration, summary and counts-only report of round T1, in docs/research of the public repository. A row that says it was checked against less than a report was not checked against one.
 
-29 runs, 146 bars, 29 failed bars. [evidence: docs/results/results.json]
+30 runs, 147 bars, 29 failed bars. [evidence: docs/results/results.json]
 
 ## Failed bars
 
@@ -37,6 +37,13 @@ Each run below used a set that was run once and is spent: it is never reused, an
 - A4c, needs_human recall: 7/100 missed (bar: 0 missed (recall 1.0)) - FAILED. [evidence: docs/results/results.json]
 
 ## All runs
+
+### L2: Ledger tamper, sealed round 2
+
+- Date 2026-12-30, 603 cases, set spent. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): Our own new set, written after round L1 had failed and the rule for checkpoint lines had been made stricter: this is not an outside test. [evidence: docs/results/results.json]
+- Flaw in the set (not counted against the code): Spacing in an anchor file is accepted by design and was counted so before the run; in L1 it was counted as a failure. [evidence: docs/results/results.json]
+- changed ledgers or anchors accepted: 0/585 accepted wrongly (bar: 0 accepted) - passed. [evidence: docs/results/results.json]
 
 ### EG-13: Egress Guard, sealed round 13 (broad harmless prose)
 
