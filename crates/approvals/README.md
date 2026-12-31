@@ -41,12 +41,29 @@ let state = replay(&log, &directory, now + 2);
 let policy = AttestationPolicy { accepted_for: vec![] };
 let decision = check(&state, ActionClass::Delete, &subject, now + 2, &policy);
 assert!(matches!(decision, GateDecision::Allowed { .. }));
+
+// the use is recorded first, and only when it counts does the agent act
+let used = sign(&agent, &Event::consume(&agent_id, now + 2, &request.event.request_id))?;
+let mut next = log.clone();
+let index = append_event(&mut next, &used)?;
+let state = replay(&next, &directory, now + 2);
+if state.rejected.iter().any(|r| r.index == index) {
+    return Ok(()); // refused: no action, and nothing is recorded
+}
+log = next;
+assert_eq!(log.len(), 3);
+// ... act here ...
+let decision = check(&state, ActionClass::Delete, &subject, now + 3, &policy);
+assert_eq!(decision, GateDecision::Blocked(BlockReason::AlreadyUsed)); // once
 # Ok(())
 # }
 ```
 
 ## Limits
 
+- `Allowed` is not yet leave to act: record the use first, and act only when it is recorded. A refused use means no action.
+- An event that the replay rejects shuts the request it names (`unsettled`). Ask `replay` whether an event counts before you keep it, as
+  above; a log that takes every event lets anybody shut a request.
 - The log records approvals; it is not an authority on its own. Whoever holds the directory decides who may approve what.
 - A decision can be attested by a listed actor on behalf of a person who holds no key. That is weaker than the person's own
   signature, and the gate accepts it only for the classes the caller's policy lists.

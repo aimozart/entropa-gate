@@ -259,7 +259,8 @@ impl Event {
             },
         }
     }
-    /// A consume event.
+    /// A consume event: the use of an approval, once. The requester records it before it acts, and acts only when it is recorded: a use that is
+    /// refused means no action.
     pub fn consume(actor: &str, ts: u64, request_id: &str) -> Event {
         Event {
             version: 1,
@@ -366,6 +367,16 @@ pub struct State {
     /// Records that looked like approval events but were not valid.
     pub rejected: Vec<Rejected>,
     pub(crate) requests: Vec<replay::ReqState>,
+    /// For a request id: the first event naming it that was rejected.
+    pub(crate) unsettled: BTreeMap<String, Rejected>,
+}
+
+impl State {
+    /// The first event that names this request and does not count, because of which it is never open. Undo the change of the directory that
+    /// did it, or ask again.
+    pub fn unsettled_by(&self, request_id: &str) -> Option<&Rejected> {
+        self.unsettled.get(request_id)
+    }
 }
 
 /// Which action classes accept an attestation. The hard-rule classes (delete, spend, publish,
@@ -409,4 +420,7 @@ pub enum BlockReason {
     SubjectMismatch,
     /// Approved only by attestation, which this class does not accept.
     AttestationNotAccepted,
+    /// It would be open, but an event that names this request does not count ([`State::unsettled_by`]), most often because the directory was
+    /// changed after it was recorded. What it said is not known to be wrong, so the request stays shut.
+    Unsettled,
 }

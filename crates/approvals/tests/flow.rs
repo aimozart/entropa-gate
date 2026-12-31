@@ -181,10 +181,10 @@ fn r8_the_first_valid_decision_is_final() {
     let d = f.deny_by(&f.owner, &f.owner_id, &rid, DEC_TS + 1);
     let approve_first = replay(&log_with(&[req.clone(), a.clone(), d.clone()]), &f.dir, NOW);
     assert_eq!(reasons(&approve_first), vec![(2, RejectReason::Superseded)]);
-    assert!(matches!(
+    assert_eq!(
         gate(&approve_first, ActionClass::Delete, "s1"),
-        GateDecision::Allowed { .. }
-    ));
+        GateDecision::Blocked(Unsettled)
+    );
     let deny_first = replay(&log_with(&[req, d, a]), &f.dir, NOW);
     assert_eq!(reasons(&deny_first), vec![(2, RejectReason::Superseded)]);
     assert_eq!(

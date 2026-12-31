@@ -29,6 +29,9 @@ The rest is left exactly as it is, and `entropa-gate work approve` answers one o
 - `verify failed: the last approvals checkpoint does not cover every record`: more than one record without a checkpoint, or one that would
   not be recorded today. The reason stands in the message. `revoked` there means that the signer's key was revoked meanwhile, from that event on or
   earlier: if the event is a `deny`, let another approver deny the request in step 6 below.
+  When the approvals directory was changed after the stop, there is a shorter way for a `deny` or a `consume`: put the directory of before back
+  (`entropa-gate work directory`), send the next event, which finishes the one that waited, and then make the change again. Until one of the two
+  is done the node takes no event.
 - `verify failed: the approvals ledger does not match its checkpoints or is malformed`: usually a record line that was cut.
 
 Either can also mean that somebody changed the files: the steps below then end at step 3 or 6, and the ledger is not to be repaired but

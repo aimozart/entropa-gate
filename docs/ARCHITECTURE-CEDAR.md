@@ -23,7 +23,7 @@ S4 combines them so that an action runs only if the policy permits it **and**, f
 | action `Action::"<class>"` | the eight approval classes (`delete`, `spend`, `publish`, `merge`, `deploy`, `direction`, `policy_change`, `credentials_change`) plus non-guarded ones: `read_log`, `append_record`, `call_tool` (D1) |
 | resource `Subject::"<subject hash>"` | the exact thing acted on; attribute `kind` (command, file, resource-list, diff) |
 | context | `{ now: long, env: "dev"\|"prod", approval: { state, attested, approver_role } }` |
-`approval.state` is one of `none`, `pending`, `denied`, `expired`, `used`, `approved`, `attestation_only`, derived from the approvals gate result (section 4). A hand-written schema (`policies/entropa.cedarschema`) fixes these types; every policy is validated against it at load (strict validation), as AgentCore does with its generated schema (D7).
+`approval.state` is one of `none`, `pending`, `denied`, `expired`, `used`, `approved`, `attestation_only`, `unsettled`, derived from the approvals gate result (section 4). A hand-written schema (`policies/entropa.cedarschema`) fixes these types; every policy is validated against it at load (strict validation), as AgentCore does with its generated schema (D7).
 
 ## 4. How the two gates combine
 Evaluation order for one request (principal, action class, subject hash, context facts):

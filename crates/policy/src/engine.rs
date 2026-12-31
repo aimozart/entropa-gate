@@ -394,6 +394,7 @@ fn approval_summary(gate: &GateDecision) -> (&'static str, bool) {
         GateDecision::Allowed { attested: true, .. } => ("attestation_only", true),
         GateDecision::Blocked(b) => match b {
             BlockReason::NoRequest | BlockReason::SubjectMismatch => ("none", false),
+            BlockReason::Unsettled => ("unsettled", false),
             BlockReason::Pending => ("pending", false),
             BlockReason::Denied => ("denied", false),
             BlockReason::Expired => ("expired", false),
