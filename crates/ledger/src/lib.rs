@@ -65,7 +65,7 @@ pub use raw::{
 };
 pub use store::{
     fingerprint, header_is_lost, set_lines_aside, too_many_uncovered, FileStore, Fingerprint,
-    Found, LedgerStore, MemoryStore, WarmWriter, HOLDS_VERSION_2,
+    Found, LedgerStore, MemoryStore, WarmWriter, HELD_ELSEWHERE, HOLDS_VERSION_2,
 };
 pub use vocab::{
     ControlCode, Decision, Handle, Kind, LabelCode, Provider, ReasonCode, RoleCode, Severity,

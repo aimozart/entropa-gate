@@ -5,8 +5,8 @@ use crate::lease::{Lease, LeaseConfig, SystemClock};
 use crate::lease_gcs::GcsStore;
 use crate::{
     ask_witnesses, export_built, plan_sync, shared_signer_for, snapshot, verify_council_with,
-    verify_evidence_with, verify_with, witness_urls_from_env, write_back, write_checked, Ledger,
-    SharedSigner, WitnessReply, WriteError,
+    verify_evidence_with, verify_with, witness_urls_from_env, write_back, write_checked_waiting,
+    Ledger, SharedSigner, WitnessReply, WriteError,
 };
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
@@ -14,11 +14,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use entropa_core::{CheckpointSigner, SignError};
+use entropa_nodecore::{Met, Waits};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tower_http::timeout::RequestBodyTimeoutLayer;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
@@ -66,6 +67,8 @@ struct Node {
     reads: Arc<tokio::sync::Semaphore>,
     /// Held by the one export that is asking the witnesses; another export meanwhile does not ask them again.
     witness_flight: Arc<std::sync::Mutex<()>>,
+    /// For each ledger, whether its lock was met held by another program. Used under the writer only.
+    held: Arc<std::sync::Mutex<[Option<Held>; 3]>>,
 }
 
 /// A step run inside each verify or export while its copy of the ledger exists (tests hold reads there).
@@ -79,8 +82,64 @@ enum Refused {
     NoLease,
     /// The request was refused; its text goes back to the caller.
     Request(String),
+    /// Another program holds the ledger's lock, and the writes have waited for [`HELD_FOR`].
+    Busy,
     /// The node failed (store, files, signer); its text goes to the operator's log only.
     Internal(String),
+}
+
+/// How long the writes that meet a ledger's lock held by another program wait for it, in all and not each,
+const HELD_FOR: Duration = Duration::from_secs(5);
+/// asking this long apart.
+const HELD_WAIT: Duration = Duration::from_millis(100);
+/// When no write has met it for this long, the next one that does begins a time of its own.
+const HELD_QUIET: Duration = Duration::from_secs(1);
+/// The answer after that time, and the seconds the caller is told to wait.
+const HELD_BODY: &str = "{\"error\":\"another program is writing this ledger, retry later\"}";
+const HELD_RETRY_AFTER: &str = "1";
+
+/// How long writes have waited for the lock of one ledger, and when the last one met it held.
+#[derive(Clone, Copy)]
+struct Held {
+    waited: Duration,
+    last: Instant,
+}
+
+/// Counts the wait of one write; every request that waits for the writer meanwhile goes on with the same count. A signature that takes
+/// long between two waits of a write is no waiting.
+fn waited(held: &mut Option<Held>, this_write_waited: bool, now: Instant) -> Duration {
+    let so_far = held.map_or(Duration::ZERO, |h| match now - h.last {
+        gap if gap < HELD_QUIET => h.waited + gap,
+        _ if this_write_waited => h.waited,
+        _ => Duration::ZERO,
+    });
+    *held = Some(Held {
+        waited: so_far,
+        last: now,
+    });
+    so_far
+}
+
+#[cfg(test)]
+mod waited_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_time_between_two_waits_counts() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut held = None;
+        let mut ask = |first: bool, ms: u64| waited(&mut held, !first, at(ms)).as_millis();
+        assert_eq!(ask(true, 0), 0);
+        assert_eq!(ask(false, 100), 100);
+        assert_eq!(ask(false, 1_000), 1_000);
+        // the event was signed meanwhile, for 40 seconds
+        assert_eq!(ask(false, 41_000), 1_000);
+        assert_eq!(ask(false, 41_100), 1_100);
+        // the next write goes on with the count, and one after a quiet time begins its own
+        assert_eq!(ask(true, 41_200), 1_200);
+        assert_eq!(ask(true, 43_000), 0);
+    }
 }
 
 /// Run one write under the writer: the guard is moved into the blocking task, so a cancelled request does not free the
@@ -90,16 +149,22 @@ async fn write_one(
     ledger: Ledger,
     signer: Result<SharedSigner, String>,
     body: String,
-) -> (StatusCode, String) {
+) -> Response {
     let guard = s.write.clone().lock_owned().await;
     let dir = s.dir.clone();
     let lease = s.lease.clone();
+    let held = s.held.clone();
     let done = tokio::task::spawn_blocking(move || {
         let _writer = guard;
-        if let Some(l) = &lease {
-            if !l.may_write() {
-                return Err(Refused::NoLease);
-            }
+        let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+        let held = &mut held[match ledger {
+            Ledger::Decisions => 0,
+            Ledger::Evidence => 1,
+            Ledger::Council => 2,
+        }];
+        let may_write = || lease.as_ref().is_none_or(|l| l.may_write());
+        if !may_write() {
+            return Err(Refused::NoLease);
         }
         let signer = signer.map_err(Refused::Internal)?;
         // signing can take long (a remote key): the lease is checked again after each signature, so after the checkpoint's,
@@ -109,7 +174,29 @@ async fn write_one(
             lease: lease.as_deref(),
             lost: std::sync::atomic::AtomicBool::new(false),
         };
-        write_checked(&dir, ledger, &checked, &body).map_err(|e| {
+        let (mut any, mut stopped) = (false, None);
+        let mut ask_again = |met| {
+            if waited(held, any, Instant::now()) >= HELD_FOR {
+                // a change that was stopped is answered by its own words, which say how it is finished
+                stopped = (met == Met::HeldLock).then_some(Refused::Busy);
+                return false;
+            }
+            any = true;
+            std::thread::sleep(HELD_WAIT);
+            // it may have ended meanwhile, and then nothing is signed
+            if !may_write() {
+                stopped = Some(Refused::NoLease);
+                return false;
+            }
+            true
+        };
+        let mut waits = Waits::while_it(&mut ask_again);
+        let r = write_checked_waiting(&dir, ledger, &checked, &body, &mut waits);
+        if let (Err(_), Some(why)) = (&r, stopped) {
+            return Err(why);
+        }
+        *held = None;
+        r.map_err(|e| {
             if checked.lost.load(std::sync::atomic::Ordering::SeqCst) {
                 return Refused::NoLease;
             }
@@ -120,8 +207,13 @@ async fn write_one(
         })
     })
     .await;
-    match done {
+    let answer = match done {
         Ok(Ok(v)) => (StatusCode::OK, v.to_string()),
+        Ok(Err(Refused::Busy)) => {
+            eprintln!("write refused: {}", entropa_ledger::HELD_ELSEWHERE);
+            let after = [(axum::http::header::RETRY_AFTER, HELD_RETRY_AFTER)];
+            return (StatusCode::SERVICE_UNAVAILABLE, after, HELD_BODY).into_response();
+        }
         Ok(Err(Refused::NoLease)) => (
             StatusCode::SERVICE_UNAVAILABLE,
             "{\"error\":\"no writer lease\"}".to_string(),
@@ -135,7 +227,8 @@ async fn write_one(
             internal()
         }
         Err(_) => internal(),
-    }
+    };
+    answer.into_response()
 }
 
 /// A signer that refuses to hand out a signature once the writer lease no longer allows a write (checked after each
@@ -170,17 +263,17 @@ fn internal() -> (StatusCode, String) {
     )
 }
 
-async fn decision(State(s): State<Shared>, body: String) -> (StatusCode, String) {
+async fn decision(State(s): State<Shared>, body: String) -> Response {
     let signer = s.decisions.clone();
     write_one(s, Ledger::Decisions, signer, body).await
 }
 
-async fn evidence_post(State(s): State<Shared>, body: String) -> (StatusCode, String) {
+async fn evidence_post(State(s): State<Shared>, body: String) -> Response {
     let signer = s.evidence.clone();
     write_one(s, Ledger::Evidence, signer, body).await
 }
 
-async fn council_post(State(s): State<Shared>, body: String) -> (StatusCode, String) {
+async fn council_post(State(s): State<Shared>, body: String) -> Response {
     let signer = s.council.clone();
     write_one(s, Ledger::Council, signer, body).await
 }
@@ -548,6 +641,7 @@ fn router_full(
             pause,
             reads: Arc::new(tokio::sync::Semaphore::new(max_reads)),
             witness_flight: Arc::new(std::sync::Mutex::new(())),
+            held: Arc::default(),
         }))
 }
 

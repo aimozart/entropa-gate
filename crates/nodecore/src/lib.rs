@@ -5,8 +5,8 @@ pub mod opts;
 pub mod owner;
 mod version_2;
 pub use version_2::{
-    append_decision, checked, decision_v2, header_is_there, knows, names_in_force, owner_rules,
-    LedgerV2, NAMES_FIRST, SWITCH_STOPPED,
+    append_decision, append_decision_waiting, checked, decision_v2, header_is_there, knows,
+    names_in_force, owner_rules, LedgerV2, NAMES_FIRST, SWITCH_STOPPED,
 };
 
 use entropa_core::anchor::{sign_v2, AnyCheckpoint, CheckpointV2};
@@ -17,8 +17,8 @@ use entropa_ledger::{
     council_fields, decode_any, encode_event, evidence_fields, is_version_2, platinum_fields,
     sign_event, too_many_uncovered, verify_any, AgentMeta, ControlCode, CouncilStep, Decision,
     EventFields, EvidenceRecord, FileStore, Handle, Kind, LabelCode, LedgerError, LedgerKind,
-    LedgerStore, OwnerRules, PlatinumDecision, Provider, ReasonCode, WarmWriter, HOLDS_VERSION_2,
-    OTHER_KEY_ID,
+    LedgerStore, OwnerRules, PlatinumDecision, Provider, ReasonCode, WarmWriter, HELD_ELSEWHERE,
+    HOLDS_VERSION_2, OTHER_KEY_ID,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -537,6 +537,78 @@ fn append_record(
     result
 }
 
+/// What an append met that passes when another program goes on. Nothing is written then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Met {
+    /// The ledger's lock is held by another program.
+    HeldLock,
+    /// The change to version 2 is begun and not finished: another program is at it, or it was stopped.
+    BegunChange,
+}
+
+/// Whether an append that met one of [`Met`] is tried again. It is asked each time, and waits itself before it says yes. [`Waits::never`]
+/// is what a command does: the first held lock ends the append.
+pub struct Waits<'a>(Option<&'a mut dyn FnMut(Met) -> bool>);
+
+impl<'a> Waits<'a> {
+    /// No waiting: the first held lock ends the append.
+    pub fn never() -> Self {
+        Waits(None)
+    }
+    /// Asks again as long as `says_yes` does.
+    pub fn while_it(says_yes: &'a mut dyn FnMut(Met) -> bool) -> Self {
+        Waits(Some(says_yes))
+    }
+    fn again(&mut self, met: Met) -> bool {
+        self.0.as_mut().is_some_and(|ask| ask(met))
+    }
+    /// Asks `append` again while it meets something that passes.
+    fn append(
+        &mut self,
+        mut append: impl FnMut() -> Result<Receipt, NodeError>,
+    ) -> Result<Receipt, NodeError> {
+        loop {
+            match append() {
+                Err(e) if met(&e).is_some_and(|m| self.again(m)) => {}
+                r => return r,
+            }
+        }
+    }
+    /// Comes back when nobody holds the lock of the ledger at `key`, so that no signature is asked for while somebody does.
+    fn until_free(&mut self, key: &Path) -> Result<(), NodeError> {
+        while self.0.is_some() && FileStore::held_elsewhere(key) {
+            if !self.again(Met::HeldLock) {
+                return Err(not_opened(LedgerError::Io(HELD_ELSEWHERE.into())));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn met(e: &NodeError) -> Option<Met> {
+    match e {
+        NodeError::Store(StoreStage::Open, m) if m.contains(HELD_ELSEWHERE) => Some(Met::HeldLock),
+        NodeError::Verify(m) if m == SWITCH_STOPPED => Some(Met::BegunChange),
+        _ => None,
+    }
+}
+
+/// [`append_of`] for a caller that waits for the ledger's lock: `make` says the event. It is made once to see whether it is refused, and
+/// again when the lock was free, so that its time is not the time before the wait; then it is signed, once. When the lock is taken by
+/// another program meanwhile, the signed event is kept.
+pub fn append_of_waiting(
+    dir: &Path,
+    sub: &str,
+    signer: &dyn CheckpointSigner,
+    make: &dyn Fn() -> Result<EventFields, NodeError>,
+    accept: fn(Kind) -> bool,
+    waits: &mut Waits<'_>,
+) -> Result<Receipt, NodeError> {
+    make()?;
+    waits.until_free(&dir.join(sub))?;
+    append_v1(dir, sub, signer, &make()?, Some(accept), waits)
+}
+
 /// Sign the event, append it to the ledger `dir/sub` with a signed checkpoint (signed BEFORE anything is written).
 pub fn append(
     dir: &Path,
@@ -544,7 +616,7 @@ pub fn append(
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
 ) -> Result<Receipt, NodeError> {
-    append_v1(dir, sub, signer, fields, None)
+    append_v1(dir, sub, signer, fields, None, &mut Waits::never())
 }
 
 /// [`append`] to a ledger that holds the kinds `accept` takes and no others (see [`last_record_is_of`]).
@@ -555,7 +627,7 @@ pub fn append_of(
     fields: &EventFields,
     accept: fn(Kind) -> bool,
 ) -> Result<Receipt, NodeError> {
-    append_v1(dir, sub, signer, fields, Some(accept))
+    append_v1(dir, sub, signer, fields, Some(accept), &mut Waits::never())
 }
 
 fn append_v1(
@@ -564,6 +636,7 @@ fn append_v1(
     signer: &dyn CheckpointSigner,
     fields: &EventFields,
     accept: Option<fn(Kind) -> bool>,
+    waits: &mut Waits<'_>,
 ) -> Result<Receipt, NodeError> {
     #[cfg(feature = "faults")]
     arm_faults();
@@ -574,28 +647,31 @@ fn append_v1(
     .map_err(|e| NodeError::Io(format!("{e:?}")))?;
     let record = encode_record(&payload, Some(label))
         .map_err(|_| NodeError::Invalid("record too large".into()))?;
-    append_record(
-        &dir.join(sub),
-        &record,
-        &fields.subject_hash,
-        &signer.pubkey_hex(),
-        accept,
-        |w, root, size| {
-            // a v1 checkpoint may not follow a v2 one (a downgrade): refuse BEFORE the record is written, so no record is left without its checkpoint
-            if matches!(
-                w.last_checkpoint(),
-                Some(AnyCheckpoint::V2(_) | AnyCheckpoint::V3(_))
-            ) {
-                return Err(NodeError::Store(
-                    StoreStage::Checkpoint,
-                    "a v1 checkpoint cannot follow a v2 or v3 checkpoint".into(),
-                ));
-            }
-            sign_checkpoint(&Dyn(signer), &root, size, fields.ts)
-                .map(AnyCheckpoint::V1)
-                .map_err(|e| NodeError::Io(e.to_string()))
-        },
-    )
+    let (key, pubkey) = (dir.join(sub), signer.pubkey_hex());
+    waits.append(|| {
+        append_record(
+            &key,
+            &record,
+            &fields.subject_hash,
+            &pubkey,
+            accept,
+            |w, root, size| {
+                // a v1 checkpoint may not follow a v2 one (a downgrade): refuse BEFORE the record is written, so no record is left without its checkpoint
+                if matches!(
+                    w.last_checkpoint(),
+                    Some(AnyCheckpoint::V2(_) | AnyCheckpoint::V3(_))
+                ) {
+                    return Err(NodeError::Store(
+                        StoreStage::Checkpoint,
+                        "a v1 checkpoint cannot follow a v2 or v3 checkpoint".into(),
+                    ));
+                }
+                sign_checkpoint(&Dyn(signer), &root, size, fields.ts)
+                    .map(AnyCheckpoint::V1)
+                    .map_err(|e| NodeError::Io(e.to_string()))
+            },
+        )
+    })
 }
 
 /// Like [`append`], but the checkpoint is a v2 checkpoint: a counter that moves by one at every checkpoint (also at the same size), the chain digest of the previous v2 checkpoint
