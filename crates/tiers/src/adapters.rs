@@ -180,6 +180,11 @@ impl LedgerSink {
             key_id,
         }
     }
+    /// What was set aside since this sink was made (see [`IncrementalLedger::set_aside`]). A write's own answer has no place for it, so
+    /// whoever runs the sink asks here and passes it on.
+    pub fn set_aside(&self) -> Vec<String> {
+        self.ledger.set_aside()
+    }
 }
 fn reason_for(r: &TierRecord) -> ReasonCode {
     let word = if r.decision == "allowed" {

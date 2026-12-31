@@ -131,10 +131,10 @@ fn i3_a_kill_between_the_record_and_its_checkpoint_is_repaired_by_the_next_open(
     let again = writer(&d, "i3");
     assert_eq!(
         again.append_event(&fields(6, &kid)).unwrap(),
-        6,
-        "the unreported record is present: the new one is number 6"
+        5,
+        "the unreported record is set aside: the new one is number 5"
     );
-    assert_eq!(verify(&d, "i3"), 7);
+    assert_eq!(verify(&d, "i3"), 6);
 }
 
 #[test]
@@ -285,8 +285,8 @@ fn i8_a_killed_process_leaves_no_stale_lock_and_the_ledger_resumes_and_verifies(
     w.append_event(&fields(100, &kid)).unwrap();
     let n = verify(&d, "i8");
     assert_eq!(
-        n, 12,
-        "10 + the record written before the abort + the new one"
+        n, 11,
+        "10 + the new one: the record written before the abort is set aside"
     );
 }
 
@@ -341,12 +341,12 @@ fn i10_repair_makes_a_killed_ledger_verify_without_appending_and_does_it_once() 
     assert_eq!(r.repair(), Ok(true), "a checkpoint was missing");
     let out = entropa_platinum::verify_evidence_with(&d, &pubkey("i10")).unwrap();
     assert!(
-        out.contains("records=5 checkpoints=5"),
-        "the repair adds exactly one checkpoint: {out}"
+        out.contains("records=4 checkpoints=4"),
+        "the repair sets exactly one record aside: {out}"
     );
     assert_eq!(r.repair(), Ok(false), "nothing to repair the second time");
     let out = entropa_platinum::verify_evidence_with(&d, &pubkey("i10")).unwrap();
-    assert!(out.contains("records=5 checkpoints=5"), "{out}");
+    assert!(out.contains("records=4 checkpoints=4"), "{out}");
 }
 
 #[test]

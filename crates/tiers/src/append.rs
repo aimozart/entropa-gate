@@ -1,11 +1,14 @@
 //! LEDGER-INCREMENTAL (a stage record (not published)): `IncrementalLedger` appends to the evidence-ledger files (`records.log`, `checkpoints.log`, the format `entropa_ledger::FileStore`
-//! reads and the unchanged verifier checks) without replaying them: it keeps the Merkle frontier and the file lengths between writes. The checkpoint is signed BEFORE any byte is written;
-//! a kill between the record line and the checkpoint line is repaired at the next write; a persistent OS lock (released when a process dies) serialises writers.
+//! reads and the unchanged verifier checks) without replaying them: it keeps the Merkle frontier and a fingerprint of both files between writes, and reads the files again when one is another.
+//! The checkpoint is signed BEFORE any byte is written; a record that a kill left without its checkpoint is set aside at the next write, never signed over; a persistent OS lock (released
+//! when a process dies) serialises writers.
 
 use entropa_core::key_read::{open_lock, HeldLock};
 use entropa_core::transparency_log::{decode_record, encode_record, Checkpoint, TransparencyLog};
 use entropa_core::{CheckpointSigner, SignError};
-use entropa_ledger::{encode_event, sign_event, verify_event, EventFields};
+use entropa_ledger::{
+    encode_event, fingerprint, sign_event, verify_event, EventFields, Fingerprint,
+};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -36,9 +39,18 @@ impl CheckpointSigner for Dyn<'_> {
 
 struct State {
     tlog: TransparencyLog,
-    rec_len: u64,
-    cp_len: u64,
+    /// Both files as this writer left them.
+    left: Files,
+    /// Appends since the files were read and checked whole.
+    appends: u32,
 }
+
+/// `records.log` and `checkpoints.log`: length, file identity, modification time and last line of each.
+type Files = [Option<Fingerprint>; 2];
+
+/// An open writer reads and checks both files whole again after this many appends, whatever their fingerprints say: a change of an older
+/// line that keeps the length and has the modification time put back shows nowhere else.
+const FULL_CHECK_EVERY: u32 = 1000;
 
 /// An append-only writer for `DIR/evidence-ledger` that keeps the Merkle frontier between writes.
 pub struct IncrementalLedger {
@@ -48,6 +60,7 @@ pub struct IncrementalLedger {
     lock_timeout: Duration,
     state: Mutex<Option<State>>,
     checked: Mutex<Option<Checked>>,
+    set_aside: Mutex<Vec<String>>,
 }
 
 /// The beginning of `checkpoints.log` whose every line was found good: its length and the hash of its bytes. Whether a line is good
@@ -72,6 +85,7 @@ impl IncrementalLedger {
             lock_timeout: Duration::from_secs(20),
             state: Mutex::new(None),
             checked: Mutex::new(None),
+            set_aside: Mutex::new(Vec::new()),
         }
     }
     /// The same writer waiting at most `t` for the writer lock (default 20 s).
@@ -144,13 +158,22 @@ impl IncrementalLedger {
         Ok((f, HeldLock::of(store)))
     }
 
-    fn lens(&self) -> (u64, u64) {
+    fn files_now(&self) -> Result<Files, String> {
         let d = self.ledger_dir();
-        let l = |n: &str| std::fs::metadata(d.join(n)).map_or(0, |m| m.len());
-        (l("records.log"), l("checkpoints.log"))
+        let of = |n: &str| fingerprint(&d.join(n)).map_err(|e| format!("{n}: {e:?}"));
+        Ok([of("records.log")?, of("checkpoints.log")?])
     }
 
-    /// Read both files into a fresh state; repair a missing last checkpoint.
+    /// What this writer set aside so far, one line for each record: a record that a stopped writer left without its checkpoint, so that
+    /// nobody was told it is recorded. Its bytes are in the file the line names.
+    pub fn set_aside(&self) -> Vec<String> {
+        self.set_aside
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Read both files into a fresh state; a record without a checkpoint is set aside.
     fn rebuild(&self) -> Result<(State, bool), String> {
         let d = self.ledger_dir();
         let read = |n: &str| -> Result<String, String> {
@@ -211,27 +234,26 @@ impl IncrementalLedger {
         let repaired = tlog.len() > covered;
         if repaired {
             self.check_uncovered(&rec_text, covered)?;
-        }
-        let (rec_len, mut cp_len) = self.lens();
-        if repaired {
-            // a kill left one record without a checkpoint: sign one over the current tree before anything else
-            let cp = tlog
-                .checkpoint_with(
-                    &Dyn(self.signer.as_ref()),
-                    last.as_ref().map_or(0, |c| c.timestamp),
-                )
-                .map_err(|e| e.to_string())?;
-            let line =
-                serde_json::to_string(&cp).map_err(|_| "checkpoint not encodable".to_string())?;
-            entropa_ledger::check_checkpoint_line(&line).map_err(|e| format!("{e:?}"))?;
-            self.write_line("checkpoints.log", &line)?;
-            cp_len = self.lens().1;
+            let side = entropa_ledger::set_lines_aside(&d, covered, 1)
+                .map_err(|e| format!("records.log: {e:?}"))?;
+            self.set_aside
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(format!(
+                    "set aside 1 record written but never covered by a checkpoint (never acknowledged), saved to {side}"
+                ));
+            tlog = TransparencyLog::new();
+            for line in rec_text.lines().take(covered) {
+                tlog.append(
+                    &hex::decode(line).map_err(|_| "a record line is not hex".to_string())?,
+                );
+            }
         }
         Ok((
             State {
                 tlog,
-                rec_len,
-                cp_len,
+                left: self.files_now()?,
+                appends: 0,
             },
             repaired,
         ))
@@ -263,9 +285,10 @@ impl IncrementalLedger {
         Ok(())
     }
 
-    /// What stands after the `covered` records of the last checkpoint is signed over only when it is what a stop between a
+    /// What stands after the `covered` records of the last checkpoint is set aside only when it is what a stop between a
     /// record line and its checkpoint leaves: one record, an event signed with this writer's key, encoded as this writer
-    /// encodes it, and not a record that is covered already.
+    /// encodes it, and not a record that is covered already. It is never signed over: nobody was told that it is recorded, and a
+    /// genuine record of this key may have been put there from elsewhere.
     fn check_uncovered(&self, rec_text: &str, covered: usize) -> Result<(), String> {
         let look = |what: &str| Err(format!("{what}: a person must look at it"));
         let mut tail = rec_text.lines().skip(covered);
@@ -306,7 +329,7 @@ impl IncrementalLedger {
         })
     }
 
-    /// Make a ledger that a kill left with a record but no checkpoint verifiable again, WITHOUT appending anything: signs and appends a checkpoint over the current tree. `Ok(true)` when it repaired.
+    /// Make a ledger that a kill left with a record but no checkpoint verifiable again, WITHOUT appending anything: the record is set aside (see [`Self::set_aside`]). `Ok(true)` when it repaired.
     pub fn repair(&self) -> Result<bool, String> {
         let _lock = self.lock()?;
         let mut guard = self.cached_state();
@@ -319,11 +342,11 @@ impl IncrementalLedger {
     pub fn append_event(&self, fields: &EventFields) -> Result<usize, String> {
         let _lock = self.lock()?;
         let mut guard = self.cached_state();
-        let now_lens = self.lens();
+        let now = self.files_now()?;
         // the cached state is taken out for the whole append and put back only after both lines are written: any early return
         // or panic on the way leaves no cache, and the next append rebuilds it from the files
         let mut st = match guard.take() {
-            Some(s) if (s.rec_len, s.cp_len) == now_lens => s,
+            Some(s) if s.left == now && s.appends < FULL_CHECK_EVERY => s,
             _ => self.rebuild()?.0,
         };
         let signed =
@@ -350,10 +373,12 @@ impl IncrementalLedger {
             None => {}
         }
         self.write_line("checkpoints.log", &cp_line)?;
-        let (rl, cl) = self.lens();
-        st.rec_len = rl;
-        st.cp_len = cl;
-        *guard = Some(st);
+        // the event is recorded: files that cannot be looked at now only cost the next append a whole look
+        if let Ok(left) = self.files_now() {
+            st.left = left;
+            st.appends += 1;
+            *guard = Some(st);
+        }
         Ok(index)
     }
 

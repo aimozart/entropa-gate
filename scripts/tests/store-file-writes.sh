@@ -20,8 +20,8 @@ crates/ledger/src/durable.rs replace_durably rename 1              # renamed ove
 # durable: synced by hand
 crates/ledger/src/store.rs repair_cut_tails create_new 1           # side file synced, directory synced, before the cut
 crates/ledger/src/store.rs repair_cut_tails set_len 1              # the cut, after the side file is durable
-crates/ledger/src/store.rs set_aside_records_after create_new 1    # side file synced, directory synced, before the cut
-crates/ledger/src/store.rs set_aside_records_after set_len 1       # the cut, after the side file is durable
+crates/ledger/src/store.rs set_lines_aside create_new 1         # side file synced, directory synced, before the cut
+crates/ledger/src/store.rs set_lines_aside set_len 1            # the cut, after the side file is durable
 crates/gate/src/work.rs replace_file create_new 1                  # temporary file, synced before the rename
 crates/gate/src/work.rs replace_file hard_link 1                   # keeps the previous file to put back if the sync fails
 crates/gate/src/work.rs replace_file rename 2                      # into place (directory synced), and the put-back
