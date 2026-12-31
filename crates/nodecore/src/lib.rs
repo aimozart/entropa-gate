@@ -845,41 +845,139 @@ pub fn open_verified(
     // a verify is a full read, and the next append of this process checks the whole ledger again too
     warm_map().remove(&dir.join(sub));
     match open_level(&dir.join(sub))? {
-        Some(store) => Ok((verify_store(&store, accept, pubkey_hex)?, Some(store))),
+        Some((store, false)) => Ok((verify_store(&store, accept, pubkey_hex)?, Some(store))),
+        Some((store, true)) => {
+            verify_sealed(store, accept, pubkey_hex).map(|(line, s)| (line, Some(s)))
+        }
         // a directory without the ledger yet answers as the empty ledger (nothing is created); one that is there but does not open is an error
         None => Ok(("OK records=0 checkpoints=0".to_string(), None)),
+    }
+}
+
+/// The checks of [`verify_ledger`] on a [`Growth::Sealed`] look: the line and the store are about the part its last checkpoint counts. The
+/// record that waits above it is checked too: what is no record of this ledger is not a writer's.
+fn verify_sealed(
+    store: FileStore,
+    accept: fn(Kind) -> bool,
+    pubkey_hex: &str,
+) -> Result<(String, FileStore), NodeError> {
+    verify_first(&store, store.len(), accept, pubkey_hex)?;
+    let store = store.sealed_part();
+    Ok((ok_line(&store), store))
+}
+
+/// For a server that judges copies of a ledger, made one after the other: takes the next copy into `looks`, and gives its sealed part,
+/// verified, when it is an answer. None: this copy is none, and what its verify says stands.
+pub fn open_sealed(
+    dir: &Path,
+    sub: &str,
+    accept: fn(Kind) -> bool,
+    pubkey_hex: &str,
+    looks: &mut Looks,
+) -> Result<Option<(String, FileStore)>, NodeError> {
+    match FileStore::look(&dir.join(sub)) {
+        Ok(Some((store, _))) if looks.next(&store) == Growth::Sealed => {
+            verify_sealed(store, accept, pubkey_hex).map(Some)
+        }
+        _ => Ok(None),
     }
 }
 
 /// How long [`open_level`] waits between two looks at the files,
 const LEVEL_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
 /// giving up after this many looks in a row that found no file changed,
-const LEVEL_IDLE_WAITS: u32 = 40;
-/// or after it has read the ledger this many times.
+const LEVEL_IDLE_WAITS: u32 = 100;
+/// or after it has looked at the ledger this many times.
 const LEVEL_READS: u32 = 10;
 
-/// Opens the ledger for reading only. A record is written before the checkpoint over it, so a reading beside a writer can end
-/// between the two. Then the ledger is read again once a file has changed, until the last checkpoint covers every record or the
-/// bounds above are met. It decides nothing: a record that still has no checkpoint is in the store returned, for the caller to refuse.
-fn open_level(ledger: &Path) -> Result<Option<FileStore>, NodeError> {
-    let mut reads = 1;
-    loop {
-        let store = FileStore::open_if_there(ledger)
-            .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
-        let store = match store {
-            Some(s) if covered_records(&s) < s.len() && reads < LEVEL_READS => s,
-            level_or_none => return Ok(level_or_none),
-        };
-        let mut idle = 0;
-        while !store.files_changed() {
-            if idle >= LEVEL_IDLE_WAITS {
-                return Ok(Some(store));
+/// What the looks for one answer have seen of a ledger that another program may be writing.
+#[derive(Debug, Default)]
+pub struct Looks {
+    /// The highest number of records that a checkpoint counted, and how many records there were then, with their root.
+    highest: Option<(usize, usize, Option<Hash>)>,
+}
+/// What one more look at a ledger says about the looks before it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Growth {
+    /// A newer checkpoint, with one record at most above it: the part it counts is a state this ledger had while it was written.
+    Sealed,
+    /// The first look, or no newer checkpoint, or more than one record above it.
+    NotYet,
+    /// What was seen before is no longer there: an older state, or another ledger, was put in its place.
+    Another,
+}
+impl Looks {
+    /// Takes the next look. A checkpoint is newer only above every one seen before, so a record that goes on waiting while its file
+    /// only gets longer is never an answer.
+    pub fn next(&mut self, store: &FileStore) -> Growth {
+        let covered = covered_records(store);
+        let said = match self.highest {
+            None => Growth::NotYet,
+            Some((highest, there, root)) => {
+                if covered < highest || store.root_of_first(there) != root {
+                    return Growth::Another;
+                }
+                if covered > highest && store.len() - covered <= 1 {
+                    Growth::Sealed
+                } else {
+                    Growth::NotYet
+                }
             }
-            idle += 1;
-            std::thread::sleep(LEVEL_WAIT);
-        }
-        reads += 1;
+        };
+        self.highest = Some((covered, store.len(), store.root_of_first(store.len())));
+        said
     }
+}
+
+/// Opens the ledger for reading only; `true` with it says that only the part which its last checkpoint counts is the answer. A record
+/// is written before the checkpoint over it, so a look beside a writer can end between the two. Then the ledger is looked at again
+/// once a file has changed, until the last checkpoint covers every record. When the looks are used up and it still grows, the newest
+/// [`Growth::Sealed`] look is the answer. When nothing changes any more it is opened as a ledger at rest: a record that still has no
+/// checkpoint is in the store returned, for the caller to refuse.
+fn open_level(ledger: &Path) -> Result<Option<(FileStore, bool)>, NodeError> {
+    let mut looks = Looks::default();
+    let mut sealed = None;
+    for n in 1..=LEVEL_READS {
+        // what a look refuses is said by the opening below
+        let Ok(look) = FileStore::look(ledger) else {
+            sealed = None;
+            break;
+        };
+        let Some((store, cut)) = look else {
+            return Ok(None);
+        };
+        if !cut && covered_records(&store) == store.len() {
+            return Ok(Some((store, false)));
+        }
+        let growth = looks.next(&store);
+        if growth == Growth::Another {
+            sealed = None;
+        }
+        if n < LEVEL_READS && !changes(&store) {
+            sealed = None;
+            break;
+        }
+        if growth == Growth::Sealed {
+            sealed = Some(store);
+        }
+    }
+    if let Some(store) = sealed {
+        return Ok(Some((store, true)));
+    }
+    let store = FileStore::open_if_there(ledger)
+        .map_err(|e| NodeError::Store(StoreStage::Open, format!("{e:?}")))?;
+    Ok(store.map(|s| (s, false)))
+}
+
+/// Waits until a file of the ledger is not as `store` read it; false when nothing changed for [`LEVEL_IDLE_WAITS`] waits.
+fn changes(store: &FileStore) -> bool {
+    for _ in 0..LEVEL_IDLE_WAITS {
+        if store.files_changed() {
+            return true;
+        }
+        std::thread::sleep(LEVEL_WAIT);
+    }
+    store.files_changed()
 }
 
 /// The checks of [`verify_ledger`] on a store already open (a file store, or a store made from bytes already read): every record
@@ -890,17 +988,20 @@ pub fn verify_store<S: LedgerStore>(
     pubkey_hex: &str,
 ) -> Result<String, NodeError> {
     verify_first(store, store.len(), accept, pubkey_hex)?;
-    let cps = store.checkpoints();
-    if cps.last().map_or(0, |c| c.size) != store.len() {
+    if store.checkpoints().last().map_or(0, |c| c.size) != store.len() {
         return Err(NodeError::Verify(
             "the last checkpoint does not cover every record".into(),
         ));
     }
-    Ok(format!(
+    Ok(ok_line(store))
+}
+
+fn ok_line<S: LedgerStore>(store: &S) -> String {
+    format!(
         "OK records={} checkpoints={}",
         store.len(),
-        cps.len()
-    ))
+        store.checkpoints().len()
+    )
 }
 
 /// The checks of [`verify_store`] on the records a checkpoint covers: the one more that a stopped writer may have left, and that the
